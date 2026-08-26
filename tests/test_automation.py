@@ -187,6 +187,89 @@ def test_run_automation_rejects_missing_session(mock_state):
 
 @patch("colab_cli.commands.automation.ColabRuntime")
 @patch("colab_cli.common.state")
+def test_run_automation_reuses_stored_kernel_and_jupyter_session(
+    mock_state, mock_runtime_class, mock_session
+):
+    from colab_cli.commands.automation import run_automation
+
+    mock_session.kernel_id = "kernel-existing"
+    mock_session.session_id = "jupyter-existing"
+    mock_state.store.get.return_value = mock_session
+    mock_runtime_class.return_value.execute_code.return_value = []
+
+    run_automation("test-session", "install", "print(1)")
+
+    runtime_kwargs = mock_runtime_class.call_args.kwargs
+    assert runtime_kwargs["kernel_id"] == "kernel-existing"
+    assert runtime_kwargs["session_id"] == "jupyter-existing"
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_run_automation_persists_discovered_kernel_identity(
+    mock_state, mock_runtime_class, mock_session
+):
+    from colab_cli.commands.automation import run_automation
+
+    persisted_identities = []
+    mock_state.store.get.return_value = mock_session
+    mock_state.store.add.side_effect = lambda session: persisted_identities.append(
+        (session.kernel_id, session.session_id)
+    )
+    mock_runtime = mock_runtime_class.return_value
+
+    def execute_code(*_args, **_kwargs):
+        runtime_kwargs = mock_runtime_class.call_args.kwargs
+        runtime_kwargs["on_kernel_started"]("kernel-discovered")
+        runtime_kwargs["on_session_started"]("jupyter-discovered")
+        return []
+
+    mock_runtime.execute_code.side_effect = execute_code
+
+    run_automation("test-session", "install", "print(1)")
+
+    assert mock_session.kernel_id == "kernel-discovered"
+    assert mock_session.session_id == "jupyter-discovered"
+    assert ("kernel-discovered", None) in persisted_identities
+    assert ("kernel-discovered", "jupyter-discovered") in persisted_identities
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_run_automation_preserves_discovered_kernel_identity_on_failure(
+    mock_state, mock_runtime_class, mock_session
+):
+    from colab_cli.commands.automation import run_automation
+
+    persisted_identities = []
+    mock_state.store.get.return_value = mock_session
+    mock_state.store.add.side_effect = lambda session: persisted_identities.append(
+        (session.kernel_id, session.session_id)
+    )
+    mock_runtime = mock_runtime_class.return_value
+
+    def execute_code(*_args, **_kwargs):
+        runtime_kwargs = mock_runtime_class.call_args.kwargs
+        runtime_kwargs["on_kernel_started"]("kernel-before-failure")
+        runtime_kwargs["on_session_started"]("jupyter-before-failure")
+        raise RuntimeError("execution failed")
+
+    mock_runtime.execute_code.side_effect = execute_code
+
+    with pytest.raises(RuntimeError, match="execution failed"):
+        run_automation("test-session", "install", "print(1)")
+
+    assert mock_session.kernel_id == "kernel-before-failure"
+    assert mock_session.session_id == "jupyter-before-failure"
+    assert persisted_identities[-1] == (
+        "kernel-before-failure",
+        "jupyter-before-failure",
+    )
+    mock_runtime.stop.assert_called_once()
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
 def test_run_automation_stops_runtime_if_final_state_save_fails(
     mock_state, mock_runtime_class, mock_session
 ):

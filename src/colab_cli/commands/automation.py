@@ -170,7 +170,25 @@ def run_automation(
     s = state.store.get(name)
     if s is None:
         raise ValueError(f"Session '{name}' not found")
-    runtime = ColabRuntime(s.url, s.token, session_name=s.name, history=state.history)
+
+    def on_started(kid):
+        s.kernel_id = kid
+        state.store.add(s)
+
+    def on_sess_started(sid):
+        s.session_id = sid
+        state.store.add(s)
+
+    runtime = ColabRuntime(
+        s.url,
+        s.token,
+        session_name=s.name,
+        history=state.history,
+        kernel_id=s.kernel_id,
+        session_id=s.session_id,
+        on_kernel_started=on_started,
+        on_session_started=on_sess_started,
+    )
     drive_coordinator = (
         _build_drive_coordinator(state, s, timeout) if op == "drivemount" else None
     )
