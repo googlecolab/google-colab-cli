@@ -1,5 +1,6 @@
 ---
 log:
+2026-08-26: Fixed compatibility automation kernel affinity. `auth`, `drivemount`, and `install` now pass the legacy session's stored kernel and Jupyter session IDs into `ColabRuntime` and persist newly discovered IDs through the same callbacks as ordinary execution, including when execution later fails. Regression tests prove existing IDs are reused and discovered IDs survive cleanup. This change does not alter OAuth scopes, credential selection, Drive authorization, or the durable core execution engine.
 2026-08-18: Live-accepted the corrected Drive flow on one disposable CPU runtime. The coordinator performed dry-run GET/POST, displayed one validated consent URL, accepted one explicit human Continue, fetched a fresh XSRF token, and completed the bodyless final POST with HTTP 200 and `success: true`; history contains exactly one `drive_auth_success` and no consent URL, Authorization header, or XSRF-header material. `drive.mount('/content/drive', readonly=True)` completed, and an exact-hash metadata-only probe found one `fuse.drive` mount with `ro`, the expected fixed lake-root directory, `training_authorized: false`, no Drive content read, and no Drive write. The runtime was released and an account-wide session query returned an empty list. This verifies the repaired native protocol and read-only source generation; it does not supply the separate exact-scope Drive identity observation.
 2026-08-18: Retried the corrected flow on one disposable CPU runtime after a guarded nonce execution succeeded. The dry run emitted one validated consent URL, but the human approval occurred after the 600-second command deadline, so the coordinator had already cancelled before Continue and no final propagation request was made. A retry then failed locally before contacting Colab because host ADC required separate reauthentication. The exact runtime endpoint later returned HTTP 404; its stale local keep-alive and session record were removed. Account-wide absence could not be freshly listed with expired ADC. This attempt does not verify final propagation, mounting, or an upstream failure. Drive authorization errors now exit with one sanitized phase-specific message instead of rendering Typer's internal traceback.
 2026-08-18: Corrected Drive credential propagation after comparing the timed-out live trace with the official Colab client. Correlation IDs may be strings or integers and are echoed with their exact wire type while raw values stay out of history. The coordinator now performs one fresh-token/bodyless dry run, waits for one explicit `/dev/tty` Continue after the browser's close-window page when consent is needed, then performs a second fresh-token/bodyless final propagation and accepts only `success: true`. It no longer polls, reuses an XSRF token, or sends multipart `file_id`. Added `colab drivemount --read-only`, which generates `drive.mount(path, readonly=True)` while preserving the read-write default. The packaged runtime continues to use the released `jupyter-kernel-client==1.0.1` API. The earlier live timeout verifies the removed polling deadlock, not final propagation or mounting; live acceptance of the corrected sequence remains pending.
@@ -127,6 +128,13 @@ remediation guidance) rather than silently after ~1 minute via the daemon.
     newer stdin or shell message so a slow user cannot answer an obsolete
     prompt. Verification codes and other interactive replies are always logged
     as `<redacted>` rather than plaintext.
+-   **Kernel affinity**: Every compatibility automation command constructs its
+    runtime with the session's stored kernel and Jupyter session IDs. Runtime
+    discovery callbacks persist either ID as soon as it becomes available, so
+    later automation observes the same process-local environment as ordinary
+    execution and the identity survives success, failure, and final cleanup.
+    Shared VM filesystem state alone is not treated as proof of kernel
+    continuity.
 
 ### 2. Package Installation (`colab install`)
 
@@ -393,6 +401,9 @@ TDD is mandatory for all automation features.
 -   **Test Case**: Verify `colab drivemount` correctly injects `drive.mount()`
     commands and registers the `colab_request_hook` to intercept credential
     propagation events.
+-   **Test Case**: Verify automation reuses stored kernel/Jupyter session IDs,
+    persists both IDs discovered during reconnect, and retains them when the
+    remote execution fails before normal completion.
 
 ### 2. History Capture
 
