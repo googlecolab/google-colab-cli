@@ -77,7 +77,9 @@ fork's branch point, not the Google Colab service itself.
 The core distribution intentionally installs only `better-colab`. A separate,
 version-locked [compatibility distribution](compat/) can install the historical
 `colab` executable for upstream-oriented workflows. Drive mounting remains on
-that optional compatibility surface, not the Better Colab agent interface.
+that optional compatibility surface. The core `drive-auth` family manages an
+exact-scope runtime credential; it does not mount Drive or reuse the CLI's
+control-plane credential.
 
 ## Install and judge it
 
@@ -107,6 +109,20 @@ and, when no cached token exists, asks for one remote copy-and-paste consent
 flow. ADC is also available through the global `--auth adc` option; see the
 [authentication design](docs/04_automation_and_utility.md) for its required
 scopes.
+
+Exact Drive read-only workload credentials use a separate, fail-closed flow:
+
+```bash
+better-colab drive-auth authorize SESSION
+better-colab drive-auth status SESSION --format json
+```
+
+No production OAuth client is bundled in the current tree. A caller-supplied
+`--oauth-config` can test the mechanism, but is always reported as development
+with `production_authorized=false`. Production requires Google's restricted-
+scope approval and a package resource whose exact bytes match the compiled
+approved SHA-256. See the
+[exact-scope provider design](docs/04_automation_and_utility.md#exact-scope-drive-runtime-credentials).
 
 For a deterministic live check, save this as `train.py`:
 

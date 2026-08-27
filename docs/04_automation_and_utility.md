@@ -1,5 +1,6 @@
 ---
 log:
+2026-08-28: Added an execution-hardened exact-scope Drive credential provider. `better-colab drive-auth authorize|status|revoke|clear` and `colab auth --drive-read-only` use a state-bound PKCE loopback flow, exchange and refresh tokens only inside the exclusively leased assigned kernel, require the token endpoint to report exactly `drive.readonly`, retain only a mode-`0600` refresh credential in protected `/dev/shm`, and expose typed non-secret status. Caller-supplied OAuth clients are always development/non-authorizing. Production remains fail-closed until an externally verified client resource matches the compiled SHA-256. Compatibility auth and read-only mount can now adapt a durable-only session after a readiness probe, while changed kernel/Jupyter identities are persisted without mixed old/new pairs. Hermetic protocol and complete unit checks pass; no live consent, Google approval, or production credential was available for this change.
 2026-08-26: Fixed compatibility automation kernel affinity. `auth`, `drivemount`, and `install` now pass the legacy session's stored kernel and Jupyter session IDs into `ColabRuntime` and persist newly discovered IDs through the same callbacks as ordinary execution, including when execution later fails. Regression tests prove existing IDs are reused and discovered IDs survive cleanup. This change does not alter OAuth scopes, credential selection, Drive authorization, or the durable core execution engine.
 2026-08-18: Live-accepted the corrected Drive flow on one disposable CPU runtime. The coordinator performed dry-run GET/POST, displayed one validated consent URL, accepted one explicit human Continue, fetched a fresh XSRF token, and completed the bodyless final POST with HTTP 200 and `success: true`; history contains exactly one `drive_auth_success` and no consent URL, Authorization header, or XSRF-header material. `drive.mount('/content/drive', readonly=True)` completed, and an exact-hash metadata-only probe found one `fuse.drive` mount with `ro`, the expected fixed lake-root directory, `training_authorized: false`, no Drive content read, and no Drive write. The runtime was released and an account-wide session query returned an empty list. This verifies the repaired native protocol and read-only source generation; it does not supply the separate exact-scope Drive identity observation.
 2026-08-18: Retried the corrected flow on one disposable CPU runtime after a guarded nonce execution succeeded. The dry run emitted one validated consent URL, but the human approval occurred after the 600-second command deadline, so the coordinator had already cancelled before Continue and no final propagation request was made. A retry then failed locally before contacting Colab because host ADC required separate reauthentication. The exact runtime endpoint later returned HTTP 404; its stale local keep-alive and session record were removed. Account-wide absence could not be freshly listed with expired ADC. This attempt does not verify final propagation, mounting, or an upstream failure. Drive authorization errors now exit with one sanitized phase-specific message instead of rendering Typer's internal traceback.
@@ -111,6 +112,96 @@ How each provider supplies the scope:
 succeeds so missing-scope failures surface immediately (with per-provider
 remediation guidance) rather than silently after ~1 minute via the daemon.
 
+## Exact-scope Drive runtime credentials
+
+The Colab control-plane credential above and a credential used by code inside
+the runtime are separate authorities. A successful `better-colab session
+ensure`, classic `colab auth`, or DriveFS mount does not prove that workload
+code has the one permitted Drive scope. The core CLI therefore provides a
+separate provider:
+
+```bash
+better-colab drive-auth authorize SESSION
+better-colab drive-auth status SESSION --format json
+better-colab drive-auth revoke SESSION --confirm
+better-colab drive-auth clear SESSION --confirm
+```
+
+The compatibility spelling is `colab auth --drive-read-only -s SESSION`.
+Classic `colab auth` remains the broader gcloud-fallback flow and is unchanged.
+
+Authorization uses an installed-desktop OAuth client, PKCE S256, a random
+state value, and a random path on a loopback listener bound only to
+`127.0.0.1`. It requests exactly
+`https://www.googleapis.com/auth/drive.readonly`, disables incremental scope
+inclusion, and never uses the blocked OOB copy/paste redirect. The host receives
+the authorization code but does not exchange it. One static runtime program
+requests a single password-marked Jupyter stdin payload and exchanges the code
+inside the assigned kernel. The provider runtime has no history sink, and
+public errors discard remote tracebacks and values.
+
+The token endpoint must return `token_type=Bearer` and a space-delimited scope
+set equal to the one allowed scope on both the authorization-code exchange and
+an immediate refresh. Missing scope evidence and combined grants are rejected
+before any credential is written. This matters because Google grants can be
+combined at the API-project level. On success the runtime stores only the
+authorized-user refresh material at
+`/dev/shm/better-colab/credentials/google-drive-readonly.json`; managed
+directories are mode `0700`, the file is atomically replaced at mode `0600`,
+and access tokens are not persisted. The same kernel sets
+`GOOGLE_APPLICATION_CREDENTIALS` to that path. Because notebook source executes
+at module scope, every token response, payload, credential object, byte buffer,
+and revocation request reference is explicitly cleared after the redacted
+result is emitted; namespace-canary tests enforce that negative property.
+
+Every operation first probes the durable session for execution readiness and
+holds its exclusive controller lease through the complete runtime interaction.
+Stored kernel and Jupyter session IDs are reused. When reconnect creates a new
+kernel, the old Jupyter session ID is cleared and the replacement pair is
+persisted together. `status` performs a real refresh and reports only presence,
+kernel binding, exact scope, config fingerprint, provider mode, and production
+authority. It does not return client IDs, client secrets, codes, verifiers,
+access tokens, or refresh tokens.
+
+`revoke --confirm` calls Google's revocation endpoint and deletes the local
+credential only after HTTP 200. `clear --confirm` is a distinct local deletion
+operation and never claims remote revocation. Google documents that revocation
+can invalidate the combined grant for the OAuth project, so production should
+use the dedicated reviewed project rather than an unrelated shared client.
+
+### Production activation boundary
+
+`--oauth-config PATH` is deliberately development-only. Even if its bytes have
+the same digest as a future production client, results retain
+`provider_mode=development` and `production_authorized=false`. Production mode
+can be enabled only by both of these checked-in changes after external review:
+
+1. package the exact approved desktop-client bytes as
+   `better_colab/drive_readonly_oauth_config.json`; and
+2. set `PRODUCTION_OAUTH_CONFIG_SHA256` to the SHA-256 of those exact bytes.
+
+The loader rejects a missing, malformed, or digest-mismatched resource before
+probing or leasing a session. The digest is over the original bytes, including
+line endings; it is not a digest of reparsed or normalized JSON. The runtime
+program independently rejects a production payload whose fingerprint does not
+match the compiled value.
+
+As of 2026-08-28 neither artifact is present, so production authorization fails
+with `PRODUCTION_OAUTH_UNAVAILABLE` without touching a runtime. Google's
+current Drive scope table classifies `drive.readonly` as restricted. A public
+app therefore needs restricted-scope verification, and Google's verification
+requirements call for an annual security assessment for restricted scopes.
+Development/testing configuration may exercise this mechanism, but cannot be
+used as project authorization or converted into a production receipt.
+
+DriveFS mounting remains a separate compatibility protocol. `colab drivemount
+--read-only` constrains the mount request, but it does not consume or prove the
+provider's ADC identity. A workflow that needs both must independently verify
+same-account identity and read-only mount state inside the same tracked kernel.
+`production_authorized=true` proves only the pinned provider mode and exact
+scope checks; it does not prove account identity, storage rights, or any
+project-specific gate.
+
 ## Approach
 
 ### 1. Authentication (`colab auth`)
@@ -135,6 +226,12 @@ remediation guidance) rather than silently after ~1 minute via the daemon.
     execution and the identity survives success, failure, and final cleanup.
     Shared VM filesystem state alone is not treated as proof of kernel
     continuity.
+-   **Exact Drive branch**: `colab auth --drive-read-only` delegates to the
+    provider above. It never changes the classic command's scopes or copies the
+    host control-plane token into the runtime. When only a durable session
+    exists, both classic auth and read-only mounting construct an in-memory
+    compatibility adapter from the probed durable record and retain the
+    controller lease for the interactive operation.
 
 ### 2. Package Installation (`colab install`)
 
