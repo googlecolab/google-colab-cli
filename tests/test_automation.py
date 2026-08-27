@@ -132,6 +132,130 @@ def test_cli_drivemount_read_only_generates_readonly_mount(
     assert "drive.mount('/content/drive', readonly=True)" in called_code
 
 
+@patch("colab_cli.commands.automation.run_automation")
+@patch("colab_cli.commands.automation._client_from_cli_state")
+@patch("colab_cli.common.state")
+def test_durable_only_read_only_mount_uses_probed_leased_runtime(
+    mock_state,
+    client_context,
+    run_automation,
+):
+    import contextlib
+    from types import SimpleNamespace
+
+    mock_state.resolve_session.return_value = "reader"
+    mock_state.store.get.return_value = None
+    client = client_context.return_value.__enter__.return_value
+    client.store.get_session.return_value = SimpleNamespace(
+        name="reader",
+        endpoint="endpoint",
+        backend_url="https://runtime.example",
+        runtime_token="runtime-token",
+        variant="DEFAULT",
+        hardware="NONE",
+        kernel_id="kernel-id",
+        jupyter_session_id="jupyter-id",
+    )
+    client.session_probe.return_value = SimpleNamespace(
+        kernel_execution_ready=True
+    )
+    client.session_lease.return_value = contextlib.nullcontext()
+
+    result = runner.invoke(
+        app,
+        ["drivemount", "--read-only", "-s", "reader", "/content/drive"],
+    )
+
+    assert result.exit_code == 0, result.output
+    client.session_probe.assert_called_once_with("reader", timeout=10)
+    client.session_lease.assert_called_once_with("reader", reconnect=True)
+    kwargs = run_automation.call_args.kwargs
+    runtime_session = kwargs["session_state"]
+    assert runtime_session.name == "reader"
+    assert runtime_session.kernel_id == "kernel-id"
+    assert runtime_session.session_id == "jupyter-id"
+    assert kwargs["persist_session"] is not None
+    runtime_session.kernel_id = "kernel-new"
+    kwargs["persist_session"](runtime_session)
+    client.store.update_session_connection.assert_not_called()
+    runtime_session.session_id = "jupyter-new"
+    kwargs["persist_session"](runtime_session)
+    client.store.update_session_connection.assert_called_once_with(
+        "reader",
+        kernel_id="kernel-new",
+        jupyter_session_id="jupyter-new",
+    )
+
+
+@patch("colab_cli.commands.automation.run_automation")
+@patch("colab_cli.commands.automation._client_from_cli_state")
+@patch("colab_cli.common.state")
+def test_durable_only_classic_auth_uses_probed_leased_runtime(
+    mock_state,
+    client_context,
+    run_automation,
+):
+    import contextlib
+    from types import SimpleNamespace
+
+    mock_state.resolve_session.return_value = "reader"
+    mock_state.store.get.return_value = None
+    client = client_context.return_value.__enter__.return_value
+    client.store.get_session.return_value = SimpleNamespace(
+        name="reader",
+        endpoint="endpoint",
+        backend_url="https://runtime.example",
+        runtime_token="runtime-token",
+        variant="DEFAULT",
+        hardware="NONE",
+        kernel_id="kernel-id",
+        jupyter_session_id="jupyter-id",
+    )
+    client.session_probe.return_value = SimpleNamespace(
+        kernel_execution_ready=True
+    )
+    client.session_lease.return_value = contextlib.nullcontext()
+
+    result = runner.invoke(app, ["auth", "-s", "reader"])
+
+    assert result.exit_code == 0, result.output
+    client.session_probe.assert_called_once_with("reader", timeout=10)
+    client.session_lease.assert_called_once_with("reader", reconnect=True)
+    kwargs = run_automation.call_args.kwargs
+    assert kwargs["session_state"].name == "reader"
+    assert kwargs["persist_session"] is not None
+
+
+@patch("colab_cli.commands.automation.run_automation")
+@patch("colab_cli.commands.automation._client_from_cli_state")
+@patch("colab_cli.common.state")
+def test_durable_automation_rejects_unready_session_before_lease(
+    mock_state,
+    client_context,
+    run_automation,
+):
+    from types import SimpleNamespace
+
+    mock_state.resolve_session.return_value = "reader"
+    mock_state.store.get.return_value = None
+    client = client_context.return_value.__enter__.return_value
+    client.store.get_session.return_value = SimpleNamespace(name="reader")
+    client.session_probe.return_value = SimpleNamespace(
+        kernel_execution_ready=False
+    )
+
+    result = runner.invoke(
+        app,
+        ["drivemount", "--read-only", "-s", "reader", "/content/drive"],
+    )
+
+    assert result.exit_code == 6
+    assert "not execution-ready" in result.output
+    assert "Traceback" not in result.output
+    client.session_lease.assert_not_called()
+    run_automation.assert_not_called()
+
+
 @patch("colab_cli.commands.automation.compatibility_session_lease")
 @patch("colab_cli.commands.automation.run_automation")
 @patch("colab_cli.common.state")
@@ -232,6 +356,35 @@ def test_run_automation_persists_discovered_kernel_identity(
     assert mock_session.session_id == "jupyter-discovered"
     assert ("kernel-discovered", None) in persisted_identities
     assert ("kernel-discovered", "jupyter-discovered") in persisted_identities
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_run_automation_drops_stale_session_before_persisting_new_kernel(
+    mock_state, mock_runtime_class, mock_session
+):
+    from colab_cli.commands.automation import run_automation
+
+    persisted_identities = []
+    mock_session.kernel_id = "kernel-old"
+    mock_session.session_id = "jupyter-old"
+    mock_state.store.get.return_value = mock_session
+    mock_state.store.add.side_effect = lambda session: persisted_identities.append(
+        (session.kernel_id, session.session_id)
+    )
+
+    def execute_code(*_args, **_kwargs):
+        runtime_kwargs = mock_runtime_class.call_args.kwargs
+        runtime_kwargs["on_kernel_started"]("kernel-new")
+        raise RuntimeError("execution failed before session replacement")
+
+    mock_runtime_class.return_value.execute_code.side_effect = execute_code
+
+    with pytest.raises(RuntimeError, match="before session replacement"):
+        run_automation("test-session", "install", "print(1)")
+
+    assert ("kernel-new", "jupyter-old") not in persisted_identities
+    assert ("kernel-new", None) in persisted_identities
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")

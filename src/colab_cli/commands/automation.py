@@ -12,12 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import datetime
 import base64
+import contextlib
+import datetime
 import hashlib
 import os
 import sys
 import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Optional, List
 import typer
 from rich.console import Console
@@ -26,6 +29,7 @@ from typing_extensions import Annotated
 from better_colab.commands import _emit_json_operation
 from better_colab.compatibility import compatibility_session_lease
 from better_colab.durable_commands import _client_from_cli_state
+from better_colab.drive_readonly import authorize_drive_readonly_compatibility
 from better_colab.errors import BetterColabError, ExitCode, api_error
 from better_colab.legacy import (
     emit_error as emit_json_error,
@@ -34,6 +38,7 @@ from better_colab.legacy import (
     wants_json,
 )
 from colab_cli.runtime import ColabRuntime
+from colab_cli.state import SessionState
 from colab_cli.contents import ContentsClient
 from colab_cli.auth import get_credentials
 from colab_cli.client import Prod
@@ -164,20 +169,25 @@ def run_automation(
     path: str = None,
     timeout: Optional[float] = None,
     emit_output: bool = True,
+    session_state: SessionState | None = None,
+    persist_session: Callable[[SessionState], None] | None = None,
 ):
     from colab_cli.common import state
 
-    s = state.store.get(name)
+    s = session_state if session_state is not None else state.store.get(name)
     if s is None:
         raise ValueError(f"Session '{name}' not found")
+    save_session = persist_session or state.store.add
 
     def on_started(kid):
+        if kid != s.kernel_id:
+            s.session_id = None
         s.kernel_id = kid
-        state.store.add(s)
+        save_session(s)
 
     def on_sess_started(sid):
         s.session_id = sid
-        state.store.add(s)
+        save_session(s)
 
     runtime = ColabRuntime(
         s.url,
@@ -202,7 +212,7 @@ def run_automation(
             None,
             datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        state.store.add(s)
+        save_session(s)
 
         if op == "drivemount":
             state.history.log_event(
@@ -227,35 +237,163 @@ def run_automation(
     finally:
         try:
             s.running = None
-            state.store.add(s)
+            save_session(s)
         finally:
             runtime.stop()
     return outputs
+
+
+@contextlib.contextmanager
+def _automation_runtime_session(
+    state,
+    name: str,
+) -> Iterator[tuple[SessionState, Callable[[SessionState], None]]]:
+    """Resolve one legacy or durable runtime under its exclusive lease."""
+    legacy_session = state.store.get(name)
+    if legacy_session is not None:
+        with compatibility_session_lease(
+            name,
+            endpoint=legacy_session.endpoint,
+        ):
+            yield legacy_session, state.store.add
+        return
+
+    with _client_from_cli_state() as client:
+        stored_session = client.store.get_session(name)
+        if stored_session is None:
+            raise api_error(
+                "SESSION_NOT_FOUND",
+                f"Session not found: {name}",
+                exit_code=ExitCode.NOT_FOUND,
+                retryable=False,
+                suggested_action="ensure_session",
+            )
+        health = client.session_probe(name, timeout=10)
+        if not health.kernel_execution_ready:
+            raise api_error(
+                "SESSION_NOT_READY",
+                f"Session is not execution-ready: {name}",
+                exit_code=ExitCode.UNAVAILABLE,
+                retryable=True,
+                suggested_action="probe_session_and_retry",
+            )
+        stored_session = client.store.get_session(name)
+        if stored_session is None:
+            raise api_error(
+                "SESSION_NOT_FOUND",
+                f"Session not found after probe: {name}",
+                exit_code=ExitCode.NOT_FOUND,
+                retryable=False,
+                suggested_action="ensure_session",
+            )
+        runtime_session = SessionState(
+            name=stored_session.name,
+            token=stored_session.runtime_token,
+            url=stored_session.backend_url,
+            endpoint=stored_session.endpoint,
+            variant=stored_session.variant,
+            accelerator=stored_session.hardware,
+            kernel_id=stored_session.kernel_id,
+            session_id=stored_session.jupyter_session_id,
+        )
+        original_kernel_id = stored_session.kernel_id
+        original_session_id = stored_session.jupyter_session_id
+
+        def persist_identity(session: SessionState) -> None:
+            if session.kernel_id is None or session.session_id is None:
+                return
+            if (
+                session.kernel_id != original_kernel_id
+                and session.session_id == original_session_id
+            ):
+                return
+            client.store.update_session_connection(
+                name,
+                kernel_id=session.kernel_id,
+                jupyter_session_id=session.session_id,
+            )
+
+        with client.session_lease(name, reconnect=True):
+            yield runtime_session, persist_identity
 
 
 def auth(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
     ] = None,
+    drive_read_only: Annotated[
+        bool,
+        typer.Option(
+            "--drive-read-only",
+            help="Create exact Drive read-only ADC instead of classic VM auth",
+        ),
+    ] = False,
+    oauth_config: Annotated[
+        Optional[Path],
+        typer.Option(
+            "--oauth-config",
+            help="Protected development desktop OAuth config (non-authorizing)",
+        ),
+    ] = None,
+    no_open_browser: Annotated[
+        bool,
+        typer.Option(
+            "--no-open-browser",
+            help="Print the consent URL instead of opening it",
+        ),
+    ] = False,
+    timeout: Annotated[
+        float,
+        typer.Option("--timeout", help="Authorization deadline in seconds"),
+    ] = INTERACTIVE_AUTOMATION_TIMEOUT_SEC,
 ):
     """Authenticate with Google on the VM"""
     from colab_cli.common import state
 
     name = state.resolve_session(session)
     legacy_session = state.store.get(name)
+    if drive_read_only:
+        if oauth_config is not None:
+            typer.echo(
+                "[colab] Development Drive OAuth configuration is non-authorizing.",
+                err=True,
+            )
+        try:
+            result = authorize_drive_readonly_compatibility(
+                name,
+                legacy_session=legacy_session,
+                oauth_config_path=oauth_config,
+                open_browser=not no_open_browser,
+                timeout=timeout,
+            )
+        except BetterColabError as error:
+            typer.echo(error.error.message, err=True)
+            raise typer.Exit(code=int(error.exit_code)) from None
+        typer.echo(
+            f"[colab] Exact Drive read-only credential authorized on {name} "
+            f"({result.provider_mode or 'unknown'}; "
+            f"production_authorized={str(result.production_authorized).lower()})."
+        )
+        return
     code = "import os\nos.environ['USE_AUTH_EPHEM'] = '0'\nfrom google.colab import auth\nauth.authenticate_user()"
     typer.echo(f"[colab] Starting Google Auth flow on {name}...")
-    with compatibility_session_lease(
-        name,
-        endpoint=getattr(legacy_session, "endpoint", None),
-    ):
-        run_automation(
-            name,
-            "auth",
-            code,
-            allow_stdin=True,
-            timeout=INTERACTIVE_AUTOMATION_TIMEOUT_SEC,
-        )
+    try:
+        with _automation_runtime_session(state, name) as (
+            runtime_session,
+            persist_session,
+        ):
+            run_automation(
+                name,
+                "auth",
+                code,
+                allow_stdin=True,
+                timeout=INTERACTIVE_AUTOMATION_TIMEOUT_SEC,
+                session_state=runtime_session,
+                persist_session=persist_session,
+            )
+    except BetterColabError as error:
+        typer.echo(error.error.message, err=True)
+        raise typer.Exit(code=int(error.exit_code)) from None
 
 
 def drivemount(
@@ -275,13 +413,12 @@ def drivemount(
     from colab_cli.common import state
 
     name = state.resolve_session(session)
-    legacy_session = state.store.get(name)
     code = _build_drivemount_code(path, read_only=read_only)
     typer.echo(f"[colab] Mounting Google Drive to '{path}' on {name}...")
     try:
-        with compatibility_session_lease(
-            name,
-            endpoint=getattr(legacy_session, "endpoint", None),
+        with _automation_runtime_session(state, name) as (
+            runtime_session,
+            persist_session,
         ):
             run_automation(
                 name,
@@ -290,10 +427,15 @@ def drivemount(
                 allow_stdin=True,
                 path=path,
                 timeout=INTERACTIVE_AUTOMATION_TIMEOUT_SEC,
+                session_state=runtime_session,
+                persist_session=persist_session,
             )
     except DriveAuthError as error:
         typer.echo(str(error), err=True)
         raise typer.Exit(1) from None
+    except BetterColabError as error:
+        typer.echo(error.error.message, err=True)
+        raise typer.Exit(code=int(error.exit_code)) from None
 
 
 def install(

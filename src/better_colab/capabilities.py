@@ -84,6 +84,43 @@ COMMANDS: tuple[CommandCapability, ...] = (
         arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
     ),
     CommandCapability(
+        name="drive-auth authorize",
+        summary="Create exact Drive read-only ADC inside one durable runtime.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("oauth_config", "path"),
+            _arg("no_open_browser", "boolean", default=False),
+            _arg("timeout", "seconds", default=600),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="drive-auth clear",
+        summary="Explicitly delete the VM-local Drive credential.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("confirm", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="drive-auth revoke",
+        summary="Revoke remotely, deleting locally only after proven success.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("confirm", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="drive-auth status",
+        summary="Refresh-check and report non-secret credential metadata.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
         name="execution batch cancel",
         summary="Request cancellation of a durable cell batch.",
         arguments=[

@@ -103,6 +103,7 @@ def create_app(
             "capabilities",
             "controller",
             "doctor",
+            "drive-auth",
             "execution",
             "notebook",
             "session",

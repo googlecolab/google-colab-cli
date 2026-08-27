@@ -111,6 +111,31 @@ def read_private_text(path: str | os.PathLike[str]) -> str:
         os.close(descriptor)
 
 
+def read_private_bytes(path: str | os.PathLike[str]) -> bytes:
+    """Read exact bytes from one validated owner-only regular file."""
+
+    file_path = Path(path).expanduser()
+    if file_path.is_symlink():
+        raise PrivatePathError(f"Unsafe private path (symbolic link): {file_path}")
+    try:
+        descriptor = os.open(file_path, _open_flags(os.O_RDONLY))
+    except OSError as error:
+        raise PrivatePathError(
+            f"Unable to read private path safely: {file_path}"
+        ) from error
+    try:
+        _validate_stat(file_path, os.fstat(descriptor))
+        os.fchmod(descriptor, PRIVATE_FILE_MODE)
+        chunks = []
+        while True:
+            chunk = os.read(descriptor, 64 * 1024)
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
+    finally:
+        os.close(descriptor)
+
+
 def _fsync_directory(directory: Path) -> None:
     if os.name == "nt":
         return

@@ -56,7 +56,9 @@ def test_capabilities_are_bounded_and_cursor_paged():
     assert {item.name for item in first.commands}.isdisjoint(
         item.name for item in second.commands
     )
-    assert all("drive" not in item.name for item in first.commands + second.commands)
+    assert all(
+        item.name != "drivemount" for item in first.commands + second.commands
+    )
 
 
 def test_capabilities_reject_invalid_cursor_and_limit():

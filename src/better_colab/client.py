@@ -24,6 +24,8 @@ from better_colab.models import (
     ControllerStatus,
     ControllerStopResult,
     DoctorResult,
+    DriveAuthOperationResult,
+    DriveAuthStatusResult,
     ExecutionListResult,
     ExecutionResult,
     ExecutionWaitResult,
@@ -405,6 +407,126 @@ class BetterColabClient:
             timeout=timeout,
         )
         return SessionHealthResult.model_validate(result)
+
+    def _drive_runtime_target(self, name: str, *, probe_timeout: float):
+        from better_colab.drive_readonly import RuntimeTarget
+
+        session = self.store.get_session(name)
+        if session is None:
+            raise api_error(
+                "SESSION_NOT_FOUND",
+                f"Session not found: {name}",
+                exit_code=ExitCode.NOT_FOUND,
+                retryable=False,
+                suggested_action="ensure_session",
+            )
+        health = self.session_probe(name, timeout=probe_timeout)
+        if not health.kernel_execution_ready:
+            raise api_error(
+                "SESSION_NOT_READY",
+                f"Session is not execution-ready: {name}",
+                exit_code=ExitCode.UNAVAILABLE,
+                retryable=True,
+                suggested_action="probe_session_and_retry",
+            )
+        session = self.store.get_session(name)
+        if session is None:
+            raise api_error(
+                "SESSION_NOT_FOUND",
+                f"Session not found after probe: {name}",
+                exit_code=ExitCode.NOT_FOUND,
+                retryable=False,
+                suggested_action="ensure_session",
+            )
+
+        def persist_identity(kernel_id: str, jupyter_session_id: str) -> None:
+            self.store.update_session_connection(
+                name,
+                kernel_id=kernel_id,
+                jupyter_session_id=jupyter_session_id,
+            )
+
+        return RuntimeTarget(
+            name=session.name,
+            url=session.backend_url,
+            token=session.runtime_token,
+            kernel_id=session.kernel_id,
+            session_id=session.jupyter_session_id,
+            persist_identity=persist_identity,
+        )
+
+    @staticmethod
+    def _drive_provider():
+        from better_colab.drive_readonly import DriveReadonlyProvider
+
+        return DriveReadonlyProvider()
+
+    def drive_auth_authorize(
+        self,
+        name: str,
+        *,
+        oauth_config_path: str | os.PathLike[str] | None = None,
+        open_browser: bool = True,
+        timeout: float = 600,
+    ) -> DriveAuthOperationResult:
+        provider = self._drive_provider()
+        prepared_authorization = provider.prepare_authorization(
+            oauth_config_path,
+            timeout=timeout,
+        )
+        target = self._drive_runtime_target(
+            name,
+            probe_timeout=min(10, timeout),
+        )
+        with self.session_lease(name, reconnect=True):
+            return provider.authorize(
+                target,
+                oauth_config_path=oauth_config_path,
+                open_browser=open_browser,
+                timeout=timeout,
+                _prepared_authorization=prepared_authorization,
+            )
+
+    def drive_auth_status(self, name: str) -> DriveAuthStatusResult:
+        target = self._drive_runtime_target(name, probe_timeout=10)
+        with self.session_lease(name, reconnect=True):
+            return self._drive_provider().status(target)
+
+    def drive_auth_revoke(
+        self,
+        name: str,
+        *,
+        confirm: bool = False,
+    ) -> DriveAuthOperationResult:
+        if not confirm:
+            raise api_error(
+                "CONFIRMATION_REQUIRED",
+                "Drive credential revocation requires --confirm",
+                exit_code=ExitCode.USAGE,
+                retryable=False,
+                suggested_action="repeat_with_confirm",
+            )
+        target = self._drive_runtime_target(name, probe_timeout=10)
+        with self.session_lease(name, reconnect=True):
+            return self._drive_provider().revoke(target)
+
+    def drive_auth_clear(
+        self,
+        name: str,
+        *,
+        confirm: bool = False,
+    ) -> DriveAuthOperationResult:
+        if not confirm:
+            raise api_error(
+                "CONFIRMATION_REQUIRED",
+                "Local Drive credential deletion requires --confirm",
+                exit_code=ExitCode.USAGE,
+                retryable=False,
+                suggested_action="repeat_with_confirm",
+            )
+        target = self._drive_runtime_target(name, probe_timeout=10)
+        with self.session_lease(name, reconnect=True):
+            return self._drive_provider().clear(target)
 
     @contextlib.contextmanager
     def session_lease(

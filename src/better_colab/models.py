@@ -153,6 +153,30 @@ class SessionHealthResult(HealthResult):
     variant: str
 
 
+class DriveAuthStatusResult(PublicModel):
+    wire_mandatory: ClassVar[tuple[str, ...]] = (
+        "credential_present",
+        "kernel_bound",
+        "refresh_token_present",
+        "refresh_valid",
+        "production_authorized",
+    )
+
+    session: str
+    credential_present: bool
+    kernel_bound: bool
+    refresh_token_present: bool
+    refresh_valid: bool
+    scope: str | None = None
+    oauth_config_sha256: str | None = None
+    provider_mode: str | None = None
+    production_authorized: bool = False
+
+
+class DriveAuthOperationResult(DriveAuthStatusResult):
+    action: str
+
+
 class SourceProvenance(PublicModel):
     kind: str
     sha256: str

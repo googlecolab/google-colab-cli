@@ -14,6 +14,8 @@ __all__ = [
     "ControllerStatus",
     "ControllerStopResult",
     "DoctorResult",
+    "DriveAuthOperationResult",
+    "DriveAuthStatusResult",
     "ErrorDetail",
     "ExecutionState",
     "ExecutionListResult",

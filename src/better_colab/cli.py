@@ -3,6 +3,7 @@
 from better_colab import (
     commands,
     controller_commands,
+    drive_auth_commands,
     durable_commands,
     execution_commands,
     notebook_commands,
@@ -17,6 +18,7 @@ app = create_app(
     durable_wrappers=True,
 )
 commands.register(app)
+drive_auth_commands.register(app)
 durable_commands.register(app)
 execution_commands.register(app)
 controller_commands.register(app)
