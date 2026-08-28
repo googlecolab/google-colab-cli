@@ -1,8 +1,10 @@
 ---
 title: Better Colab Codex plugin
 status: implemented
-last_updated: 2026-07-18
+last_updated: 2026-08-28
 change_log:
+  - date: 2026-08-28
+    summary: Added the tested visible-terminal handoff for interactive Drive consent without adding an app, MCP server, or embedded OAuth capability.
   - date: 2026-07-18
     summary: Packaged the canonical portable skill as a strict-semver, skill-only Codex plugin with reproducible archives and isolated install validation.
 ---
@@ -18,6 +20,11 @@ The manifest is prominently unofficial and unaffiliated, uses Apache-2.0
 metadata, points back to the fork repository, and declares only
 `skills: "./skills/"`. It has no MCP server, app, hook, Drive capability, or
 marketplace metadata.
+
+The packaged skill may hand `colab drivemount` to a new user-visible terminal.
+That is an instruction to run the installed compatibility CLI, not an embedded
+Drive connector or credential flow; the user completes browser consent and
+presses Enter directly in that terminal.
 
 ## Package contents
 

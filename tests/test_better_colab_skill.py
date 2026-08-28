@@ -69,10 +69,14 @@ def test_portable_skill_teaches_the_agent_first_contract():
         assert fragment in content
 
 
-def test_portable_skill_is_vendor_neutral_drive_free_and_self_contained():
+def test_portable_skill_has_visible_drive_handoff_and_is_self_contained():
     content = SKILL.read_text().lower()
 
-    assert "drivemount" not in content
+    assert "colab drivemount -s name" in content
+    assert "new user-visible terminal" in content
+    assert "press enter" in content
+    assert "hidden agent pty" in content
+    assert "verify the mount" in content
     assert "google.colab.drive" not in content
     assert "mcp" not in content
     assert "codex" not in content
@@ -99,7 +103,7 @@ def test_stale_bundled_skill_is_removed():
 def test_portable_skill_design_records_validation_and_forward_testing():
     content = DESIGN.read_text()
 
-    assert "last_updated: 2026-07-18" in content
+    assert "last_updated: 2026-08-28" in content
     assert ".agents/skills/better-colab/SKILL.md" in content
     assert "4,096-byte" in content
     assert "fresh-agent" in content

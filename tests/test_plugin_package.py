@@ -138,7 +138,7 @@ def test_ci_checks_plugin_copy_and_release_tag_version():
 def test_plugin_design_records_archive_and_isolated_install_validation():
     content = DESIGN.read_text()
 
-    assert "last_updated: 2026-07-18" in content
+    assert "last_updated: 2026-08-28" in content
     assert "plugins/better-colab/.codex-plugin/plugin.json" in content
     assert "tools/package_plugin.py" in content
     assert "integration/repro_plugin_install/test.sh" in content
