@@ -46,7 +46,7 @@ from better_colab.protocol import (
     DEFAULT_OUTPUT_PAGE_BYTES,
     SCHEMA_VERSION,
 )
-from better_colab.storage import DurableStore, ProfileSpec, StatePaths
+from better_colab.storage import DurableStore, ProfileSpec, StatePaths, StoredSession
 
 
 def _notebook_document(path):
@@ -244,6 +244,28 @@ class BetterColabClient:
             status=status,
         )
 
+    def _delete_local_session(self, session: StoredSession) -> None:
+        if session.keep_alive_pid is not None:
+            self._terminate_keep_alive(session.keep_alive_pid)
+        self.store.delete_session(session.name)
+
+    def _reconcile_sessions(self, control: Any | None = None) -> list[StoredSession]:
+        """Return server-confirmed rows, preserving all rows on list failure."""
+        sessions = self.store.list_sessions()
+        if not sessions:
+            return []
+        control = control or self._control_client()
+        active_endpoints = {
+            str(assignment.endpoint) for assignment in control.list_assignments()
+        }
+        reconciled = []
+        for session in sessions:
+            if session.endpoint in active_endpoints:
+                reconciled.append(session)
+                continue
+            self._delete_local_session(session)
+        return reconciled
+
     def ensure_session(
         self,
         name: str,
@@ -261,6 +283,14 @@ class BetterColabClient:
             )
         variant, accelerator = self._hardware_request(gpu=gpu, tpu=tpu)
         existing = self.store.get_session(name)
+        control = None
+        if existing is not None:
+            control = self._control_client()
+            reconciled = {
+                session.name: session
+                for session in self._reconcile_sessions(control)
+            }
+            existing = reconciled.get(name)
         if existing is not None:
             requested = accelerator.value
             if (
@@ -276,7 +306,7 @@ class BetterColabClient:
                 )
             return self._session_summary(existing, status="ready")
 
-        control = self._control_client()
+        control = control or self._control_client()
         assignment = control.assign(
             uuid.uuid4(),
             variant=variant,
@@ -322,7 +352,7 @@ class BetterColabClient:
         return SessionListResult(
             sessions=[
                 self._session_summary(session)
-                for session in self.store.list_sessions()
+                for session in self._reconcile_sessions()
             ]
         )
 
@@ -339,7 +369,14 @@ class BetterColabClient:
         with self.session_lease(name, reconnect=False):
             if session.keep_alive_pid is not None:
                 self._terminate_keep_alive(session.keep_alive_pid)
-            self._control_client().unassign(session.endpoint)
+            from colab_cli.client import ColabRequestError
+            from colab_cli.utils import get_status_code
+
+            try:
+                self._control_client().unassign(session.endpoint)
+            except ColabRequestError as error:
+                if get_status_code(error) != 404:
+                    raise
             self.store.delete_session(name)
         return SessionStopResult(name=name, stopped=True)
 

@@ -1,5 +1,6 @@
 ---
 log:
+2026-08-28: Reconciled durable Better Colab session records against the authoritative assignment list before list or reuse. Server-absent rows now lose their local keep-alive and database record; assignment-list failures preserve local evidence and fail instead of claiming absence. Stop treats an unassign 404 as an idempotent already-absent outcome and removes the stale local row.
 2026-08-15: Hardened compatibility state, settings, OAuth cache, logs, and JSONL history as private local data. CLI-managed directories are mode `0700`; private files and stable lock sidecars are mode `0600`, validated against symlinks, non-regular files, wrong ownership, and hard links. State writes now use same-directory atomic replacement under the existing read/write lock, malformed nonblank state raises without overwriting evidence, history validates session-derived filenames and serializes complete durable appends, and the idempotent legacy-history scrubber coordinates with live writers. Keep-alive history no longer stores response bodies, and session sync no longer converts an authentication failure into an empty successful listing.
 2026-07-18: Added the core durable flat-session adapters. `better-colab new`, `sessions`, `status`, and `stop` now share `BetterColabClient` models and SQLite profile state; stop acquires an exclusive non-reconnecting controller lease before unassignment. The optional `colab` executable retains the upstream JSON-file/session-backend workflow. Verified live with one CPU assignment and final local/server orphan checks.
 2026-06-15: Switched the keep-alive daemon from the `colab.pa.googleapis.com` `RuntimeService/KeepAliveAssignment` RPC to a Tunnel Frontend HTTP ping (`GET /tun/m/<endpoint>/keep-alive/` with `X-Colab-Tunnel: Google`) on `colab.research.google.com`. The RPC required `serviceusage` consumer access to Colab's internal project `1014160490159`, which ordinary user accounts lack, so every external user hit HTTP 403 `USER_PROJECT_DENIED` and their CLI sessions were idle-pruned within minutes (issue #14). Reproduced live with a third-party account; verified the tunnel ping is accepted by the same bearer-token credential that already works for `assign`. A `ReadTimeout` on the ping is treated as success (TFE records activity before forwarding to the often-non-responding VM). Generalized the pre-flight remediation messaging away from the now-irrelevant `colaboratory`/`pa.googleapis.com` framing, and removed the dead grpc-web client-registry/API-key code.
@@ -17,14 +18,22 @@ The primary `better-colab` surface stores sessions in the profile-isolated
 controller database. Its flat commands are wrappers over the same synchronous
 API used by the agent-oriented group:
 
-- `better-colab new -s NAME` calls `ensure_session` and allocates only when the
-  name is absent.
-- `better-colab sessions` lists the active profile's durable records.
+- `better-colab new -s NAME` calls `ensure_session`. A same-name durable row is
+  reused only when its endpoint remains in the authoritative assignment list;
+  otherwise that row is removed and a replacement is allocated.
+- `better-colab sessions` reconciles the active profile's durable records with
+  the authoritative assignment list and prunes server-absent rows.
 - `better-colab status -s NAME` returns the seven-field controller/kernel
   health model; status without a name lists durable sessions.
 - `better-colab stop -s NAME` acquires an exclusive session lease, terminates
   the typed keep-alive helper, unassigns the endpoint, and deletes the durable
-  session. The lease is released without reconnecting to a stopped runtime.
+  session. A server-side 404 is accepted as already absent; other control-plane
+  failures leave the local record available for diagnosis. The lease is
+  released without reconnecting to a stopped runtime.
+
+Reconciliation fails closed: if authentication or assignment listing fails,
+no durable row is deleted and the upstream error is returned. Server sessions
+that were never adopted into the durable profile are not imported implicitly.
 
 The grouped `session ensure|list|status|probe|stop` commands remain the
 canonical machine-facing interface. The optional `colab` executable retains
@@ -104,7 +113,6 @@ To prevent Colab VMs from being deleted due to idle timeouts (standard is ~90 mi
     - **Repeated 4xx**: After two consecutive 4xx responses, the daemon exits with `reason=consecutive_4xx_errors`. With the TFE tunnel ping, a normal read-timeout is not counted as a 4xx (it is treated as success), so this branch is now reached only by genuine HTTP errors such as a 404 for a deleted/expired assignment.
 
 ## TODO / Future Work
-- **Backend Sync**: Implement a way to reconcile the local `sessions.json` with the output of `colab sessions`.
 - **Resource Usage**: Add real-time resource usage (CPU/RAM/GPU) to the `status` output by executing a diagnostic snippet on the VM.
 
 ## Implementation Details
@@ -131,6 +139,11 @@ TDD is mandatory for all session management features.
 ### 1. Mock Assignment API
 - **Test Case**: Verify `colab new` correctly parses a `PostAssignmentResponse` and stores it in the local `StateStore`.
 - **Test Case**: Verify `colab stop` sends a `POST` request with the correct XSRF token to the unassign endpoint.
+- **Test Case**: Verify typed list and ensure remove only server-absent durable
+  rows, replace a stale same-name row, and retain rows when assignment listing
+  fails.
+- **Test Case**: Verify typed stop removes a local row after an unassign 404 but
+  propagates other control-plane failures.
 - **Test Case**: Verify that the path provided via `-c` is correctly passed to the authentication flow.
 - **Mocking**: Use `unittest.mock` to intercept `requests.Session.request` and return simulated XSSI-prefixed JSON payloads matching the HAR traces.
 
@@ -142,3 +155,11 @@ TDD is mandatory for all session management features.
 - **Test Case (cross-process exclusion)**: Hold the write lock from a separate process and confirm the store's in-process write blocks until release.
 - **Test Case (concurrent readers)**: Hold a read lock from a separate process and confirm the store can still complete a read concurrently.
 - **Test Case (multi-thread regression)**: Two `StateStore` instances writing from different threads must serialize without raising `RuntimeError` (guards the `is_singleton=False` choice).
+
+### Live validation (2026-08-28)
+
+Built wheels were installed into both CLI tool environments. Listing one
+profile removed its server-absent durable rows while preserving an unrelated
+server-only compatibility assignment and rows belonging to other profiles. A
+fresh durable session was then allocated and released; its completed execution
+record remained available after release, and the local controller was stopped.
