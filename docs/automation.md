@@ -1,26 +1,10 @@
 ---
-log:
-2026-08-28: Added an execution-hardened exact-scope Drive credential provider. `better-colab drive-auth authorize|status|revoke|clear` and `colab auth --drive-read-only` use a state-bound PKCE loopback flow, exchange and refresh tokens only inside the exclusively leased assigned kernel, require the token endpoint to report exactly `drive.readonly`, retain only a mode-`0600` refresh credential in protected `/dev/shm`, and expose typed non-secret status. Caller-supplied OAuth clients are always development/non-authorizing. Production remains fail-closed until an externally verified client resource matches the compiled SHA-256. Compatibility auth and read-only mount can now adapt a durable-only session after a readiness probe, while changed kernel/Jupyter identities are persisted without mixed old/new pairs. Hermetic protocol and complete unit checks pass; no live consent, Google approval, or production credential was available for this change.
-2026-08-26: Fixed compatibility automation kernel affinity. `auth`, `drivemount`, and `install` now pass the legacy session's stored kernel and Jupyter session IDs into `ColabRuntime` and persist newly discovered IDs through the same callbacks as ordinary execution, including when execution later fails. Regression tests prove existing IDs are reused and discovered IDs survive cleanup. This change does not alter OAuth scopes, credential selection, Drive authorization, or the durable core execution engine.
-2026-08-18: Live-accepted the corrected Drive flow on one disposable CPU runtime. The coordinator performed dry-run GET/POST, displayed one validated consent URL, accepted one explicit human Continue, fetched a fresh XSRF token, and completed the bodyless final POST with HTTP 200 and `success: true`; history contains exactly one `drive_auth_success` and no consent URL, Authorization header, or XSRF-header material. `drive.mount('/content/drive', readonly=True)` completed, and an exact-hash metadata-only probe found one `fuse.drive` mount with `ro`, the expected fixed lake-root directory, `training_authorized: false`, no Drive content read, and no Drive write. The runtime was released and an account-wide session query returned an empty list. This verifies the repaired native protocol and read-only source generation; it does not supply the separate exact-scope Drive identity observation.
-2026-08-18: Retried the corrected flow on one disposable CPU runtime after a guarded nonce execution succeeded. The dry run emitted one validated consent URL, but the human approval occurred after the 600-second command deadline, so the coordinator had already cancelled before Continue and no final propagation request was made. A retry then failed locally before contacting Colab because host ADC required separate reauthentication. The exact runtime endpoint later returned HTTP 404; its stale local keep-alive and session record were removed. Account-wide absence could not be freshly listed with expired ADC. This attempt does not verify final propagation, mounting, or an upstream failure. Drive authorization errors now exit with one sanitized phase-specific message instead of rendering Typer's internal traceback.
-2026-08-18: Corrected Drive credential propagation after comparing the timed-out live trace with the official Colab client. Correlation IDs may be strings or integers and are echoed with their exact wire type while raw values stay out of history. The coordinator now performs one fresh-token/bodyless dry run, waits for one explicit `/dev/tty` Continue after the browser's close-window page when consent is needed, then performs a second fresh-token/bodyless final propagation and accepts only `success: true`. It no longer polls, reuses an XSRF token, or sends multipart `file_id`. Added `colab drivemount --read-only`, which generates `drive.mount(path, readonly=True)` while preserving the read-write default. The packaged runtime continues to use the released `jupyter-kernel-client==1.0.1` API. The earlier live timeout verifies the removed polling deadlock, not final propagation or mounting; live acceptance of the corrected sequence remains pending.
-2026-08-15: Hardened the compatibility automation boundary after credential-bearing request metadata, response bodies, Drive authorization URLs, and stdin values were found in local diagnostics. HTTP logs are now metadata-only and query-free behind a rotating private sink with defense-in-depth redaction; Drive propagation uses a bounded, cancellable coordinator with strict response and redirect validation; interactive execution has a real 600-second wall-clock deadline plus best-effort kernel interrupt; generated Drive/install source uses Python literals; and legacy history can be scrubbed idempotently without racing active writers. Canary tests assert secrets are absent from every persisted and rendered sink.
-2026-08-15: Fixed the compatibility runtime's Jupyter stdin handling. Current `jupyter-kernel-client` passes a full `input_request` message to hooks, invokes them synchronously, and ignores return values, so the former prompt-string wrapper collected OAuth codes locally without sending them to the VM. The wrapper now mirrors the installed hook contract, explicitly sends `input_reply`, avoids replying to stale requests, uses `getpass` for password prompts, and records only `<redacted>` in history. Added regression coverage for normal, password, stale-request, EOF, cancellation, and invalid/foreign-message paths.
-2026-07-18: Routed `better-colab install` through durable execution while retaining `colab install` as the direct compatibility path. Package arguments are emitted as safe Python literals; local requirements bytes are embedded in the protected queued source, recreated in a deterministic remote temporary file, and removed after pip/uv finishes. JSON mode suppresses installer output and maps proven execution failure to `INSTALL_FAILED`/exit 1. Also fixed `whoami` to resolve the callback-configured auth state lazily.
-2026-06-11: Replaced the `oauth2` provider's `run_local_server()` (localhost redirect) with a remote copy-paste flow (`_run_remote_flow` in `auth.py`). The CLI now prints an authorization URL built with `redirect_uri=https://sdk.cloud.google.com/applicationdefaultauthcode.html` and `token_usage=remote`, then reads the pasted authorization code via `input()` and exchanges it with `flow.fetch_token(code=...)`. This is the same flow `gcloud auth application-default login` uses and works identically in local and remote/headless/container environments, removing the heuristic of whether to auto-open a browser. Confirmed server-side acceptance with a live GET-only check against the bundled cloud-SDK client (`764086051850-...`); the OOB redirect and a non-bundled client id were both verified to be rejected (`OOB flow has been blocked` / `redirect_uri_mismatch`). Unit tests in `tests/test_auth.py` assert no localhost server is started, the redirect URI + `token_usage=remote` are set, and the pasted code is exchanged.
-2026-06-01: Enabled `colab update --install` self-update on macOS in addition to Linux. Refactored platform check logic to keep the implementation DRY and updated both tests and documentation. Also, on these platforms, an additional message is shown recommending `colab update --install` to upgrade in place, positioned above the standard `pip`/`uv` installation command.
-2026-05-29: Added default OAuth2 client config (`oauth_config.json`) as a bundled package resource and restored fallback loading logic in `get_credentials()`. The CLI now falls back to using these default credentials when no explicit local config is found. Added `integration/repro_bundled_oauth` integration test.
-2026-05-27: Refactored `colab README` and `colab AGENT` to bundle `README.md` and `AGENTS.md` via Hatchling's `force-include` and read them using `importlib.resources` instead of `importlib.metadata`. `colab AGENT` now correctly prints `AGENTS.md`.
-2026-05-27: Extended `colab update --install` to detect if the CLI was installed via `uv tool install` (by checking if `sys.executable` contains `/uv/`) and if so, use `uv tool install -U google-colab-cli` to upgrade.
-2026-05-27: Updated auto-update upgrade hint to recommend `pip install --upgrade google-colab-cli` instead of `colab`, aligning with the PyPI package name.
-2026-05-27: `colab url` now emits BOTH the `?dbu=<urlencoded path>` query parameter (existing) AND a new `#datalabBackendUrl=<full URL>` hash fragment (new). Format: `https://<host>/notebooks/empty.ipynb?dbu=%2Ftun%2Fm%2F<endpoint>#datalabBackendUrl=<host>/tun/m/<endpoint>`. Why both: some Colab frontend code paths consult the hash fragment first and ignore `dbu` entirely, so the previously-emitted query-only form failed silently for those users (the frontend fell through to allocating a fresh VM via `/tun/m/assign`). The fragment value is a FULL URL with scheme + host (NOT just the path) and is emitted RAW (no URL encoding) because browsers don't decode the fragment before passing `location.hash` to page JS — Colab's parser calls `new URL(rawString)` directly. The fragment host always matches `--host` so Colab's same-origin enforcement on embedded backend URLs doesn't block the connection, and sandbox/dev users (`--host https://colab.sandbox.google.com`) get a sandbox fragment automatically. Three new test cases in `tests/test_url.py` cover the raw-encoding requirement (`%3A`/`%2F` must NOT appear in the fragment), the both-signals-present invariant, and `--open` propagating the fragment to `webbrowser.open()`. Integration-verified live against synthetic session state with three host shapes (default, sandbox, trailing-slash); all produced correctly-shaped URLs with no `//` artifacts.
-2026-05-07: Added a developer-only `colab whoami` subcommand (hidden from `colab --help`). Mints an access token via the same `auth.get_credentials(...)` path the rest of the CLI uses (honoring the global `--auth=...` flag), refreshes the credentials, then queries `https://oauth2.googleapis.com/tokeninfo` to print the email, scopes, audience, and expiry of whatever the CLI is about to send. Built specifically to short-circuit the "why is my call to colab.pa.googleapis.com 403-ing" debugging loop — the answer is almost always "missing scope" or "wrong identity", both of which `whoami` makes immediately visible. Hidden via `app.command(hidden=True)`; reachable via `colab whoami` or `colab whoami --help`. Suppressed from the daily-update banner check (added to `_AUTO_UPDATE_SUPPRESSED` in `cli.py`) so the banner doesn't obscure the auth output.
-2026-05-11: Removed the local-file update source (`update_file_path` setting and `_fetch_local` helper); `colab update` now consults PyPI only. Switched the default `update_url` to the canonical PyPI JSON API (`https://pypi.org/pypi/google-colab-cli/json`), which already exposes the `info.version` schema the auto-update subsystem expects. Re-added `colab update --install` as a public self-install path that runs `pip install -U google-colab-cli` against the current `sys.executable`; Linux-only (other platforms exit non-zero with an explanatory message), and a silent no-op when the cached `latest_version` is already at or below the current install.
-2026-05-12: Added an optional `timeout=` parameter to `ColabRuntime.execute_code` that flows through to both the `execute()` and `execute_interactive()` branches. `colab auth` and `colab drivemount` now pass `timeout=600` (10 min) via a shared `INTERACTIVE_AUTOMATION_TIMEOUT_SEC` constant in `commands/automation.py`. Background: `jupyter_kernel_client` defaults to a 10s timeout that is consumed while the kernel waits on `input_request`. With the drivefs hook prompting the user to OAuth in their browser, users hit `TimeoutError` and saw "drivemount failed" even when the mount later succeeded server-side. Superseded 2026-08-15: `ColabRuntime` now wraps the complete synchronous call in a real wall-clock deadline rather than assuming upstream message activity provides a total bound.
+title: Automation and utility commands
+version: 0.1.0
+last_updated: 2026-08-28
 ---
 
-# Design: Automation and Utility (`auth`, `install`, `log`, `pay`, `version`, `update`, `whoami`)
+# Automation and utility commands (`auth`, `install`, `log`, `pay`, `version`, `update`, `whoami`)
 
 ## Overview
 
@@ -69,7 +53,7 @@ allowing the core `Client` to remain authentication-agnostic — it only sees a
 
 The CLI talks to the Colab session backend at `colab.research.google.com`
 for assignment, unassignment, the contents API, **and keep-alive** (the TFE
-tunnel ping — see `01_session_management.md`). The `userinfo.email` scope is
+tunnel ping — see `sessions.md`). The `userinfo.email` scope is
 sufficient for this host.
 
 > Historical note: keep-alive previously used the `RuntimeService`
@@ -457,18 +441,20 @@ JSON mode emits one schema-v1 result and maps a proven kernel error to
       - openid
     ```
 
-### 9. README and AGENT (`colab README`, `colab AGENT`)
+### 9. README (`colab README`)
 
--   **Action**: Print the bundled `README.md` or `AGENTS.md` file.
+-   **Action**: Print the bundled `README.md` file.
 -   **Implementation**:
     -   Uses `importlib.resources.files("colab_cli").joinpath(...)` to read the
-        bundled `README.md` (for `colab README`) or `AGENTS.md` (for `colab AGENT`)
-        from the package resources.
-    -   The files are bundled into the package via Hatchling's `force-include`
+        bundled `README.md` from the package resources.
+    -   The file is bundled into the package via Hatchling's `force-include`
         configuration in `pyproject.toml`.
     -   If reading from resources fails (e.g. during development when not
-        installed), it falls back to reading the files from the project root.
+        installed), it falls back to reading the file from the project root.
     -   Prints the content to stdout.
+    -   The upstream `colab AGENT` and `colab skill` commands are not part of
+        either Better Colab executable; the agent guide is the portable skill
+        under `.agents/skills/better-colab/`.
 
 ## Implementation Details
 
@@ -484,69 +470,3 @@ JSON mode emits one schema-v1 result and maps a proven kernel error to
     emitted with `repr()` as single Python literals. The installer fallback
     catches only process/OS launch errors; it does not turn arbitrary program
     failures into a second execution path.
-
-## Testing Strategy
-
-TDD is mandatory for all automation features.
-
-### 1. Mock Kernel Injection
-
--   **Test Case**: Verify `colab auth` correctly injects `from google.colab
-    import auth; auth.authenticate_user()`.
--   **Test Case**: Verify `colab install` correctly injects `pip install` or `uv
-    install` commands to the remote VM kernel.
--   **Test Case**: Verify `colab drivemount` correctly injects `drive.mount()`
-    commands and registers the `colab_request_hook` to intercept credential
-    propagation events.
--   **Test Case**: Verify automation reuses stored kernel/Jupyter session IDs,
-    persists both IDs discovered during reconnect, and retains them when the
-    remote execution fails before normal completion.
-
-### 2. History Capture
-
--   **Test Case**: Verify all code sent via `exec` is correctly appended to the
-    JSON-L history file for that session.
--   **Test Case**: Verify stdin replies are explicitly sent to the kernel while
-    history contains only `<redacted>`.
--   **Test Case**: Verify password prompts use `getpass`, and obsolete prompt
-    replies are skipped when a newer stdin or shell message is already ready.
--   **Test Case**: Verify EOF, Ctrl-C, invalid/foreign messages, hard wall-clock
-    timeout, and off-main-thread deadline rejection without persisting values.
--   **Test Case**: Exercise Drive success, consent, malformed/oversized/non-2xx
-    responses, malicious redirects, string and integer correlation IDs,
-    one explicit Continue, already-authorized flow, fresh XSRF tokens, empty
-    POST bodies, TTY-unavailable/EOF behavior, duplicate IDs, queue-drain
-    concurrency, network timeout, cancellation, deadlines, and reply failure;
-    every accepted request must unblock exactly once and every error must
-    remain sanitized.
--   **Test Case**: Seed unique canaries in HTTP query parameters, headers,
-    cookies, response bodies, authorization URLs, prompts, and replies, then
-    assert each canary is absent from log/history files and raised exception
-    text. Rendered output may contain only the intentional user-facing prompt
-    and a validated Google consent URL; submitted replies, transport
-    credentials, cookies, and response bodies must remain absent.
--   **Test Case**: Verify `colab log` correctly generates an `.ipynb` from a
-    populated history file.
-
-### 3. `whoami` Identity Resolution
-
--   **Test Case**: Mock the credentials + `urllib.request.urlopen` to return a
-    fake tokeninfo payload; verify the printed output contains the email, the
-    active auth provider name, the scopes (one per line), and a human-readable
-    expires-in (minutes, not raw seconds).
--   **Test Case**: When `urlopen` raises `HTTPError(400)` (revoked/expired
-    token), `whoami` exits non-zero with a message identifying the failure
-    rather than emitting an unhandled traceback.
--   **Test Case**: `colab --help` does NOT mention `whoami` (regression
-    against accidental un-hiding) but `colab whoami --help` still shows the
-    command's own help text.
--   **Test Case**: `creds.refresh()` is called before `creds.token` is read
-    (regression against silently-`None` tokens for service-account /
-    GCE-metadata creds).
-
-### 4. `README` and `AGENT` Commands
-
--   **Test Case**: Verify `colab README` prints the expected content when package metadata is available.
--   **Test Case**: Verify `colab AGENT` prints the same content.
--   **Test Case**: Verify fallback to local `README.md` file when metadata is not available.
--   **Test Case**: Verify error exit when both metadata and local file are unavailable.

@@ -1,18 +1,7 @@
 ---
 title: Durable execution lifecycle
-status: implemented
+version: 0.1.0
 last_updated: 2026-08-18
-change_log:
-  - date: 2026-08-18
-    summary: Moved the private kernel transport boundary to the exact released 1.0.1 dependency and added clean-wheel conformance checks so source resolution cannot differ silently from installed artifacts.
-  - date: 2026-07-17
-    summary: Added exact notebook-cell source capture and restart-safe parent batch scheduling with default stop, continue-on-error, and cancellation policy.
-  - date: 2026-07-17
-    summary: Added proof-preserving same-kernel reconnect, kernel-info idle boundaries, restart reconciliation, permanent gap tracking, and live no-replay verification.
-  - date: 2026-07-17
-    summary: Required output spool finalization and hashing before every terminal transition, with rich output normalized into durable cursor records.
-  - date: 2026-07-17
-    summary: Added the pinned low-level kernel adapter, per-kernel FIFO workers, exact-once dispatch boundary, matching reply/idle proof, idempotent start, condition waits, cancellation, deadlines, and the first live execution suite.
 ---
 
 # Durable execution lifecycle
@@ -136,30 +125,3 @@ non-success terminal child stops the batch and marks later queued children
 Cancellation uses each child's existing queued/running cancellation contract.
 On restart, active parent membership prevents children from being submitted as
 unrelated executions.
-
-## Verification
-
-Deterministic tests cover both evidence orderings, missing/malformed/mismatched
-proof, silent success, prior stdout plus exception metadata, dispatch commit
-before send, one-send idempotency, FIFO/concurrent workers, pre/post-confirm
-disconnect, queued/running cancellation, completion races, and deadline start.
-
-`integration/repro_durable_execution/test.sh` allocates one live CPU runtime
-and verifies silent proof, controlled exception exit/output, detached
-cross-process observation, idempotent retry, and persistent state across
-executions. It stops the controller and runtime, then requires the live session
-list to be empty.
-
-`integration/repro_health_recovery/test.sh` validates the raw nonce probe on a
-live CPU kernel, starts one state-mutating long execution, hard-kills the
-controller after confirmation, elects a replacement, and waits for proof-safe
-reconciliation. The observed restart intentionally resolved to `unknown`
-because terminal messages crossed the observation gap; output remained
-incomplete. A subsequent execution read the kernel counter as exactly one,
-proving the original source was not replayed. The test re-probes readiness,
-stops the assignment, and requires an empty live session list.
-
-`integration/repro_notebook_batches/test.sh` reuses one live CPU kernel to
-verify stateful guarded cell execution, explicit output writeback, stop and
-continue batch policies, undispatched-child isolation, stale-edit rejection,
-guarded ID assignment, and final assignment cleanup.

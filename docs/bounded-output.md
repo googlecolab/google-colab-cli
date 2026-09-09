@@ -1,10 +1,7 @@
 ---
 title: Bounded output and artifacts
-status: implemented
+version: 0.1.0
 last_updated: 2026-07-17
-change_log:
-  - date: 2026-07-17
-    summary: Added protected text spools, transactional byte-range indexes, stable bounded cursors, normalized rich output, immutable artifacts, terminal hashing, and live large-output verification.
 ---
 
 # Bounded output and artifacts
@@ -52,17 +49,3 @@ Any transport observation gap permanently keeps `output_complete=false`.
 Later proof can establish a terminal state but cannot restore completeness.
 Confirmed pruning removes both immutable artifact files and the execution text
 spool; dry-run pruning changes neither.
-
-## Verification
-
-Deterministic tests cover Unicode chunk boundaries, private file modes,
-transactional indexes, cursor replay and advancement, binary/large-text MIME
-artifacts, error/clear/update ordering, terminal finalization, checksum
-promotion, schema-2 migration, and spool pruning.
-
-`integration/repro_bounded_output/test.sh` uses one live CPU assignment. It
-executes more than 200 KiB of Unicode text plus large HTML and PNG output,
-walks and replays bounded pages from separate CLI invocations, reconstructs
-the exact text without duplicate cursors, verifies every artifact checksum and
-mode, validates the whole-text artifact, then stops the controller and runtime
-and requires an empty live session list.

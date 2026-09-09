@@ -1,18 +1,7 @@
 ---
 title: Local controller and startup election
-status: implemented
+version: 0.1.0
 last_updated: 2026-07-18
-change_log:
-  - date: 2026-07-18
-    summary: Added a lazy machine-status entry point and benchmarked cold readiness, warm socket RPCs, warm execution-status CLI latency, and compact response bytes.
-  - date: 2026-07-17
-    summary: Added parent-batch condition topics and short-lived query-only SQLite metadata snapshots so stale WAL readers cannot poison controller handshakes.
-  - date: 2026-07-17
-    summary: Added startup health-cache invalidation, durable recovery-before-queue scheduling, same-kernel reconnect workers, and hard-kill replacement coverage.
-  - date: 2026-07-17
-    summary: Added execution RPCs, persistent per-kernel blocking workers/FIFOs, thread-safe condition publication, queued-work resume, and queued-work stop protection.
-  - date: 2026-07-17
-    summary: Added the framed Unix protocol, single-instance locks, detached autostart, profile RPCs, condition waits, lifecycle commands, and forced-stop reconciliation.
 ---
 
 # Local controller and startup election
@@ -111,18 +100,7 @@ cleanup; the next election sees the released OS lock, removes the stale socket,
 and starts one replacement. Tests kill the detached controller with `SIGKILL`
 and race eight clients; every client observes the same newly elected PID.
 
-## Testing and benchmark strategy
-
-- Round-trip frames; reject oversized/non-object input.
-- Start a real detached subprocess and inspect socket/PID modes.
-- Race 12 clients and assert one spawn and one PID.
-- Preserve a stale socket while a test process holds the lifetime lock.
-- Reject protocol mismatch without replacing the original PID.
-- Wake a blocking condition request from a second connection and time out
-  another without polling.
-- Route same-named sessions in OAuth2 and ADC profiles independently.
-- Refuse normal stop with active work; force and inspect transition journal.
-- Report cold election/readiness and warm RPC p95 without flaky CI thresholds.
+## Performance
 
 The executable uses a lazy machine-status entry point for the exact
 `execution status ... --format=json` observation path. It parses only the

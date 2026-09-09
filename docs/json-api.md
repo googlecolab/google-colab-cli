@@ -1,20 +1,7 @@
 ---
 title: JSON v1 and typed Python API
-status: implemented
+version: 0.1.0
 last_updated: 2026-07-18
-change_log:
-  - date: 2026-07-18
-    summary: Made the core flat session/install adapters consume typed durable models and JSON errors while preserving the optional direct compatibility surface.
-  - date: 2026-07-17
-    summary: Added typed notebook inspection/mutation/writeback and parent/child batch start/status/wait/cancel operations.
-  - date: 2026-07-17
-    summary: Added typed session status/probe results whose JSON form always retains the seven mandatory health fields.
-  - date: 2026-07-17
-    summary: Extended typed output pages with normalized stream, MIME, display, error, metadata, and immutable artifact records while preserving bounded cursor responses.
-  - date: 2026-07-17
-    summary: Added typed execution start/status/wait/output/cancel/list operations and their observation-versus-attached exit behavior.
-  - date: 2026-07-17
-    summary: Added schema-v1 envelopes, public models, capability pagination, response caps, doctor, and legacy JSON adapters.
 ---
 
 # JSON v1 and typed API
@@ -59,9 +46,8 @@ them. Reusing a cursor returns the same page.
 ## Doctor
 
 `better-colab doctor --format json` reports paths, package/Python/platform
-versions, and the seven mandatory health fields. Before the controller
-milestone it reports only passive local socket evidence and makes no
-authentication or backend call. It also skips legacy file logging, so
+versions, and the seven mandatory health fields. It reports only passive local
+socket evidence and makes no authentication, controller, or backend call. It also skips legacy file logging, so
 capability discovery and doctor work in read-only/sandboxed homes.
 
 `BetterColabClient.session_status(name)` and `session_probe(name, timeout=...)`
@@ -123,14 +109,3 @@ assignment, execution-selection, and output-writeback behavior as the CLI.
 `wait_timed_out` field. Attached terminal batch failure exits 1 while
 status remains an exit-0 observation; wait timeout exits 124 without
 cancelling children.
-
-## Testing strategy
-
-- Invoke the CLI through Typer and parse exactly one stdout line.
-- Call the same operations through `BetterColabClient` and assert typed models.
-- Exercise stable not-found/usage errors and exit codes.
-- Page/reuse cursors and reject malformed/out-of-range values.
-- Serialize oversized successes and errors and assert the hard cap.
-- Assert all seven health fields survive null/default omission.
-- Assert notebook and batch CLI results round-trip through the public models.
-- Run retained upstream tests to protect text-mode compatibility.

@@ -6,11 +6,120 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 The package version is derived from the git tag via `hatch-vcs`; each release
-below corresponds to a tag of the same name.
+below corresponds to a tag of the same name. Better Colab versions start at
+0.1.0. The entry below the fork point is the upstream Google Colab CLI changelog
+and is retained for attribution.
 
-## [0.6.0] - 2026-06-16
+## [Unreleased]
+
+## [0.1.0] - 2026-09-09
+
+First release of the unofficial Better Colab fork. Runtime allocation,
+authentication, kernel transport, file operations, and interactive commands
+come from the official Google Colab CLI and keep their attribution.
+
+### Added
+
+- **Distribution boundary:** the `better-google-colab-cli` core package installs
+  only the `better-colab` executable and the synchronous
+  `better_colab.BetterColabClient` API. A separate, version-locked
+  `better-google-colab-cli-compat` package installs the historical `colab`
+  executable, which retains Drive mounting.
+- **JSON v1:** every machine-facing command emits one compact
+  `{"schema_version":1,"ok":...}` envelope on stdout with stable error codes,
+  `retryable`, and `suggested_action`; a 262,144-byte response cap; stable exit
+  classes; cursor-paged `capabilities` discovery; and a side-effect-free
+  `doctor`.
+- **Durable SQLite state:** WAL, `synchronous=FULL`, schema `user_version` 3,
+  profile isolation keyed by config path, OAuth config path, and auth provider,
+  non-destructive one-time import of the upstream `sessions.json`, append-only
+  transition journals, protected `0600`/`0700` storage, and explicit
+  `execution prune` (dry run unless confirmed).
+- **Local controller:** one per-user process owning persistent kernel
+  connections over a mode-`0600` Unix socket with a length-prefixed JSON
+  protocol, startup election and lifetime locks, one blocking worker and FIFO
+  per kernel, condition-driven waits, detached autostart, `controller
+  start|status|stop`, and forced stop that marks active work `unknown`.
+- **Durable executions:** `execution start|status|wait|output|cancel|list`
+  with fsynced source snapshots, idempotency keys that return the original
+  record or fail with `IDEMPOTENCY_CONFLICT` before dispatch, the Jupyter
+  message ID committed before a single send, success requiring both a matching
+  `execute_reply` and IOPub `status: idle`, verified interrupts and deadlines,
+  observational wait timeouts (exit 124), and honest `unknown` for ambiguity.
+- **Bounded output and artifacts:** execution-local text spools indexed by
+  cursor, stable opaque cursors, 65,536-byte default pages, normalized rich
+  output events, immutable artifacts with media type, byte size, and SHA-256,
+  and terminal fsync/hash gates.
+- **Health and recovery:** nonce-verified `session probe`, seven always-present
+  health fields, connection-scoped readiness caching, restart reconciliation
+  from durable evidence, same-kernel reconnect for observation only, permanent
+  `output_complete=false` after any observation gap, and no replay ever.
+- **Guarded notebooks and batches:** `nbformat`-only, path-namespaced cells;
+  read-only inspection with source hashes; hash-guarded `notebook update`;
+  explicit `notebook ids assign` and `notebook write-output`; and
+  `execution batch start|status|wait|cancel` with stop-on-error or
+  `--continue-on-error`.
+- **Compatibility wrappers:** on `better-colab`, `new`, `sessions`, `status`,
+  and `stop` use typed SQLite session operations while `exec`, piped `repl`,
+  `run`, and `install` dispatch through the controller; interactive commands
+  take exclusive, endpoint-matched session leases; whole-notebook `exec` writes
+  only an explicit `*_output.ipynb` copy.
+- **Exact-scope Drive credentials:** `better-colab drive-auth
+  authorize|status|revoke|clear` and `colab auth --drive-read-only` create a
+  `drive.readonly`-only credential inside the leased kernel via a PKCE loopback
+  flow. Caller-supplied clients are development-only; production is fail-closed
+  until a bundled client matches the compiled SHA-256.
+- **Portable agent skill:** `.agents/skills/better-colab/SKILL.md`, under 4 KiB
+  and vendor-neutral, packaged byte-for-byte as a skill-only Codex plugin
+  (`plugins/better-colab`) and a skill-only Claude Code plugin
+  (`plugins/better-colab-claude-code`) with a repository marketplace at
+  `.claude-plugin/marketplace.json`. `tools/package_plugin.py check` fails CI
+  on any drift.
+- **Documentation:** topic-named design docs under `docs/`, a command
+  reference (`docs/cli.md`), a consolidated testing guide (`docs/testing.md`),
+  and release notes under `docs/releases/`.
 
 ### Changed
+
+- Session listing reconciles durable records against the authoritative
+  assignment list; server-absent rows are removed, a failed listing fails
+  instead of reporting an empty result, and stop treats an unassign 404 as
+  already absent.
+- Compatibility automation commands (`auth`, `drivemount`, `install`) reuse
+  and persist the session's kernel and Jupyter session identity so a credential
+  is created in the kernel that later evidence is read from.
+- Drive credential propagation follows the official client's protocol: one dry
+  run, one explicit Continue in a user-visible terminal, a fresh XSRF token,
+  and one bodyless final request accepted only on `success: true`.
+- `jupyter-kernel-client` is pinned to exactly 1.0.1; CI installs the built
+  wheel into a clean environment and checks the private transport boundary.
+- The interactive Jupyter stdin hook sends `input_reply` explicitly and records
+  only a redacted marker in history.
+
+### Removed
+
+- The stale bundled `colab-operator` skill and the `colab skill` command.
+- Implicit update checks on the `better-colab` surface; `update` is explicit.
+
+### Security
+
+- Local state, settings, OAuth tokens, logs, and JSONL history are private
+  (`0700` directories, `0600` files) with symlink, ownership, and hard-link
+  checks and atomic same-directory replacement.
+- HTTP diagnostics are metadata-only and query-free; control-plane response
+  bodies, consent URLs, correlation IDs, and stdin replies are never persisted.
+- Injected notebook source clears transient credential objects from kernel
+  globals on success and failure.
+- Missing or rejected credentials exit nonzero instead of rendering an empty
+  success.
+
+## Upstream history
+
+The following entry is from the official Google Colab CLI at the fork point.
+
+### [0.6.0] - 2026-06-16
+
+#### Changed
 
 - **auth:** OAuth2 login now uses a remote copy-paste flow instead of a
   localhost callback server. The CLI prints an authorization URL with
@@ -19,7 +128,7 @@ below corresponds to a tag of the same name.
   in headless/remote environments where a browser cannot reach a local
   callback port. (#54)
 
-### Added
+#### Added
 
 - **display output:** Rich rendering for `display_data` output via a shared
   `render_display_data()` helper. HTML is converted with `html2text` and
@@ -28,7 +137,7 @@ below corresponds to a tag of the same name.
   ANSI escapes. Applied consistently across `exec`, `console`/`repl`, and
   automation call sites. (#58)
 
-### Fixed
+#### Fixed
 
 - **keep-alive:** Replace the `RuntimeService/KeepAliveAssignment` RPC on
   `colab.pa.googleapis.com` with a Tunnel Frontend (TFE) HTTP ping
@@ -41,10 +150,12 @@ below corresponds to a tag of the same name.
   `ReadTimeout` is treated as success while genuine HTTP errors propagate.
   (#14, #61)
 
-### Removed
+#### Removed
 
 - Dead grpc-web client-registry / API-key code path and the now-irrelevant
   `colaboratory`-scope / `pa.googleapis.com` pre-flight remediation messaging,
   superseded by the TFE keep-alive ping. (#61)
 
+[Unreleased]: https://github.com/CameronBadman/better-google-colab-cli/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/CameronBadman/better-google-colab-cli/releases/tag/v0.1.0
 [0.6.0]: https://github.com/googlecolab/google-colab-cli/compare/v0.5.11...v0.6.0

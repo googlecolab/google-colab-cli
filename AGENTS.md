@@ -36,7 +36,7 @@
 - **Workflow**:
     1.  **Draft**: Plan and start the task. Create a new git branch before working on new features or changes.
     2.  **Refine**: Implement changes and verify with tests and linting. Run tests using `uv run pytest tests/` and resolve any lint errors using `uv run ruff check . --fix`.
-    3.  **Finalize**: Ensure everything is complete and correct. **Whenever features are added or behaviors change, you MUST re-review the corresponding design document in `docs/` and update it to reflect the new state. You should also add a brief log entry to the frontmatter of the updated design document with the current date summarizing the change.** Finally, commit the finished changes to the git branch for review.
+    3.  **Finalize**: Ensure everything is complete and correct. **Whenever features are added or behaviors change, you MUST re-review the corresponding design document in `docs/` (topic-named, e.g. `docs/execution-lifecycle.md`) and update it to reflect the new state, bump its `last_updated` frontmatter date, and add an entry under `## [Unreleased]` in `CHANGELOG.md`. Design docs carry no change log or status field; history lives in git and the changelog, and validation notes live in `docs/testing.md`.** Finally, commit the finished changes to the git branch for review.
 
 ## Subcommand Workflows
 - **Session Management**: `new`, `sessions`, `status`, `stop`.

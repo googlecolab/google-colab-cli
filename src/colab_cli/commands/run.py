@@ -27,7 +27,7 @@ Designed to support shebangs:
     import torch
     print(torch.cuda.get_device_name(0))
 
-See docs/05_run_command.md for the full design.
+See docs/run-command.md for the full design.
 """
 
 import datetime

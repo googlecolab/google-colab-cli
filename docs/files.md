@@ -1,4 +1,10 @@
-# Design: File Management (`ls`, `rm`, `upload`, `download`, `edit`)
+---
+title: File management
+version: 0.1.0
+last_updated: 2026-07-17
+---
+
+# File management (`ls`, `rm`, `upload`, `download`, `edit`)
 
 ## Overview
 File management on the Colab VM will be implemented using the Jupyter Contents API.
@@ -46,17 +52,3 @@ File management on the Colab VM will be implemented using the Jupyter Contents A
 - **Proxy Token**: The `colab-runtime-proxy-token` is required for each request.
 - **Error Handling**: Handle 404 (not found) and 403 (unauthorized).
 - **Large Files**: The Contents API might have limitations for very large files. If so, we'll implement a fallback via the kernel (streaming chunks).
-
-## Testing Strategy
-TDD is mandatory for all file management features.
-
-### 1. Mock Contents API
-- **Test Case**: Verify `colab ls` correctly parses a Jupyter `contents` JSON response with `type: directory` and `type: file`.
-- **Test Case**: Verify `colab upload` correctly base64-encodes a binary local file for the `PUT` payload.
-- **Test Case**: Verify `colab download` correctly decodes the `content` field from the `GET` response and saves it locally.
-- **Test Case**: Verify `colab edit` safely handles when a file is or isn't modified.
-- **Test Case**: Verify `colab edit` securely opens a system editor safely through mocks without hanging the testing environment.
-
-### 2. Error Cases
-- **Test Case**: Verify 404 responses are correctly caught and presented as a "File not found" error to the user.
-- **Test Case**: Verify correct handling of large file uploads exceeding API limits via kernel streaming.

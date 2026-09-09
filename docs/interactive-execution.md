@@ -1,16 +1,10 @@
 ---
-log:
-2026-07-18: Routed `better-colab exec` and piped `repl` through controller-owned durable execution while preserving the optional `colab` direct-runtime path. Flat source execution now returns nonzero for proven user-code failure, uses bounded cursor output, and never allocates implicitly. Whole-notebook exec uses durable child executions, remains read-only by default, and writes only an explicit `*_output.ipynb` copy with `--write-output`. Interactive compatibility commands now acquire exclusive controller session leases.
-2026-07-17: Added the separate Better Colab durable execution path. `better-colab execution start|status|wait|output|cancel|list` is controller-owned, persists the exact message ID before one raw send, and requires matching execute-reply plus IOPub idle proof. The retained flat `exec`, REPL, and console behavior described below is unchanged pending the compatibility-wrapper milestone.
-
-2026-05-07: Fixed `colab console` piped-stdin handling. Previously a piped invocation (e.g. `echo 'cmd' | colab console -s s`) sent the command and then hung indefinitely because the previous EOF handler emitted a bare `\x04` (Ctrl-D), which the remote `tmux`-wrapped bash treats as a literal character rather than a session terminator. The new handler sends `exit\n` (which bash actually exits on) and then closes the websocket from the client side after a short grace period (`PIPED_EOF_GRACE_SECONDS = 0.5s`) so any tail output (bash `logout`, tmux `[exited]`) makes it back to the user. TTY mode is unchanged: real-terminal EOF is left to the remote shell. Verified live: `echo 'echo HELLO' | colab console -s s` now exits in ~1.2s instead of hanging.
-
-2026-05-07: Fixed `print_kitty` (used by `colab exec --output-image` and any image-producing exec) to no-op when `sys.stdout.isatty()` is false. The Kitty Graphics Protocol escape sequence is meaningless when stdout is a file or pipe and was visually corrupting captured output (a multi-KB base64 PNG blob would land in log files, grep targets, or showboat captures). Image bytes are still saved to disk via `handle_image`'s file-write path; only the inline-render attempt is suppressed.
-
-2026-06-04: Bumped the default `--timeout` for `colab exec` from 10s to 30s (and the matching `colab run` default) so brief silent tasks are less likely to hit a premature `TimeoutError`. Explicit `--timeout` overrides are unaffected.
+title: Execution and interactive commands
+version: 0.1.0
+last_updated: 2026-07-18
 ---
 
-# Design: Execution and Interactive Interaction (`repl`, `exec`, `console`)
+# Execution and interactive commands (`repl`, `exec`, `console`)
 
 ## Overview
 Execution involves sending Python code (or shell commands) to the Jupyter kernel running on the Colab VM and processing the stream of output messages.
@@ -67,18 +61,3 @@ path, except that notebook output copying is likewise explicit through
 - **Kernel Management**: `ColabRuntime` (from `colab-agent`) already handles message signing and message types.
 - **Output Streaming**: Continuous polling or asynchronous message handling to provide real-time output.
 - **Piping Example**: `cat script.py | colab exec -s my-session`.
-
-## Testing Strategy
-TDD is mandatory for all execution features.
-
-### 1. Mock Kernel Client
-- **Test Case**: Verify `ColabRuntime` correctly sends an `execute_request` message over the websocket.
-- **Test Case**: Verify `iopub.stream` messages are correctly handled and printed to `stdout` in real-time.
-- **Test Case**: Verify `display_data` (specifically `image/png`) triggers the correct local handling (saving or display).
-
-### 2. TTY and Piping
-- **Test Case**: Mock `sys.stdin.isatty()` to verify `colab repl` correctly switches between interactive mode and one-shot piped execution.
-- **Test Case**: Verify large piped inputs are handled without buffer overflow or truncation.
-- **Test Case**: `colab console` with piped stdin sends `exit\n` and calls `ws.close()` on EOF (regression: previously sent `\x04` only and hung).
-- **Test Case**: `colab console` in TTY mode does not synthesize an exit on EOF (the user owns the session lifecycle).
-- **Test Case**: `print_kitty` is a no-op when `sys.stdout.isatty()` is false (regression: previously emitted ANSI/base64 into pipes and files).

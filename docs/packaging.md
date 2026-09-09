@@ -1,14 +1,7 @@
 ---
 title: Fork identity and packaging
-status: implemented
+version: 0.1.0
 last_updated: 2026-08-18
-change_log:
-  - date: 2026-08-18
-    summary: Pinned distributable metadata to the released kernel client whose private transport boundary is exercised by the CLI, and added clean-wheel install smoke checks to CI and release builds.
-  - date: 2026-07-18
-    summary: Removed the stale bundled operator skill and its compatibility command in favor of one canonical portable skill under .agents.
-  - date: 2026-07-17
-    summary: Split the Better Colab core executable from the optional upstream compatibility shim.
 ---
 
 # Fork identity and packaging
@@ -40,15 +33,3 @@ update request; the explicit `update` command remains available.
 The fork preserves the Apache-2.0 licence, Google copyright headers on upstream
 sources, upstream history, and a repository link back to the original project.
 The README identifies the fork as unofficial and unaffiliated.
-
-## Testing strategy
-
-- Parse both project files and assert distribution names and console scripts.
-- Assert the core wheel packages `better_colab` and `colab_cli`.
-- Compare Better and compatibility help output to enforce the Drive boundary.
-- Assert neither executable registers the removed stale skill command.
-- Invoke an ordinary command while spying on update code.
-- Build both wheel/sdist pairs and inspect entry points, versions, and the
-  compatibility wheel's exact dependency.
-- Install the core wheel in a clean environment and exercise the exact
-  private kernel-client surface used at runtime.

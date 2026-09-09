@@ -112,6 +112,10 @@ def test_top_level_docs_report_completed_agent_first_interface():
     design = (ROOT / "DESIGN.md").read_text()
     readme = (ROOT / "README.md").read_text()
 
-    assert "status: implemented" in design
+    frontmatter = design.split("---")[1]
+    assert "version:" in frontmatter
+    assert "last_updated:" in frontmatter
+    assert "status:" not in frontmatter
+    assert "change_log:" not in frontmatter
     assert "being implemented" not in readme
     assert "During the controller migration" not in readme

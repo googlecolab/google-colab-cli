@@ -1,0 +1,19 @@
+{
+  "name": "better-colab",
+  "version": "0.1.0",
+  "description": "Unofficial, unaffiliated skill for durable Google Colab workflows through better-colab.",
+  "author": {
+    "name": "Cameron Badman",
+    "url": "https://github.com/CameronBadman"
+  },
+  "homepage": "https://github.com/CameronBadman/better-google-colab-cli",
+  "repository": "https://github.com/CameronBadman/better-google-colab-cli",
+  "license": "Apache-2.0",
+  "keywords": [
+    "agent",
+    "colab",
+    "jupyter",
+    "notebook",
+    "cli"
+  ]
+}

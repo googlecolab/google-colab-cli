@@ -22,7 +22,9 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           PLUGIN_VERSION=$(python -c 'import json; print(json.load(open("plugins/better-colab/.codex-plugin/plugin.json"))["version"])')
+          CLAUDE_PLUGIN_VERSION=$(python -c 'import json; print(json.load(open("plugins/better-colab-claude-code/.claude-plugin/plugin.json"))["version"])')
           test "$RELEASE_TAG" = "v$PLUGIN_VERSION"
+          test "$RELEASE_TAG" = "v$CLAUDE_PLUGIN_VERSION"
       - run: uv run python tools/package_plugin.py check
       - run: uv run python tools/package_plugin.py build --out-dir dist
       - run: uv build --out-dir dist

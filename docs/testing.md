@@ -1,0 +1,284 @@
+---
+title: Testing and verification
+version: 0.1.0
+last_updated: 2026-09-09
+---
+
+# Testing and verification
+
+Every behaviour begins with a failing deterministic test. Unit and conformance
+tests live under `tests/` and run without network access or credentials. Live
+scenarios under `integration/` run against a real Colab backend, allocate
+billable runtimes, and must end by proving that no assignment remains.
+
+```bash
+uv run pytest tests/                                # deterministic suite
+uv run pytest tests/test_storage.py -k prune        # one file / one keyword
+uv run ruff check .                                 # lint, enforced in CI
+uv run python tools/package_plugin.py check         # plugin copies match the skill
+uv run bash integration/repro_<name>/test.sh        # one live scenario
+```
+
+The pre-commit hook runs the full deterministic suite plus `ruff check` and
+`ruff format`. CI runs the suite on Python 3.12 and 3.13, lints, checks plugin
+drift, builds both wheels, and installs the core wheel into a clean environment
+to exercise the exact private `jupyter-kernel-client==1.0.1` boundary.
+
+## Deterministic coverage by area
+
+### Packaging and fork identity
+
+- Parse both project files and assert distribution names and console scripts.
+- Assert the core wheel packages `better_colab` and `colab_cli`.
+- Compare Better and compatibility help output to enforce the Drive boundary.
+- Assert neither executable registers the removed stale skill command.
+- Invoke an ordinary command while spying on update code.
+- Build both wheel/sdist pairs and inspect entry points, versions, and the
+  compatibility wheel's exact dependency.
+- Install the core wheel in a clean environment and exercise the exact
+  private kernel-client surface used at runtime.
+
+### Session management
+
+Mock assignment API:
+
+- `new` parses a `PostAssignmentResponse` and stores it in the local state.
+- `stop` sends a `POST` with the correct XSRF token to the unassign endpoint.
+- Typed list and ensure remove only server-absent durable rows, replace a
+  stale same-name row, and retain rows when assignment listing fails.
+- Typed stop removes a local row after an unassign 404 but propagates other
+  control-plane failures.
+- The path provided via `-c` is passed to the authentication flow.
+- `requests.Session.request` is intercepted to return XSSI-prefixed JSON
+  payloads matching captured browser traces.
+
+State store:
+
+- File locking and concurrent reads/writes; `--config` redirects every
+  operation to the given path.
+- Locking goes through `filelock.ReadWriteLock` on the `<path>.lock` sidecar
+  and never imports the POSIX-only `fcntl`.
+- Reads use `read_lock()`, writes use `write_lock()`; a write lock held by a
+  separate process blocks the in-process write, while a separate-process read
+  lock still allows a concurrent read.
+- Two `StateStore` instances writing from different threads serialize without
+  `RuntimeError` (guards the `is_singleton=False` choice).
+
+### Execution and interactive commands
+
+- `ColabRuntime` sends an `execute_request` over the websocket; `iopub.stream`
+  messages are printed to stdout in real time; `image/png` display data
+  triggers local saving or display.
+- `sys.stdin.isatty()` is mocked to switch `repl` between interactive and
+  one-shot piped modes; large piped inputs are not truncated.
+- Piped `console` sends `exit\n` and closes the websocket on EOF (regression:
+  a bare `\x04` hung); TTY `console` never synthesizes an exit.
+- `print_kitty` is a no-op when stdout is not a TTY (regression: ANSI/base64
+  leaked into pipes and files).
+
+### File management
+
+- `ls` parses Jupyter `contents` responses for directories and files.
+- `upload` base64-encodes binary files for the `PUT` payload; `download`
+  decodes the `content` field of the `GET` response.
+- `edit` handles modified and unmodified files and opens the system editor
+  through mocks without hanging.
+- 404 responses surface as "File not found".
+
+### Automation and utility commands
+
+Kernel injection:
+
+- `auth` injects `from google.colab import auth; auth.authenticate_user()`.
+- `install` injects `pip install` or `uv install` on the remote kernel.
+- `drivemount` injects `drive.mount()` and registers the `colab_request_hook`
+  that intercepts credential propagation.
+- Automation reuses stored kernel/Jupyter session IDs, persists both IDs
+  discovered during reconnect, and retains them when the remote execution
+  fails before normal completion.
+
+History and secrets:
+
+- All code sent via `exec` is appended to the session's JSONL history.
+- Stdin replies are sent to the kernel while history records only
+  `<redacted>`; password prompts use `getpass`; obsolete prompt replies are
+  skipped when a newer stdin or shell message is ready.
+- EOF, Ctrl-C, invalid/foreign messages, hard wall-clock timeout, and
+  off-main-thread deadline rejection never persist values.
+- Drive propagation is exercised for success, consent, malformed/oversized/
+  non-2xx responses, malicious redirects, string and integer correlation IDs,
+  one explicit Continue, already-authorized flow, fresh XSRF tokens, empty
+  POST bodies, TTY-unavailable/EOF behaviour, duplicate IDs, queue-drain
+  concurrency, network timeout, cancellation, deadlines, and reply failure;
+  every accepted request unblocks exactly once and every error stays
+  sanitized.
+- Unique canaries are seeded through HTTP query parameters, headers, cookies,
+  response bodies, authorization URLs, prompts, and replies, then asserted
+  absent from log/history files and exception text. Rendered output may
+  contain only the intentional prompt and a validated Google consent URL.
+- `log` generates an `.ipynb` from a populated history file.
+
+`whoami`:
+
+- Mocked credentials plus `urlopen` produce email, provider, scopes, and a
+  human-readable expiry; `HTTPError(400)` exits non-zero without a traceback.
+- `--help` never lists `whoami`, but `whoami --help` works.
+- `creds.refresh()` runs before `creds.token` is read.
+
+`README`:
+
+- Prints bundled content when package metadata is available, falls back to
+  the local file, and exits with an error when both are unavailable.
+
+### The `run` command
+
+Unit tests in `tests/test_run.py`:
+
+1. Happy path creates a session, executes, and unassigns on exit.
+2. `--keep` skips unassign and leaves the session in the store.
+3. Script arguments arrive as `sys.argv = ['script.py', 'a', 'b', 'c']`.
+4. `__name__` is `"__main__"` inside the kernel.
+5. An `output_type == "error"` result exits non-zero and still unassigns.
+6. `--gpu T4` reaches `client.assign(..., variant=GPU, accelerator=T4)`.
+7. A missing script path fails at the Typer level.
+8. A nonexistent script exits non-zero before `client.assign` is called.
+9. An exception during execute still unassigns (try/finally).
+
+### JSON v1 and typed API
+
+- Invoke the CLI through Typer and parse exactly one stdout line.
+- Call the same operations through `BetterColabClient` and assert typed models.
+- Exercise stable not-found/usage errors and exit codes.
+- Page/reuse cursors and reject malformed/out-of-range values.
+- Serialize oversized successes and errors and assert the hard cap.
+- Assert all seven health fields survive null/default omission.
+- Assert notebook and batch CLI results round-trip through the public models.
+- Run retained upstream tests to protect text-mode compatibility.
+
+### Durable state
+
+- Inspect every required pragma, table, schema version, migration, and
+  filesystem mode.
+- Open two profile views over one database and assert isolation.
+- Import legacy state, mutate the source JSON, reopen, and assert a
+  diagnostic without re-import.
+- Raise after execution insertion and assert row, journal, and spool rollback.
+- Validate every permitted/forbidden transition used by current storage.
+- Confirm idempotent reuse/conflict and source disposal.
+- Delete a session and retain execution history.
+- Preview and confirm prune while a queued record remains untouched.
+
+### Controller
+
+- Round-trip frames; reject oversized/non-object input.
+- Start a real detached subprocess and inspect socket/PID modes.
+- Race 12 clients and assert one spawn and one PID.
+- Preserve a stale socket while a test process holds the lifetime lock.
+- Reject protocol mismatch without replacing the original PID.
+- Wake a blocking condition request from a second connection and time out
+  another without polling.
+- Route same-named sessions in OAuth2 and ADC profiles independently.
+- Refuse normal stop with active work; force and inspect the transition
+  journal.
+- Report cold election/readiness and warm RPC p95 without flaky CI thresholds
+  (reference numbers are recorded in [controller.md](controller.md)).
+
+### Execution lifecycle
+
+Deterministic tests cover both evidence orderings, missing/malformed/mismatched
+proof, silent success, prior stdout plus exception metadata, dispatch commit
+before send, one-send idempotency, FIFO/concurrent workers, pre/post-confirm
+disconnect, queued/running cancellation, completion races, and deadline start.
+Conformance tests pin all private `jupyter-kernel-client` access to one
+transport adapter.
+
+### Bounded output and artifacts
+
+Deterministic tests cover Unicode chunk boundaries, private file modes,
+transactional indexes, cursor replay and advancement, binary/large-text MIME
+artifacts, error/clear/update ordering, terminal finalization, checksum
+promotion, schema-2 migration, and spool pruning.
+
+### Health and recovery
+
+Deterministic tests cover nonce proof, cache invalidation, durable reply/idle
+recovery, ambiguous dispatch, no original send during reconnect, same-kernel
+idle boundaries, startup ordering, permanent output gaps, and an eight-client
+replacement race after `SIGKILL`.
+
+### Notebooks and batches
+
+Deterministic tests cover path namespacing, missing/duplicate IDs, exact source
+hashes, atomic conflicts, guarded writeback, artifact verification, atomic
+parent/child creation, stop/continue/cancel behaviour, restart scheduling, and
+standalone work after a failed batch.
+
+### Compatibility wrappers
+
+The deterministic suites cover surface isolation, typed routing, output/error
+exits, script argument and `SystemExit` behaviour, requirement embedding,
+legacy-only lease bypass, endpoint-matched lease ownership, and lease cleanup.
+
+### Agent skill
+
+`tests/test_better_colab_skill.py` enforces metadata, the 4,096-byte limit,
+required safety contracts, the visible-terminal Drive handoff, the absence of
+extra resource directories, catalogue metadata, and removal of the stale
+bundled skill. The skill creator's structural validator is run against the
+canonical directory.
+
+Three fresh-agent forward tests cover detached idempotent execution, exception
+recovery, guarded notebook replacement, complete cursor traversal, artifact
+verification, and cleanup without pruning. Their first pass exposed missing
+JSON field paths and artifact-location details; those findings were encoded as
+failing tests before the skill was tightened.
+
+### Codex and Claude Code plugins
+
+`tests/test_plugin_package.py` enforces strict semver, metadata, the skill-only
+manifests, exact package contents, byte equality with the canonical skill,
+matching versions across both manifests and the Claude Code marketplace entry,
+deterministic ZIP output, release-tag matching in the workflow, and the absence
+of a Codex repository marketplace entry. A drifted copy makes
+`tools/package_plugin.py check` fail.
+
+The Codex plugin creator validator is run against both the source directory
+and a fresh extraction of the ZIP, and the skill validator on the packaged
+copy. When the `claude` CLI is installed, `claude plugin validate` is run
+against the Claude Code plugin directory and the repository marketplace.
+
+## Live integration scenarios
+
+Run one scenario with `uv run bash integration/repro_<name>/test.sh` from the
+repository root. Each scenario ends by listing sessions and requiring that no
+assignment remains. Interactive OAuth consent is the only step an agent cannot
+perform itself.
+
+| Scenario | Covers |
+| --- | --- |
+| `integration/repro_controller/test.sh` | Cold election/readiness and warm RPC and status-CLI latency; reports timing without CI thresholds. |
+| `integration/repro_durable_state/test.sh` | Durable SQLite state across CLI processes. |
+| `integration/repro_durable_execution/test.sh` | Silent proof, controlled exception exit/output, detached cross-process observation, idempotent retry, and persistent state across executions on one CPU runtime. |
+| `integration/repro_health_recovery/test.sh` | Raw nonce probe, a state-mutating long execution, controller `SIGKILL` after confirmation, replacement election, proof-safe reconciliation to `unknown`, and a kernel counter of exactly one proving no replay. |
+| `integration/repro_bounded_output/test.sh` | More than 200 KiB of Unicode text plus large HTML and PNG output walked and replayed in bounded pages from separate CLI invocations, exact reconstruction, artifact checksums and modes. |
+| `integration/repro_notebook_batches/test.sh` | Stateful guarded cell execution, explicit output writeback, stop and continue batch policies, undispatched-child isolation, stale-edit rejection, guarded ID assignment. |
+| `integration/repro_compatibility_wrappers/test.sh` | Flat session creation, piped REPL, exec success and failure, `run --keep`, install, status, and stop on one CPU assignment, then zero sessions in both local state and the assignments endpoint. |
+| `integration/repro_portable_skill/test.sh` | Fresh-agent forward test of the skill workflow: idempotent detached retry, bounded output, artifact checksums, nonzero exception waits and traceback retrieval, hash-guarded notebook mutation, explicit writeback, retained history after release. |
+| `integration/repro_plugin_install/test.sh` | Codex plugin install and fresh-context smoke test using a temporary marketplace fixture and isolated `CODEX_HOME`; a prompt outside the repository must load `better-colab:better-colab` from the installed cache. The fixture is deleted. No marketplace entry is created in the repository or the user's configuration. |
+| `integration/repro_run_command/test.sh` | `run` forwards argv, cleans up its session, and honours `--keep`. |
+| `integration/repro_plot_redirection/test.sh` | `exec` of a matplotlib script with `--output-image`. |
+| `integration/repro_variable_persistence/test.sh` | Variables persist across `exec` calls in one session. |
+| `integration/repro_piped_console/test.sh` | `echo cmd \| colab console` runs and exits within 30 s. |
+| `integration/repro_keep_alive/test.sh` / `integration/repro_keep_alive_scope/test.sh` | Keep-alive daemon spawn, PID persistence, pre-flight ping, reaping on stop; the slow variant soaks past one ping. |
+| `integration/repro_bundled_oauth/test.sh` | Bundled OAuth fallback config is loaded when no local config exists. |
+| `integration/repro_drive_readonly_provider/test.sh` | Unapproved production provider fails before controller use; optional `--live-development` exercises the exact-scope flow with human consent and cleans up. |
+
+The live recovery scenario intentionally resolves to `unknown` when the
+controller misses terminal messages. That is the safe result the design
+requires, not a failure of the test.
+
+## Release validation
+
+Release notes under [docs/releases/](releases/) record what was verified for
+each tagged version, against which commit, and on what date. The design
+documents describe guarantees; only release notes claim evidence.

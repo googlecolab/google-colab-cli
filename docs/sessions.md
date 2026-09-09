@@ -1,13 +1,10 @@
 ---
-log:
-2026-08-28: Reconciled durable Better Colab session records against the authoritative assignment list before list or reuse. Server-absent rows now lose their local keep-alive and database record; assignment-list failures preserve local evidence and fail instead of claiming absence. Stop treats an unassign 404 as an idempotent already-absent outcome and removes the stale local row.
-2026-08-15: Hardened compatibility state, settings, OAuth cache, logs, and JSONL history as private local data. CLI-managed directories are mode `0700`; private files and stable lock sidecars are mode `0600`, validated against symlinks, non-regular files, wrong ownership, and hard links. State writes now use same-directory atomic replacement under the existing read/write lock, malformed nonblank state raises without overwriting evidence, history validates session-derived filenames and serializes complete durable appends, and the idempotent legacy-history scrubber coordinates with live writers. Keep-alive history no longer stores response bodies, and session sync no longer converts an authentication failure into an empty successful listing.
-2026-07-18: Added the core durable flat-session adapters. `better-colab new`, `sessions`, `status`, and `stop` now share `BetterColabClient` models and SQLite profile state; stop acquires an exclusive non-reconnecting controller lease before unassignment. The optional `colab` executable retains the upstream JSON-file/session-backend workflow. Verified live with one CPU assignment and final local/server orphan checks.
-2026-06-15: Switched the keep-alive daemon from the `colab.pa.googleapis.com` `RuntimeService/KeepAliveAssignment` RPC to a Tunnel Frontend HTTP ping (`GET /tun/m/<endpoint>/keep-alive/` with `X-Colab-Tunnel: Google`) on `colab.research.google.com`. The RPC required `serviceusage` consumer access to Colab's internal project `1014160490159`, which ordinary user accounts lack, so every external user hit HTTP 403 `USER_PROJECT_DENIED` and their CLI sessions were idle-pruned within minutes (issue #14). Reproduced live with a third-party account; verified the tunnel ping is accepted by the same bearer-token credential that already works for `assign`. A `ReadTimeout` on the ping is treated as success (TFE records activity before forwarding to the often-non-responding VM). Generalized the pre-flight remediation messaging away from the now-irrelevant `colaboratory`/`pa.googleapis.com` framing, and removed the dead grpc-web client-registry/API-key code.
-2026-06-10: Replaced the POSIX-only `fcntl.flock` file locking in `_LockedFileStore` with the cross-platform `filelock` library (reported broken on Windows). Reads use `ReadWriteLock.read_lock()` (shared) and writes use `write_lock()` (exclusive), preserving the original `LOCK_SH`/`LOCK_EX` semantics. The lock is constructed with `is_singleton=False` so two `StateStore` instances for the same path in one process don't collapse into a single reentrant lock (which would raise `RuntimeError` on multi-threaded write contention). Added shared-read, cross-process exclusion, and multi-thread/multi-process regression tests.
+title: Session management
+version: 0.1.0
+last_updated: 2026-08-28
 ---
 
-# Design: Session Management (`new`, `status`, `stop`, `sessions`)
+# Session management (`new`, `status`, `stop`, `sessions`)
 
 ## Overview
 Session management involves interacting with the Colab backend to allocate, monitor, and terminate runtimes.
@@ -116,7 +113,7 @@ To prevent Colab VMs from being deleted due to idle timeouts (standard is ~90 mi
 - **Resource Usage**: Add real-time resource usage (CPU/RAM/GPU) to the `status` output by executing a diagnostic snippet on the VM.
 
 ## Implementation Details
-- **Authentication**: Uses `google-auth-oauthlib` with the remote copy-paste OAuth flow documented in `04_automation_and_utility.md`; it does not bind a localhost callback server.
+- **Authentication**: Uses `google-auth-oauthlib` with the remote copy-paste OAuth flow documented in `automation.md`; it does not bind a localhost callback server.
 - **Global Flags**:
     - `-c`, `--client-oauth-config`: Path to the client secrets JSON file (default: `~/.colab-cli-oauth-config.json`).
     - `--config`: Path to the session state JSON file (default: `~/.config/colab-cli/sessions.json`).
@@ -132,34 +129,3 @@ To prevent Colab VMs from being deleted due to idle timeouts (standard is ~90 mi
 - **History safety**: Session names containing traversal separators, NULs, or dot-directory aliases are rejected before path construction. Appends hold the same stable per-session write lock used by the idempotent `scrub_legacy_history()` migration, preventing interleaving, partial JSON records, or migration-vs-append lost updates.
 - **Shared vs. exclusive**: Each store owns a `filelock.ReadWriteLock` bound to a sidecar file (`<path>.lock`). Reads acquire `read_lock()` (shared — multiple concurrent readers allowed) and writes acquire `write_lock()` (exclusive). This preserves the `LOCK_SH`/`LOCK_EX` distinction of the previous `fcntl` implementation.
 - **`is_singleton=False`**: The `ReadWriteLock` is created with `is_singleton=False`. With `filelock`'s default (`True`), two `ReadWriteLock` objects for the same path *within a single process* are deduplicated into one reentrant lock; its reentrancy guard then raises `RuntimeError` when two threads each construct their own `StateStore` and contend for the write lock. Disabling the singleton registry makes each store's lock independent so they serialize via the underlying file lock instead.
-
-## Testing Strategy
-TDD is mandatory for all session management features.
-
-### 1. Mock Assignment API
-- **Test Case**: Verify `colab new` correctly parses a `PostAssignmentResponse` and stores it in the local `StateStore`.
-- **Test Case**: Verify `colab stop` sends a `POST` request with the correct XSRF token to the unassign endpoint.
-- **Test Case**: Verify typed list and ensure remove only server-absent durable
-  rows, replace a stale same-name row, and retain rows when assignment listing
-  fails.
-- **Test Case**: Verify typed stop removes a local row after an unassign 404 but
-  propagates other control-plane failures.
-- **Test Case**: Verify that the path provided via `-c` is correctly passed to the authentication flow.
-- **Mocking**: Use `unittest.mock` to intercept `requests.Session.request` and return simulated XSSI-prefixed JSON payloads matching the HAR traces.
-
-### 2. State Store Validation
-- **Test Case**: Verify `StateStore` correctly handles file locking and multiple concurrent reads/writes.
-- **Test Case**: Verify `--config` override correctly directs all operations to the specified file path.
-- **Test Case (cross-platform locking)**: Verify the store locks via `filelock.ReadWriteLock` on the `<path>.lock` sidecar and does not import the POSIX-only `fcntl`.
-- **Test Case (shared/exclusive semantics)**: Verify reads go through `read_lock()` and writes through `write_lock()`.
-- **Test Case (cross-process exclusion)**: Hold the write lock from a separate process and confirm the store's in-process write blocks until release.
-- **Test Case (concurrent readers)**: Hold a read lock from a separate process and confirm the store can still complete a read concurrently.
-- **Test Case (multi-thread regression)**: Two `StateStore` instances writing from different threads must serialize without raising `RuntimeError` (guards the `is_singleton=False` choice).
-
-### Live validation (2026-08-28)
-
-Built wheels were installed into both CLI tool environments. Listing one
-profile removed its server-absent durable rows while preserving an unrelated
-server-only compatibility assignment and rows belonging to other profiles. A
-fresh durable session was then allocated and released; its completed execution
-record remained available after release, and the local controller was stopped.

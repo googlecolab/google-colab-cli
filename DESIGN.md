@@ -1,35 +1,7 @@
 ---
-title: Better Colab agent-first architecture
-status: implemented
-schema_version: 1
-last_updated: 2026-07-18
-change_log:
-  - date: 2026-07-18
-    summary: Marked the complete eleven-milestone agent-first implementation ready for review after cumulative tests, live verification, artifact validation, and performance targets passed.
-  - date: 2026-07-18
-    summary: Added a lazy schema-v1 execution-status entry point that reduced measured warm CLI p95 from 360 ms to 126 ms while preserving the typed/controller contract.
-  - date: 2026-07-18
-    summary: Packaged the canonical skill as a strict-semver, skill-only Codex plugin with deterministic archives, CI drift enforcement, and isolated fresh-context install verification.
-  - date: 2026-07-18
-    summary: Added the 4 KiB portable vendor-neutral skill, removed the stale bundled operator manual, and forward-tested detached execution, exception recovery, notebook guards, artifacts, and cleanup.
-  - date: 2026-07-18
-    summary: Routed the core flat session, execution, run, and install workflows through typed durable state and the controller; added exclusive compatibility leases, explicit notebook output copies, and live wrapper verification.
-  - date: 2026-07-17
-    summary: Added path-namespaced notebook inspection and guarded mutation, explicit output writeback, atomic child-per-cell batches, stop/continue/cancel policy, scoped controller metadata snapshots, and live stateful verification.
-  - date: 2026-07-17
-    summary: Added nonce-verified session health, connection-scoped readiness evidence, no-replay restart reconciliation, same-kernel reconnect boundaries, hard-death election coverage, and live recovery verification.
-  - date: 2026-07-17
-    summary: Added execution-local text spools, cursor-indexed byte ranges, normalized rich output, immutable MIME and whole-output artifacts, terminal fsync/hash gates, and live large-output verification.
-  - date: 2026-07-17
-    summary: Implemented persistent per-kernel execution workers, exact-once dispatch, matching reply/idle proof, idempotent typed/CLI operations, condition waits, verified cancellation/deadlines, and a live CPU integration suite.
-  - date: 2026-07-17
-    summary: Implemented the single-instance Unix controller, framed protocol, startup election, condition waits, profile routing, explicit lifecycle commands, and forced-stop uncertainty.
-  - date: 2026-07-17
-    summary: Added schema-v1 SQLite durability, profile-isolated legacy import, protected queued-source spools, transition validation, batches, artifacts, and explicit terminal pruning.
-  - date: 2026-07-17
-    summary: Implemented the typed Python facade, JSON v1 envelopes, bounded capability discovery, cursor primitives, and flat-command JSON adapters.
-  - date: 2026-07-17
-    summary: Established the unofficial fork identity, distribution boundary, and durable-interface architecture.
+title: Better Colab architecture
+version: 0.1.0
+last_updated: 2026-09-09
 ---
 
 # Better Colab design
@@ -80,7 +52,7 @@ byte-budget, and content-contract tests guard the canonical skill. Fresh-agent
 forward tests drove missing field paths back into the guide, and one live CPU
 integration verifies the resulting workflow end to end.
 
-## Codex plugin
+## Codex and Claude Code plugins
 
 `plugins/better-colab` packages the canonical skill as an optional Codex
 plugin after the JSON and execution schemas stabilized. Its strict-semver
@@ -97,7 +69,13 @@ The official plugin validator accepts both the source tree and extracted ZIP.
 An isolated install smoke test uses a temporary Codex home and temporary
 marketplace fixture, then proves a fresh prompt outside this repository loads
 `better-colab:better-colab` from the installed cache. The fixture is deleted;
-no repository, user, or product marketplace entry is created.
+no Codex marketplace entry is created.
+
+`plugins/better-colab-claude-code` packages the same skill bytes as a
+skill-only Claude Code plugin. Because Claude Code installs plugins through a
+marketplace, `.claude-plugin/marketplace.json` at the repository root lists
+that one plugin; the package check requires its version to match both plugin
+manifests. Neither plugin contains an MCP server, hook, agent, or command.
 
 ## Public boundary
 
@@ -108,6 +86,9 @@ The primary command groups are:
 - `execution start|status|wait|output|cancel|list|prune`
 - `execution batch start|status|wait|cancel`
 - `notebook cells|cell|update|ids assign|write-output`
+
+The complete command reference, including the retained flat commands, is
+[docs/cli.md](docs/cli.md).
 
 All machine-facing commands support `--format json` and write exactly one
 compact object to stdout:
@@ -347,22 +328,3 @@ error unless `continue_on_error` is selected; undispatched children become
 and applies normal execution cancellation semantics to each child. Controller
 restart resumes the batch policy rather than independently scheduling its
 queued members.
-
-## Validation strategy
-
-Every behavior begins with a failing deterministic test. Conformance tests pin
-all private kernel-client access to one transport adapter. Crash-boundary tests
-cover each durable transition. Socket-election tests exercise concurrent
-startup, profile isolation, hard-death replacement, and exactly one elected
-PID. Recovery tests assert that original requests are never replayed, durable
-proof is preserved, a kernel-info idle boundary cannot manufacture
-success, and observation gaps stay incomplete. Output tests assert caps,
-stable cursors, checksums, and no duplication. Notebook tests cover path
-namespacing, missing/duplicate IDs, stale hashes, and guarded writeback.
-
-Live non-Drive integration tests reuse one CPU assignment where possible and
-cover silent success, controlled exceptions, detach/observe, controller
-restart/no-replay, large output, raw nonce readiness, stateful notebook cells,
-guarded output writeback, and both batch error policies. Every live run ends by
-listing sessions, directly unassigning orphans, and verifying that no
-assignment remains.

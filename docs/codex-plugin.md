@@ -1,12 +1,7 @@
 ---
 title: Better Colab Codex plugin
-status: implemented
+version: 0.1.0
 last_updated: 2026-08-28
-change_log:
-  - date: 2026-08-28
-    summary: Added the tested visible-terminal handoff for interactive Drive consent without adding an app, MCP server, or embedded OAuth capability.
-  - date: 2026-07-18
-    summary: Packaged the canonical portable skill as a strict-semver, skill-only Codex plugin with reproducible archives and isolated install validation.
 ---
 
 # Better Colab Codex plugin
@@ -19,7 +14,8 @@ that manifest version.
 The manifest is prominently unofficial and unaffiliated, uses Apache-2.0
 metadata, points back to the fork repository, and declares only
 `skills: "./skills/"`. It has no MCP server, app, hook, Drive capability, or
-marketplace metadata.
+marketplace metadata. The [Claude Code plugin](claude-code-plugin.md) packages
+the same skill bytes under `plugins/better-colab-claude-code`.
 
 The packaged skill may hand `colab drivemount` to a new user-visible terminal.
 That is an instruction to run the installed compatibility CLI, not an embedded
@@ -46,24 +42,3 @@ permissions, and a single `better-colab/` archive root. Repeated builds from
 identical source produce the same SHA-256. The release workflow uploads this
 ZIP separately from the Python wheels and source distributions, preventing
 the plugin archive from being sent to PyPI.
-
-## Validation strategy
-
-`tests/test_plugin_package.py` enforces strict semver, metadata, the skill-only
-manifest, exact package contents, byte equality, deterministic ZIP output,
-release-tag matching, and the absence of a repository marketplace entry.
-
-The plugin creator validator is run against both the source directory and a
-fresh extraction of the ZIP. The skill validator is also run on the packaged
-copy.
-
-`integration/repro_plugin_install/test.sh` performs the local install and
-fresh-context smoke test. Its temporary marketplace fixture and isolated
-`CODEX_HOME` live under a temporary directory; it installs version `0.1.0`
-and renders a new model prompt outside the source repository. The prompt must
-discover `better-colab:better-colab` from the installed plugin cache rather
-than from the repository's `.agents` directory.
-
-The fixture and isolated home are removed on exit. No marketplace entry is
-created or mutated in the repository or the user's Codex configuration, and
-no marketplace product entry is part of this milestone.

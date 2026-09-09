@@ -2,32 +2,19 @@
 
 **Durable, agent-operated compute on Google Colab.**
 
-Better Colab gives Codex and other shell-capable agents a durable control plane
-over transient Colab runtimes: start work once, detach, reconnect, page through
-bounded output, verify artifacts, and change notebook cells without unsafe
-replay or overwrite.
+Google Colab CLI ties the kernel connection to the terminal process that
+started the work: when that process exits, no later client can find the
+execution, tell "still running" from "unsafe to replay", or page through its
+output. Better Colab moves that connection into a persistent local controller
+that owns it durably, so an agent can start work once, detach, reconnect from
+any later process, page through bounded output, verify artifacts, and change
+notebook cells without unsafe replay or overwrite.
 
-> [!IMPORTANT]
-> Better Colab CLI is an independent, unofficial fork of
+> [!NOTE]
+> Better Colab is an independent, unofficial fork of
 > [Google Colab CLI](https://github.com/googlecolab/google-colab-cli). It is
 > not affiliated with or endorsed by Google. Google Colab is a Google service
 > and remains subject to Google's terms, quotas, and availability.
-
-## Why Better Colab?
-
-Google's official Colab CLI brings runtime provisioning, remote execution, file
-transfer, and headless automation to the terminal, including workflows driven
-by AI agents. Its execution connection is owned by the invoking terminal
-process, however. If that process exits, a later client has no durable
-execution ID, status/wait lifecycle, idempotent retry contract, bounded output
-cursor, or proof-aware way to distinguish “still running” from “unsafe to
-replay.”
-
-That distinction matters for coding agents, whose shell clients, context
-windows, and supervising processes routinely change during long work. Better
-Colab retains the useful upstream Colab implementation and adds a persistent
-local controller, durable execution records, at-most-once dispatch, guarded
-notebook operations, and compact machine-readable responses.
 
 ## The durable workflow
 
@@ -74,31 +61,23 @@ fork's branch point, not the Google Colab service itself.
 | Output | Attached streaming/collection in one client | Stable bounded pages, opaque cursors, immutable large/MIME artifacts, size and SHA-256 metadata |
 | Notebooks | Whole-notebook execution with an output copy | Read-only inspection, source-hash guards, selected cells, ordered batches, and explicit guarded writeback |
 
-The core distribution intentionally installs only `better-colab`. A separate,
-version-locked [compatibility distribution](compat/) can install the historical
-`colab` executable for upstream-oriented workflows. Drive mounting remains on
-that optional compatibility surface. The core `drive-auth` family manages an
-exact-scope runtime credential; it does not mount Drive or reuse the CLI's
-control-plane credential.
+The core distribution installs only `better-colab`. A separate, version-locked
+[compatibility distribution](compat/) installs the historical `colab`
+executable for upstream-oriented workflows, including Drive mounting.
 
-## Install and judge it
+## Requirements
 
-Requirements: Python 3.12 or newer, `uv`, Linux or macOS, a Google account with
-Colab access, and available Colab quota.
+- Python 3.12 or newer and [`uv`](https://docs.astral.sh/uv/).
+- Linux or macOS. The durable controller uses a Unix-domain socket; native
+  Windows is not supported.
+- A Google account with Colab access and available Colab quota.
 
-The reproducible Build Week path installs the real package from the submission
-branch rather than importing modules from the source tree:
+## Install
 
 ```bash
-git clone \
-  --branch agent-first-interface \
-  --single-branch \
-  https://github.com/CameronBadman/better-google-colab-cli.git
-cd better-google-colab-cli
-uv tool install .
+uv tool install git+https://github.com/CameronBadman/better-google-colab-cli@v0.1.0
 
 better-colab version
-better-colab --help
 better-colab doctor --format json
 better-colab capabilities execution.start --format json
 ```
@@ -106,25 +85,19 @@ better-colab capabilities execution.start --format json
 `doctor` and `capabilities` are passive: they do not authenticate, allocate a
 runtime, or start the controller. The first live command uses OAuth2 by default
 and, when no cached token exists, asks for one remote copy-and-paste consent
-flow. ADC is also available through the global `--auth adc` option; see the
-[authentication design](docs/04_automation_and_utility.md) for its required
-scopes.
+flow. Application Default Credentials are available through the global
+`--auth adc` option; see the [authentication design](docs/automation.md) for
+the required scopes.
 
-Exact Drive read-only workload credentials use a separate, fail-closed flow:
+To develop from a clone, run `uv tool install .` in the repository root. To
+install the optional `colab` executable, download both wheels from the
+[release](https://github.com/CameronBadman/better-google-colab-cli/releases)
+into one directory and run
+`uv tool install --find-links . better-google-colab-cli-compat`.
 
-```bash
-better-colab drive-auth authorize SESSION
-better-colab drive-auth status SESSION --format json
-```
+### Try it
 
-No production OAuth client is bundled in the current tree. A caller-supplied
-`--oauth-config` can test the mechanism, but is always reported as development
-with `production_authorized=false`. Production requires Google's restricted-
-scope approval and a package resource whose exact bytes match the compiled
-approved SHA-256. See the
-[exact-scope provider design](docs/04_automation_and_utility.md#exact-scope-drive-runtime-credentials).
-
-For a deterministic live check, save this as `train.py`:
+Save this as `train.py`:
 
 ```python
 import time
@@ -153,8 +126,7 @@ For output pages after the first, read `result.next_cursor` and continue until
 `result.has_more` is false. Artifact records provide a protected local `path`,
 `media_type`, `byte_size`, and `sha256` for independent verification.
 
-After the terminal result and `session stop`, a disposable judge run can verify
-that no session remains and stop its idle local controller:
+After `session stop`, confirm nothing remains and stop the idle controller:
 
 ```bash
 better-colab session list --format json
@@ -240,90 +212,104 @@ notebook. Missing IDs require guarded `notebook ids assign`; output mutation
 requires an explicit `notebook write-output EXECUTION_ID`, which refuses
 changed source, incomplete output, or an unrelated notebook.
 
-## Portable agent skill and Codex integration
+## Drive credentials
 
-The repository includes one compact, vendor-neutral
-[Better Colab skill](.agents/skills/better-colab/SKILL.md). A generic agent
-needs only shell access and the installed executable: the skill delegates exact
-syntax to `doctor` and scoped `capabilities`, then teaches allocation,
-idempotent execution, detached waits, cursor traversal, artifact verification,
-notebook guards, and cleanup.
+The core `drive-auth` family manages an exact-scope, read-only Drive credential
+inside an assigned runtime. It does not mount Drive and does not reuse the
+CLI's control-plane credential:
 
-There is no hidden MCP dependency or provider-specific execution path. The
-optional [Codex plugin](plugins/better-colab/) packages the same skill bytes as
-a skill-only plugin—no MCP server, app, hook, Drive capability, or marketplace
-mutation. See the [portable skill](docs/14_portable_skill.md) and
-[Codex plugin](docs/15_codex_plugin.md) designs.
+```bash
+better-colab drive-auth authorize SESSION
+better-colab drive-auth status SESSION --format json
+```
 
-## Live validation evidence
+No production OAuth client is bundled. A caller-supplied `--oauth-config` can
+test the mechanism but is always reported as development with
+`production_authorized=false`. Production requires Google's restricted-scope
+approval and a bundled client whose bytes match the compiled SHA-256. See the
+[exact-scope provider design](docs/automation.md#exact-scope-drive-runtime-credentials).
 
-Release validation on 2026-07-19 tested a non-editable installation of commit
-`d65b9dcfa8f0ffc6c58ede5f13842feffc49d8a5` against a real CPU Colab runtime.
-No README or design claim was accepted as evidence.
+## Using it from an agent
 
-| Check | Observed result |
-| --- | --- |
-| Deterministic suite | 426 passed, 0 failed, 0 skipped in 17.53 seconds; Ruff passed |
-| Detach and fresh client | Execution `56e36b5f-f77b-4339-a5ca-5e6d6d50cde6` finished after the initiating CLI exited; a short wait exited 124 without cancellation |
-| Bounded output | 81,759 exact bytes traversed in 13 pages at an 8,192-byte budget, with no gaps or duplicates; start, progress, and completion markers appeared once |
-| Artifacts | PNG and complete-text artifacts matched declared media type, byte size, and SHA-256 |
-| At-most-once behavior | Dispatch count remained one across identical idempotent retry, observer loss, and recovery checks; changed source with the same key failed before dispatch |
-| Client and controller loss | Killing only an attached waiting client did not cancel work; unexpected controller death produced honest `unknown`/incomplete evidence and did not replay the kernel-side effect |
-| Failures and notebooks | Exception output, deadline, cancellation, large binary MIME, cursor reuse, stale notebook guards, writeback guards, and both batch error policies behaved as specified |
-| Cleanup | Zero allocated test sessions; no validation controller process or socket remained |
+One compact, vendor-neutral skill,
+[`.agents/skills/better-colab/SKILL.md`](.agents/skills/better-colab/SKILL.md),
+teaches the whole workflow: passive discovery, explicit allocation, idempotent
+attached or detached execution, cursor traversal, artifact verification,
+notebook guards, and cleanup. It delegates exact syntax to `doctor` and scoped
+`capabilities`, so it stays under 4 KiB. There is no MCP dependency and no
+provider-specific execution path; every packaging below ships the same bytes,
+and CI fails if any copy drifts.
 
-No P0 correctness or P1 demo-reliability defect was found, so release
-validation made no source-code fix.
+### Any shell agent
 
-## Built during OpenAI Build Week
+Install `better-colab`, give the agent shell access, and load the skill file
+as context (or let it read `better-colab capabilities --format json`
+directly). Nothing else is required.
 
-Build Week work is the agent control plane, not a reinvention of Colab. It
-added the `better-colab` product boundary and typed Python facade, schema-v1
-JSON, profile-isolated SQLite durability, the local controller, proof-aware
-execution and recovery, bounded output and artifacts, guarded notebook cells,
-durable batches, the portable skill, the Codex plugin, and deterministic/live
-integration coverage.
+### Codex
 
-Runtime allocation, authentication, kernel transport foundations, file
-operations, interactive workflows, source headers, and Git history come from
-the official Google Colab CLI and remain visibly attributed.
+The [Codex plugin](plugins/better-colab/) packages the skill as a skill-only
+plugin: no MCP server, app, or hook. Codex installs plugins through a
+marketplace, and this repository publishes no Codex marketplace entry, so point
+a local marketplace at the plugin directory (or at the extracted
+`better-colab-plugin-0.1.0.zip` from the release page) and run:
 
-## Built with GPT-5.6 Sol and Codex
+```text
+codex plugin marketplace add PATH_TO_MARKETPLACE
+codex plugin add better-colab@MARKETPLACE_NAME
+```
 
-Better Colab was developed as a human–agent engineering collaboration. The
-maintainer set the product thesis, safety invariants, architecture constraints,
-and acceptance bar. GPT-5.6 Sol and OpenAI Codex helped investigate the
-upstream and Jupyter behavior, turn failure boundaries into deterministic
-tests, implement reviewable milestones, inspect diffs, and run the live release
-validation.
+`integration/repro_plugin_install/test.sh` is a complete worked example. Invoke
+the skill as `$better-colab`. See [docs/codex-plugin.md](docs/codex-plugin.md).
 
-The collaboration was evidence-driven: generated explanations were not treated
-as proof, ambiguous recovery was not relabelled as success, and the final
-claims were checked against the installed package and an actual Colab runtime.
+### Claude Code
+
+The [Claude Code plugin](plugins/better-colab-claude-code/) packages the same
+skill and is listed by a marketplace in this repository:
+
+```text
+/plugin marketplace add CameronBadman/better-google-colab-cli
+/plugin install better-colab@better-colab
+```
+
+Then invoke `/better-colab:better-colab`. Alternatively copy the skill file to
+`~/.claude/skills/better-colab/SKILL.md`. See
+[docs/claude-code-plugin.md](docs/claude-code-plugin.md).
 
 ## Documentation
 
 - [Architecture and public contracts](DESIGN.md)
-- [JSON v1 and typed Python API](docs/06_json_and_typed_api.md)
-- [Durable state and local controller](docs/07_durable_state.md)
-- [Controller lifecycle](docs/08_controller.md)
-- [Execution lifecycle](docs/09_execution_lifecycle.md)
-- [Bounded output and artifacts](docs/10_bounded_output.md)
-- [Health and proof-safe recovery](docs/11_health_and_recovery.md)
-- [Guarded notebooks and batches](docs/12_notebooks_and_batches.md)
-- [Compatibility wrappers](docs/13_compatibility_wrappers.md)
-- [Fork identity and packaging](docs/00_fork_identity.md)
+- [Command reference](docs/cli.md)
+- [JSON v1 and typed Python API](docs/json-api.md)
+- [Durable SQLite state](docs/durable-state.md)
+- [Local controller](docs/controller.md)
+- [Execution lifecycle](docs/execution-lifecycle.md)
+- [Bounded output and artifacts](docs/bounded-output.md)
+- [Health and proof-safe recovery](docs/recovery.md)
+- [Guarded notebooks and batches](docs/notebooks.md)
+- [Compatibility wrappers](docs/compatibility.md)
+- [Fork identity and packaging](docs/packaging.md)
+- [Agent skill](docs/agent-skill.md), [Codex plugin](docs/codex-plugin.md),
+  [Claude Code plugin](docs/claude-code-plugin.md)
+- [Testing and verification](docs/testing.md)
+- [Release notes](docs/releases/) and [changelog](CHANGELOG.md)
 - [Upstream demo walkthroughs](docs/demos.md)
 
-## Platform, licence, and contributing
+## Licence and contributing
 
-Better Colab currently targets Linux and macOS with Python 3.12 or newer. The
-durable controller uses a Unix-domain socket; native Windows is not supported.
-
-The project is licensed under the [Apache License 2.0](LICENSE). It preserves
+Better Colab is licensed under the [Apache License 2.0](LICENSE). It preserves
 the upstream Apache-2.0 licence, Google source headers, attribution, upstream
-links, and Git history. New fork-specific code uses the same licence.
+links, and Git history; new fork-specific code uses the same licence.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for the current contribution policy and
-use the [Better Colab issue tracker](https://github.com/CameronBadman/better-google-colab-cli/issues)
+use the [issue tracker](https://github.com/CameronBadman/better-google-colab-cli/issues)
 for fork-specific defects and proposals.
+
+## Acknowledgements
+
+Better Colab builds on the official Google Colab CLI, whose runtime
+allocation, authentication, kernel transport, file operations, and interactive
+commands it retains with attribution; the fork's control plane was built
+during OpenAI Build Week as a human–agent collaboration with GPT-5.6 Sol and
+OpenAI Codex, with every claim checked against the installed package and a
+real Colab runtime rather than taken from generated explanations.

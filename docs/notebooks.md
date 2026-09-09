@@ -1,10 +1,7 @@
 ---
 title: Guarded notebook documents and durable batches
-status: implemented
+version: 0.1.0
 last_updated: 2026-07-17
-change_log:
-  - date: 2026-07-17
-    summary: Added nbformat-only path-namespaced documents, guarded edits and ID assignment, explicit output writeback, durable ordered batches, and live stateful verification.
 ---
 
 # Guarded notebook documents and durable batches
@@ -58,15 +55,3 @@ Controller restart submits active parents before standalone queued work and
 excludes their member executions from independent scheduling. This preserves
 ordering and policy while retaining the same at-most-once child dispatch
 contract.
-
-## Verification
-
-Deterministic tests cover path namespacing, missing/duplicate IDs, exact source
-hashes, atomic conflicts, guarded writeback, artifact verification, atomic
-parent/child creation, stop/continue/cancel behavior, restart scheduling, and
-standalone work after a failed batch.
-
-`integration/repro_notebook_batches/test.sh` uses one live CPU assignment to
-verify state shared across selected cells, guarded execution, explicit output
-writeback, both batch policies, undispatched-child isolation, stale-edit
-rejection, ID assignment, and an empty final server session list.

@@ -1,18 +1,7 @@
 ---
 title: Durable SQLite state
-status: implemented
+version: 0.1.0
 last_updated: 2026-07-17
-change_log:
-  - date: 2026-07-17
-    summary: Added atomic parent/child batch queueing, ordered restart-safe membership, stop/cancel policy, and collision-free protected child source spools.
-  - date: 2026-07-17
-    summary: Added restart reconciliation over durable dispatch proof plus connection-identity-scoped readiness evidence and reconnect counts.
-  - date: 2026-07-17
-    summary: Migrated to schema version 3 for indexed text-spool paths, committed byte counts, terminal output hashes, and finalization timestamps.
-  - date: 2026-07-17
-    summary: Migrated to schema version 2 for execution timeout, interrupt intent, and reply-status evidence used by durable kernel workers.
-  - date: 2026-07-17
-    summary: Added schema migration, profile isolation, one-time legacy import, durable transition records, protected source spools, batches, artifacts, and confirmed pruning.
 ---
 
 # Durable SQLite state
@@ -124,16 +113,3 @@ strictly older than the cutoff match. A session filter is optional. Preview
 returns execution IDs and total artifact bytes. Confirmed deletion removes the
 same precomputed records transactionally and unlinks only their enumerated
 artifact and output-spool paths.
-
-## Testing strategy
-
-- Inspect every required pragma, table, schema version, migration, and
-  filesystem mode.
-- Open two profile views over one database and assert isolation.
-- Import legacy state, mutate the source JSON, reopen, and assert diagnostic
-  without re-import.
-- Raise after execution insertion and assert row, journal, and spool rollback.
-- Validate every permitted/forbidden transition used by current storage.
-- Confirm idempotent reuse/conflict and source disposal.
-- Delete a session and retain execution history.
-- Preview and confirm prune while a queued record remains untouched.

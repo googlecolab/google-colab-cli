@@ -1,0 +1,27 @@
+{
+  "name": "better-colab",
+  "description": "Unofficial Better Colab skill for durable, agent-operated Google Colab sessions.",
+  "owner": {
+    "name": "Cameron Badman",
+    "url": "https://github.com/CameronBadman"
+  },
+  "plugins": [
+    {
+      "name": "better-colab",
+      "source": "./plugins/better-colab-claude-code",
+      "description": "Unofficial, unaffiliated skill for durable Google Colab workflows through better-colab.",
+      "version": "0.1.0",
+      "license": "Apache-2.0",
+      "homepage": "https://github.com/CameronBadman/better-google-colab-cli",
+      "repository": "https://github.com/CameronBadman/better-google-colab-cli",
+      "keywords": [
+        "agent",
+        "colab",
+        "jupyter",
+        "notebook",
+        "cli"
+      ],
+      "category": "Developer Tools"
+    }
+  ]
+}

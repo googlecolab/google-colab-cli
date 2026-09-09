@@ -1,10 +1,7 @@
 ---
 title: Session health and proof-safe recovery
-status: implemented
+version: 0.1.0
 last_updated: 2026-07-17
-change_log:
-  - date: 2026-07-17
-    summary: Added raw nonce readiness, connection-scoped health caching, durable restart reconciliation, no-replay reconnect, hard-death election, and live verification.
 ---
 
 # Session health and proof-safe recovery
@@ -73,24 +70,3 @@ closing. `SIGKILL` cannot journal anything, so the next client uses the
 startup-election lock and released lifetime lock to remove the stale socket
 and elect exactly one replacement. That replacement invalidates health caches,
 reconciles recovery work before queued work, and uses the normal kernel FIFO.
-
-## Verification
-
-Deterministic tests cover nonce proof, cache invalidation, durable
-reply/idle recovery, ambiguous dispatch, no original send during reconnect,
-same-kernel idle boundaries, startup ordering, permanent output gaps, and an
-eight-client replacement race after `SIGKILL`.
-
-The live non-Drive test in `integration/repro_health_recovery/test.sh`:
-
-1. allocates one CPU session and validates the nonce mechanism;
-2. starts a long state-mutating execution and waits for confirmed running;
-3. kills the controller, starts a replacement, and observes proof-safe
-   recovery;
-4. verifies the kernel-side run counter is exactly one;
-5. validates readiness on the replacement connection; and
-6. stops the assignment and requires an empty session list.
-
-The live recovery resolved to `unknown`, which is the intended safe result when
-the controller missed terminal messages. It did not replay the source or infer
-success from kernel idleness.
