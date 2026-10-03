@@ -220,6 +220,7 @@ def test_confirmed_restart_reconnects_without_replay_and_accepts_late_proof(
     )
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -266,6 +267,7 @@ def test_recovery_idle_boundary_without_terminal_proof_becomes_unknown(
     )
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -314,6 +316,7 @@ def test_controller_start_reconciles_recovery_before_queued_work(
             ),
         ]
     )
+    store.close()
     server = ControllerServer(
         paths=paths,
         transport_factory=lambda _session: transport,
@@ -327,6 +330,7 @@ def test_controller_start_reconciles_recovery_before_queued_work(
             await server.close()
 
     asyncio.run(scenario())
+    store = DurableStore(paths=paths, profile=profile)
 
     assert store.get_execution(running.execution_id).state is ExecutionState.UNKNOWN
     # The fake refuses execution sends. Reaching queued work therefore proves

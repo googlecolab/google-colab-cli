@@ -1,7 +1,7 @@
 ---
 title: Session management
 version: 0.1.0
-last_updated: 2026-08-28
+last_updated: 2026-10-03
 ---
 
 # Session management (`new`, `status`, `stop`, `sessions`)
@@ -17,14 +17,15 @@ API used by the agent-oriented group:
 
 - `better-colab new -s NAME` calls `ensure_session`. A same-name durable row is
   reused only when its endpoint remains in the authoritative assignment list;
-  otherwise that row is removed and a replacement is allocated.
+  otherwise an inactive row is removed and a replacement may be allocated,
+  provided no unresolved allocation intent remains.
 - `better-colab sessions` reconciles the active profile's durable records with
   the authoritative assignment list and prunes server-absent rows.
 - `better-colab status -s NAME` returns the seven-field controller/kernel
   health model; status without a name lists durable sessions.
 - `better-colab stop -s NAME` acquires an exclusive session lease, terminates
-  the typed keep-alive helper, unassigns the endpoint, and deletes the durable
-  session. A server-side 404 is accepted as already absent; other control-plane
+  the typed keep-alive helper after verified unassignment, and deletes the
+  matching endpoint/generation. A server-side 404 is accepted as already absent; other control-plane
   failures leave the local record available for diagnosis. The lease is
   released without reconnecting to a stopped runtime.
 
@@ -129,3 +130,21 @@ To prevent Colab VMs from being deleted due to idle timeouts (standard is ~90 mi
 - **History safety**: Session names containing traversal separators, NULs, or dot-directory aliases are rejected before path construction. Appends hold the same stable per-session write lock used by the idempotent `scrub_legacy_history()` migration, preventing interleaving, partial JSON records, or migration-vs-append lost updates.
 - **Shared vs. exclusive**: Each store owns a `filelock.ReadWriteLock` bound to a sidecar file (`<path>.lock`). Reads acquire `read_lock()` (shared — multiple concurrent readers allowed) and writes acquire `write_lock()` (exclusive). This preserves the `LOCK_SH`/`LOCK_EX` distinction of the previous `fcntl` implementation.
 - **`is_singleton=False`**: The `ReadWriteLock` is created with `is_singleton=False`. With `filelock`'s default (`True`), two `ReadWriteLock` objects for the same path *within a single process* are deduplicated into one reentrant lock; its reentrancy guard then raises `RuntimeError` when two threads each construct their own `StateStore` and contend for the write lock. Disabling the singleton registry makes each store's lock independent so they serialize via the underlying file lock instead.
+
+## Controller lifecycle ownership
+
+Foreground clients request lifecycle RPCs. Per-profile/name locks serialize
+allocation, stopping, and execution admission while different sessions may
+progress concurrently. Before an allocation, the controller persists requested
+hardware, a stable notebook UUID, and a new generation. It records the returned
+endpoint before pinging or spawning a helper. Losing a socket reply does not
+cancel the allocation task. Ambiguous allocation remains recorded and never
+automatically allocates another VM; failed cleanup is an explicit conflict.
+Identity updates and deletion check the expected endpoint and generation.
+
+Detached helpers are scheduling-only RPC clients. They carry endpoint and
+generation, stop after three consecutive failures, never start a controller,
+and never open SQLite or load credentials. The controller validates identity
+and performs the ping. OAuth consent is prepared in the foreground terminal;
+controller credential loading explicitly forbids interactive consent. RPC
+requests never carry control-plane credentials.

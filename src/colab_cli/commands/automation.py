@@ -95,10 +95,7 @@ def _build_drive_coordinator(state, session, timeout):
 
 def _build_drivemount_code(path: str, *, read_only: bool = False) -> str:
     readonly_argument = ", readonly=True" if read_only else ""
-    return (
-        "from google.colab import drive\n"
-        f"drive.mount({path!r}{readonly_argument})"
-    )
+    return f"from google.colab import drive\ndrive.mount({path!r}{readonly_argument})"
 
 
 def _build_install_code(commands: list[str]) -> str:
@@ -259,7 +256,7 @@ def _automation_runtime_session(
         return
 
     with _client_from_cli_state() as client:
-        stored_session = client.store.get_session(name)
+        stored_session = client._session_connection(name)
         if stored_session is None:
             raise api_error(
                 "SESSION_NOT_FOUND",
@@ -277,7 +274,7 @@ def _automation_runtime_session(
                 retryable=True,
                 suggested_action="probe_session_and_retry",
             )
-        stored_session = client.store.get_session(name)
+        stored_session = client._session_connection(name)
         if stored_session is None:
             raise api_error(
                 "SESSION_NOT_FOUND",
@@ -307,8 +304,8 @@ def _automation_runtime_session(
                 and session.session_id == original_session_id
             ):
                 return
-            client.store.update_session_connection(
-                name,
+            client._update_session_connection(
+                stored_session,
                 kernel_id=session.kernel_id,
                 jupyter_session_id=session.session_id,
             )

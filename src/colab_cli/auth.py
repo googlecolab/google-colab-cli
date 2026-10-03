@@ -173,7 +173,9 @@ def _save_credentials(creds: Credentials) -> None:
         logger.error(f"Failed to save token to {TOKEN_CONFIG_PATH}: {e}")
 
 
-def _get_google_auth_credentials(config_path: str) -> Credentials:
+def _get_google_auth_credentials(
+    config_path: str, *, interactive: bool = True
+) -> Credentials:
     """Retrieve public OAuth credentials with a private, serialized cache."""
 
     client_config = _load_client_config(config_path)
@@ -182,6 +184,10 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
         creds = _refresh_credentials(_load_cached_credentials())
 
         if not creds:
+            if not interactive:
+                raise RuntimeError(
+                    "CLI authorization required in a foreground terminal"
+                )
             creds = _run_remote_flow(client_config)
         _save_credentials(creds)
 
@@ -264,6 +270,8 @@ def _get_adc_credentials() -> Credentials:
 def get_credentials(
     config_path: Optional[str] = None,
     provider: AuthProvider = AuthProvider.OAUTH2,
+    *,
+    interactive: bool = True,
 ) -> requests.AuthorizedSession:
     """Unified entry point for retrieving an authorized session.
 
@@ -275,7 +283,11 @@ def get_credentials(
     if provider == AuthProvider.OAUTH2:
         if not config_path:
             config_path = os.path.expanduser("~/.colab-cli-oauth-config.json")
-        creds = _get_google_auth_credentials(config_path)
+        creds = (
+            _get_google_auth_credentials(config_path)
+            if interactive
+            else _get_google_auth_credentials(config_path, interactive=False)
+        )
     elif provider == AuthProvider.ADC:
         creds = _get_adc_credentials()
     else:

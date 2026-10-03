@@ -131,9 +131,7 @@ class _ProbeTransport:
         return self.prepared_probe
 
     def send(self, prepared):
-        rendered = prepared.message["content"]["user_expressions"][
-            "better_colab_nonce"
-        ]
+        rendered = prepared.message["content"]["user_expressions"]["better_colab_nonce"]
         self.events.put(
             _event(
                 "shell",
@@ -177,6 +175,7 @@ def test_nonce_probe_is_serialized_cached_and_invalidated_on_close(
     transport = _ProbeTransport()
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 

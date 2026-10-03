@@ -1,4 +1,3 @@
-import contextlib
 import json
 from types import SimpleNamespace
 
@@ -6,7 +5,6 @@ import pytest
 from typer.testing import CliRunner
 
 from better_colab import (
-    BetterColabClient,
     BetterColabError,
     SessionListResult,
     SessionStopResult,
@@ -22,15 +20,21 @@ runner = CliRunner()
 
 @pytest.fixture
 def client(tmp_path):
-    return BetterColabClient(
-        config_path=tmp_path / "sessions.json",
-        auth_provider="oauth2",
-        oauth_config_path=tmp_path / "oauth.json",
-        paths=StatePaths(
-            state_dir=tmp_path / "state",
-            runtime_dir=tmp_path / "run",
+    from unittest.mock import Mock
+    from better_colab.storage import ProfileSpec
+    from better_colab.session_manager import SessionManager
+
+    store = DurableStore(
+        paths=StatePaths(tmp_path / "state", tmp_path / "run"),
+        profile=ProfileSpec.from_values(
+            config_path=tmp_path / "sessions.json",
+            auth_provider="oauth2",
+            oauth_config_path=tmp_path / "oauth.json",
         ),
     )
+    manager = SessionManager(store.view(store.profile), Mock())
+    yield manager
+    store.close()
 
 
 def _assignment():
@@ -72,8 +76,10 @@ def test_typed_session_ensure_allocates_only_when_missing(mocker, client):
     control.assign.assert_called_once()
     control.list_assignments.assert_called_once_with()
     control.keep_alive_assignment.assert_called_once_with("endpoint")
-    spawn.assert_called_once_with("training", "endpoint")
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    spawn.assert_called_once_with(
+        "training", "endpoint", client.store.get_session("training").generation
+    )
+    with client.store.view(client.profile) as store:
         stored = store.get_session("training")
         assert stored is not None
         assert stored.keep_alive_pid == 321
@@ -89,7 +95,7 @@ def test_typed_session_ensure_rejects_conflicting_hardware(client):
 
 
 def test_typed_session_list_and_stop_use_durable_profile(mocker, client):
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         store.upsert_session(
             name="training",
             endpoint="endpoint",
@@ -101,11 +107,8 @@ def test_typed_session_list_and_stop_use_durable_profile(mocker, client):
     terminate = mocker.patch.object(client, "_terminate_keep_alive")
     control = mocker.patch.object(client, "_control_client").return_value
     control.list_assignments.return_value = [_assignment()]
-    lease = mocker.patch.object(
-        client,
-        "session_lease",
-        return_value=contextlib.nullcontext(),
-    )
+    lease = client.coordinator.acquire_session_lease
+    control.list_assignments.side_effect = [[_assignment()], []]
 
     listed = client.list_sessions()
     stopped = client.stop_session("training")
@@ -123,13 +126,13 @@ def test_typed_session_list_and_stop_use_durable_profile(mocker, client):
     assert stopped == SessionStopResult(name="training", stopped=True)
     terminate.assert_called_once_with(987)
     control.unassign.assert_called_once_with("endpoint")
-    lease.assert_called_once_with("training", reconnect=False)
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    lease.assert_called_once_with(client.profile, "training")
+    with client.store.view(client.profile) as store:
         assert store.get_session("training") is None
 
 
 def test_typed_session_list_prunes_server_absent_records(mocker, client):
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         store.upsert_session(
             name="active",
             endpoint="active-endpoint",
@@ -155,7 +158,7 @@ def test_typed_session_list_prunes_server_absent_records(mocker, client):
 
     assert [session.name for session in listed.sessions] == ["active"]
     terminate.assert_called_once_with(654)
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         assert store.get_session("active") is not None
         assert store.get_session("stale") is None
 
@@ -164,7 +167,7 @@ def test_typed_session_list_preserves_state_when_server_listing_fails(
     mocker,
     client,
 ):
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         store.upsert_session(
             name="unverified",
             endpoint="unverified-endpoint",
@@ -181,12 +184,12 @@ def test_typed_session_list_preserves_state_when_server_listing_fails(
         client.list_sessions()
 
     terminate.assert_not_called()
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         assert store.get_session("unverified") is not None
 
 
 def test_typed_session_ensure_replaces_server_absent_record(mocker, client):
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         store.upsert_session(
             name="training",
             endpoint="stale-endpoint",
@@ -208,8 +211,10 @@ def test_typed_session_ensure_replaces_server_absent_record(mocker, client):
     assert ensured.status == "ready"
     terminate.assert_called_once_with(876)
     control.assign.assert_called_once()
-    spawn.assert_called_once_with("training", "endpoint")
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    spawn.assert_called_once_with(
+        "training", "endpoint", client.store.get_session("training").generation
+    )
+    with client.store.view(client.profile) as store:
         stored = store.get_session("training")
         assert stored is not None
         assert stored.endpoint == "endpoint"
@@ -219,7 +224,7 @@ def test_typed_session_stop_removes_local_record_when_server_is_absent(
     mocker,
     client,
 ):
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         store.upsert_session(
             name="stale",
             endpoint="stale-endpoint",
@@ -231,17 +236,13 @@ def test_typed_session_stop_removes_local_record_when_server_is_absent(
     terminate = mocker.patch.object(client, "_terminate_keep_alive")
     control = mocker.patch.object(client, "_control_client").return_value
     control.unassign.side_effect = _request_error(404)
-    mocker.patch.object(
-        client,
-        "session_lease",
-        return_value=contextlib.nullcontext(),
-    )
+    control.list_assignments.return_value = []
 
     stopped = client.stop_session("stale")
 
     assert stopped == SessionStopResult(name="stale", stopped=True)
     terminate.assert_called_once_with(987)
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         assert store.get_session("stale") is None
 
 
@@ -249,7 +250,7 @@ def test_typed_session_stop_preserves_local_record_on_server_failure(
     mocker,
     client,
 ):
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    with client.store.view(client.profile) as store:
         store.upsert_session(
             name="uncertain",
             endpoint="uncertain-endpoint",
@@ -261,17 +262,13 @@ def test_typed_session_stop_preserves_local_record_on_server_failure(
     terminate = mocker.patch.object(client, "_terminate_keep_alive")
     control = mocker.patch.object(client, "_control_client").return_value
     control.unassign.side_effect = _request_error(500)
-    mocker.patch.object(
-        client,
-        "session_lease",
-        return_value=contextlib.nullcontext(),
-    )
+    control.list_assignments.return_value = []
 
     with pytest.raises(ColabRequestError):
         client.stop_session("uncertain")
 
-    terminate.assert_called_once_with(1098)
-    with DurableStore(paths=client.paths, profile=client.profile) as store:
+    terminate.assert_not_called()
+    with client.store.view(client.profile) as store:
         assert store.get_session("uncertain") is not None
 
 

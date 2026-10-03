@@ -99,7 +99,7 @@ def test_database_schema_pragmas_and_private_modes(store, paths):
         "foreign_keys": 1,
         "busy_timeout": 5000,
         "synchronous": 2,
-        "user_version": 3,
+        "user_version": 4,
     }
     assert {
         "profiles",
@@ -134,7 +134,7 @@ def test_schema_two_database_migrates_output_spool_metadata(paths, profile):
             row["name"]
             for row in migrated.connection.execute("PRAGMA table_info(executions)")
         }
-        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 3
+        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 4
         assert {
             "output_spool_path",
             "output_byte_size",
@@ -167,9 +167,7 @@ def test_profile_namespace_is_normalized_and_isolated(tmp_path):
     assert adc.profile_id != first.profile_id
 
 
-def test_legacy_import_is_one_time_non_destructive_and_detects_changes(
-    paths, profile
-):
+def test_legacy_import_is_one_time_non_destructive_and_detects_changes(paths, profile):
     profile.config_path.parent.mkdir(parents=True)
     original = {
         "training": {
@@ -237,9 +235,7 @@ def test_transactions_roll_back_at_crash_boundaries(store):
     assert store.get_batch("batch-crash") is None
 
 
-def test_execution_insert_crash_rolls_back_row_journal_and_source(
-    mocker, store
-):
+def test_execution_insert_crash_rolls_back_row_journal_and_source(mocker, store):
     mocker.patch.object(
         store,
         "_insert_transition",
@@ -249,9 +245,7 @@ def test_execution_insert_crash_rolls_back_row_journal_and_source(
     with pytest.raises(RuntimeError, match="simulated transition crash"):
         _create_execution(store)
 
-    assert (
-        store.get_execution("00000000-0000-4000-8000-000000000001") is None
-    )
+    assert store.get_execution("00000000-0000-4000-8000-000000000001") is None
     assert list(store.paths.sources_dir.iterdir()) == []
 
 
@@ -357,7 +351,7 @@ def test_profiles_remain_isolated_in_one_database(paths, tmp_path):
         oauth_config_path=tmp_path / "oauth.json",
     )
     oauth_store = DurableStore(paths=paths, profile=oauth_profile)
-    adc_store = DurableStore(paths=paths, profile=adc_profile)
+    adc_store = oauth_store.view(adc_profile)
     oauth_store.upsert_session(
         name="same-name",
         endpoint="oauth-endpoint",
@@ -434,9 +428,7 @@ def test_prune_is_dry_run_by_default_and_never_matches_nonterminal(store):
 
     assert preview.dry_run is True
     assert preview.execution_ids == [terminal.execution_id]
-    assert preview.artifact_bytes == len(b"artifact bytes") + len(
-        output_text.encode()
-    )
+    assert preview.artifact_bytes == len(b"artifact bytes") + len(output_text.encode())
     assert store.get_execution(terminal.execution_id) is not None
     assert store.get_execution(queued.execution_id) is not None
     assert Path(artifact.path).exists()
@@ -474,7 +466,5 @@ def test_prune_before_accepts_timezone_aware_datetimes_only(store):
     assert error.value.error.code == "INVALID_TIMESTAMP"
 
     # Aware values are accepted even when no records match.
-    result = store.prune_executions(
-        before=_utc(2026, 1, 1) + timedelta(seconds=1)
-    )
+    result = store.prune_executions(before=_utc(2026, 1, 1) + timedelta(seconds=1))
     assert result.matched == 0

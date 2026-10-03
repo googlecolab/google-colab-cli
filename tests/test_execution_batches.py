@@ -102,9 +102,7 @@ class _BatchTransport:
             }
         else:
             reply = {"status": "ok", "execution_count": self.message_count}
-        self.events.put(
-            _event("shell", "execute_reply", prepared.message_id, reply)
-        )
+        self.events.put(_event("shell", "execute_reply", prepared.message_id, reply))
         self.events.put(
             _event(
                 "iopub",
@@ -194,6 +192,7 @@ def test_batch_stops_after_first_error_and_marks_undispatched_child(
     transport = _BatchTransport()
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -201,10 +200,7 @@ def test_batch_stops_after_first_error_and_marks_undispatched_child(
     coordinator.wait_idle(timeout=2)
 
     assert store.get_execution(first.execution_id).state is ExecutionState.ERROR
-    assert (
-        store.get_execution(second.execution_id).state
-        is ExecutionState.INTERRUPTED
-    )
+    assert store.get_execution(second.execution_id).state is ExecutionState.INTERRUPTED
     assert store.list_transitions(second.execution_id)[-1].reason == "batch_stopped"
     assert store.get_batch(batch.batch_id).state == "error"
     assert transport.sent_sources == ["raise ValueError('bad')"]
@@ -220,6 +216,7 @@ def test_batch_continue_on_error_dispatches_every_child(
     transport = _BatchTransport()
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -242,6 +239,7 @@ def test_batch_cancel_interrupts_running_and_never_dispatches_queued_child(
     transport = _BatchTransport(block=True)
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -255,14 +253,8 @@ def test_batch_cancel_interrupts_running_and_never_dispatches_queued_child(
     coordinator.cancel_batch(profile, batch.batch_id)
     coordinator.wait_idle(timeout=2)
 
-    assert (
-        store.get_execution(first.execution_id).state
-        is ExecutionState.INTERRUPTED
-    )
-    assert (
-        store.get_execution(second.execution_id).state
-        is ExecutionState.INTERRUPTED
-    )
+    assert store.get_execution(first.execution_id).state is ExecutionState.INTERRUPTED
+    assert store.get_execution(second.execution_id).state is ExecutionState.INTERRUPTED
     assert store.get_batch(batch.batch_id).state == "interrupted"
     assert transport.interrupt_calls == 1
     assert transport.sent_sources == ["raise ValueError('bad')"]
@@ -276,6 +268,7 @@ def test_controller_restart_resumes_batch_policy_instead_of_children(
 ):
     batch, first, second = _batch(store, continue_on_error=False)
     transport = _BatchTransport()
+    store.close()
     server = ControllerServer(
         paths=paths,
         transport_factory=lambda _session: transport,
@@ -289,12 +282,10 @@ def test_controller_restart_resumes_batch_policy_instead_of_children(
             await server.close()
 
     asyncio.run(scenario())
+    store = DurableStore(paths=paths, profile=profile)
 
     assert store.get_execution(first.execution_id).state is ExecutionState.ERROR
-    assert (
-        store.get_execution(second.execution_id).state
-        is ExecutionState.INTERRUPTED
-    )
+    assert store.get_execution(second.execution_id).state is ExecutionState.INTERRUPTED
     assert store.list_transitions(second.execution_id)[-1].reason == "batch_stopped"
     assert store.get_batch(batch.batch_id).state == "error"
     assert transport.sent_sources == ["raise ValueError('bad')"]
@@ -332,8 +323,6 @@ def test_batch_creation_conflict_rolls_back_new_source_spools(store):
 
     assert error.value.error.code == "EXECUTION_ID_CONFLICT"
     assert store.get_batch("10000000-0000-4000-8000-000000000802") is None
-    assert store.get_execution(
-        "00000000-0000-4000-8000-000000000822"
-    ) is None
+    assert store.get_execution("00000000-0000-4000-8000-000000000822") is None
     assert store.read_execution_source(existing.execution_id) == original_source
     assert set(store.paths.sources_dir.iterdir()) == before_paths

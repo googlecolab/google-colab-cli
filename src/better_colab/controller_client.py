@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import select
 import os
 import socket
 import subprocess
@@ -24,6 +25,7 @@ from better_colab.errors import BetterColabError, ExitCode, api_error
 from better_colab.models import ErrorDetail
 from better_colab.protocol import INTERNAL_PROTOCOL_VERSION
 from better_colab.storage import ProfileSpec, StatePaths
+from better_colab.process_identity import open_pidfd
 
 
 class ControllerClient:
@@ -43,6 +45,9 @@ class ControllerClient:
         self.startup_timeout = startup_timeout
         self.connect_timeout = connect_timeout
         self._last_pid: int | None = None
+        self._pidfd: int | None = None
+        self._instance_id: str | None = None
+        self._exit_verified = False
 
     def request(
         self,
@@ -101,8 +106,7 @@ class ControllerClient:
                     ),
                     retryable=bool(raw_error.get("retryable", False)),
                     suggested_action=str(
-                        raw_error.get("suggested_action")
-                        or "inspect_controller_status"
+                        raw_error.get("suggested_action") or "inspect_controller_status"
                     ),
                     details=raw_error.get("details"),
                 ),
@@ -543,18 +547,53 @@ class ControllerClient:
     def stop(self, *, force: bool = False) -> dict[str, Any]:
         status = self.status()
         self._last_pid = status["pid"]
-        return self.request("controller.stop", {"force": force})
+        self._instance_id = status["instance_id"]
+        self._pidfd = open_pidfd(self._last_pid)
+        if self._pidfd is not None:
+            verified = self.status()
+            if verified["instance_id"] != self._instance_id:
+                os.close(self._pidfd)
+                self._pidfd = None
+                raise api_error(
+                    "CONTROLLER_INSTANCE_CHANGED",
+                    "Controller changed before shutdown",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="inspect_controller_status",
+                )
+        try:
+            return self.request(
+                "controller.stop",
+                {"force": force, "instance_id": self._instance_id},
+                timeout=6,
+            )
+        except BetterColabError as error:
+            if error.error.code == "CONTROLLER_NOT_RUNNING" and self._pidfd is not None:
+                self.wait_until_stopped(timeout=6)
+                return {"stopping": True, "forced": force, "affected": []}
+            if self._pidfd is not None:
+                os.close(self._pidfd)
+                self._pidfd = None
+            raise
 
     def wait_until_stopped(self, *, timeout: float) -> None:
+        if self._exit_verified:
+            return
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            try:
-                self.status()
-            except BetterColabError as error:
-                if error.error.code == "CONTROLLER_NOT_RUNNING":
+            if self._pidfd is not None:
+                if select.select([self._pidfd], [], [], 0)[0]:
+                    os.close(self._pidfd)
+                    self._pidfd = None
+                    self._exit_verified = True
                     self._reap_spawned_process()
                     return
-                raise
+            elif self._last_pid is not None:
+                try:
+                    os.kill(self._last_pid, 0)
+                except ProcessLookupError:
+                    self._reap_spawned_process()
+                    return
             time.sleep(0.01)
         raise api_error(
             "CONTROLLER_STOP_TIMEOUT",

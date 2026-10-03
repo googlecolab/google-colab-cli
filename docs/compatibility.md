@@ -1,7 +1,7 @@
 ---
 title: Durable compatibility wrappers
 version: 0.1.0
-last_updated: 2026-08-18
+last_updated: 2026-10-03
 ---
 
 # Durable compatibility wrappers
@@ -30,8 +30,8 @@ to the source notebook.
 
 Session leases prevent the controller and retained direct transports from
 owning the same kernel simultaneously. Before a retained interactive command
-runs, its legacy session endpoint is compared with the durable sessions in the
-same profile. A matching controller-owned endpoint is leased under its durable
+runs, its legacy session endpoint is resolved by a private controller RPC in the
+same profile. Foreground compatibility bridges never open durable SQLite. A matching controller-owned endpoint is leased under its durable
 name; a legacy-only endpoint proceeds without a controller lease because there
 is no controller owner to release. This endpoint comparison also prevents a
 stale same-name record for a different runtime from blocking the command.

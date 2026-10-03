@@ -1,7 +1,7 @@
 ---
 title: Automation and utility commands
 version: 0.1.0
-last_updated: 2026-08-28
+last_updated: 2026-10-03
 ---
 
 # Automation and utility commands (`auth`, `install`, `log`, `pay`, `version`, `update`, `whoami`)
@@ -470,3 +470,8 @@ JSON mode emits one schema-v1 result and maps a proven kernel error to
     emitted with `repr()` as single Python literals. The installer fallback
     catches only process/OS launch errors; it does not turn arbitrary program
     failures into a second execution path.
+
+Durable Drive runtime lookup and kernel identity persistence use private
+controller RPCs. Connection updates include the expected endpoint/generation;
+a stale operation cannot rewrite a replacement runtime's kernel identity.
+The controller retains sole ownership of SQLite throughout the human flow.

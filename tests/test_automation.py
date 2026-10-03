@@ -146,7 +146,7 @@ def test_durable_only_read_only_mount_uses_probed_leased_runtime(
     mock_state.resolve_session.return_value = "reader"
     mock_state.store.get.return_value = None
     client = client_context.return_value.__enter__.return_value
-    client.store.get_session.return_value = SimpleNamespace(
+    client._session_connection.return_value = SimpleNamespace(
         name="reader",
         endpoint="endpoint",
         backend_url="https://runtime.example",
@@ -156,9 +156,7 @@ def test_durable_only_read_only_mount_uses_probed_leased_runtime(
         kernel_id="kernel-id",
         jupyter_session_id="jupyter-id",
     )
-    client.session_probe.return_value = SimpleNamespace(
-        kernel_execution_ready=True
-    )
+    client.session_probe.return_value = SimpleNamespace(kernel_execution_ready=True)
     client.session_lease.return_value = contextlib.nullcontext()
 
     result = runner.invoke(
@@ -177,11 +175,11 @@ def test_durable_only_read_only_mount_uses_probed_leased_runtime(
     assert kwargs["persist_session"] is not None
     runtime_session.kernel_id = "kernel-new"
     kwargs["persist_session"](runtime_session)
-    client.store.update_session_connection.assert_not_called()
+    client._update_session_connection.assert_not_called()
     runtime_session.session_id = "jupyter-new"
     kwargs["persist_session"](runtime_session)
-    client.store.update_session_connection.assert_called_once_with(
-        "reader",
+    client._update_session_connection.assert_called_once_with(
+        client._session_connection.return_value,
         kernel_id="kernel-new",
         jupyter_session_id="jupyter-new",
     )
@@ -201,7 +199,7 @@ def test_durable_only_classic_auth_uses_probed_leased_runtime(
     mock_state.resolve_session.return_value = "reader"
     mock_state.store.get.return_value = None
     client = client_context.return_value.__enter__.return_value
-    client.store.get_session.return_value = SimpleNamespace(
+    client._session_connection.return_value = SimpleNamespace(
         name="reader",
         endpoint="endpoint",
         backend_url="https://runtime.example",
@@ -211,9 +209,7 @@ def test_durable_only_classic_auth_uses_probed_leased_runtime(
         kernel_id="kernel-id",
         jupyter_session_id="jupyter-id",
     )
-    client.session_probe.return_value = SimpleNamespace(
-        kernel_execution_ready=True
-    )
+    client.session_probe.return_value = SimpleNamespace(kernel_execution_ready=True)
     client.session_lease.return_value = contextlib.nullcontext()
 
     result = runner.invoke(app, ["auth", "-s", "reader"])
@@ -239,10 +235,8 @@ def test_durable_automation_rejects_unready_session_before_lease(
     mock_state.resolve_session.return_value = "reader"
     mock_state.store.get.return_value = None
     client = client_context.return_value.__enter__.return_value
-    client.store.get_session.return_value = SimpleNamespace(name="reader")
-    client.session_probe.return_value = SimpleNamespace(
-        kernel_execution_ready=False
-    )
+    client._session_connection.return_value = SimpleNamespace(name="reader")
+    client.session_probe.return_value = SimpleNamespace(kernel_execution_ready=False)
 
     result = runner.invoke(
         app,

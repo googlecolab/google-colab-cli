@@ -1,15 +1,15 @@
 ---
 title: Durable SQLite state
 version: 0.1.0
-last_updated: 2026-07-17
+last_updated: 2026-10-03
 ---
 
 # Durable SQLite state
 
 Better Colab's authoritative local state is
 `${XDG_STATE_HOME:-~/.local/state}/better-colab/controller.sqlite3`. The
-database uses WAL, foreign keys, a 5000 ms busy timeout, `synchronous=FULL`,
-explicit `BEGIN IMMEDIATE` transactions, and `PRAGMA user_version=3`.
+controller exclusively owns one connection using WAL, foreign keys, a 5000 ms busy timeout, `synchronous=FULL`,
+explicit `BEGIN IMMEDIATE` transactions, and `PRAGMA user_version=4`.
 
 The database and payload files are mode `0600`. Better Colab's state, artifact,
 source, output, and runtime directories are mode `0700`. The fallback Unix
@@ -34,7 +34,9 @@ Migration 2 adds the requested execution-timeout duration, persisted interrupt
 terminal intent, and validated execute-reply status. New databases apply the
 same ordered migrations as existing databases rather than maintaining a
 separate creation schema. Migration 3 adds the execution-local text-spool
-path, committed byte count, SHA-256, and finalization timestamp.
+path, committed byte count, SHA-256, and finalization timestamp. Migration 4
+adds session generations and allocation intents with stable notebook UUIDs,
+requested hardware, returned endpoints, and allocation/cleanup state.
 
 Session deletion does not own or cascade execution history. Execution pruning
 does cascade its journal, output index, batch membership, and artifact
@@ -113,3 +115,19 @@ strictly older than the cutoff match. A session filter is optional. Preview
 returns execution IDs and total artifact bytes. Confirmed deletion removes the
 same precomputed records transactionally and unlinks only their enumerated
 artifact and output-spool paths.
+
+## Ownership and integrity incidents
+
+Only the controller opens active SQLite state. All profile views share its
+connection and reentrant lock, covering complete operations and transactions.
+Runtime-directory setup is separate from database initialization. A missing
+database is securely created once before SQLite opens it. Config/import paths
+that resolve or hard-link to the database, WAL, or SHM are rejected before read.
+
+A persistent failure marker outside SQLite records corruption, lost handles,
+lost queued source, failed shutdown journaling, or unconfirmed allocation
+cleanup. It blocks allocation and dispatch across restarts even if an integrity
+check later returns `ok`. The controller checks active database/WAL inodes and
+checks source hashes before scheduling and before sending. An integrity check
+cannot prove missing rows or idempotency history were restored. Ordinary
+constraint or busy errors do not by themselves mark history lost.

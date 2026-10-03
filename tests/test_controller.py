@@ -50,15 +50,13 @@ def test_controller_autostart_handshake_and_private_files(
 
     assert status["controller_alive"] is True
     assert status["pid"] > 0
-    assert status["protocol_version"] == 1
+    assert status["protocol_version"] == 2
     assert stat.S_IMODE(controller_paths.runtime_dir.stat().st_mode) == 0o700
     assert stat.S_IMODE(controller_paths.socket.stat().st_mode) == 0o600
     assert stat.S_IMODE(controller_paths.pid_file.stat().st_mode) == 0o600
 
 
-def test_concurrent_clients_elect_exactly_one_controller(
-    controller_paths, monkeypatch
-):
+def test_concurrent_clients_elect_exactly_one_controller(controller_paths, monkeypatch):
     spawn_count = 0
     count_lock = threading.Lock()
     original_spawn = ControllerClient._spawn_controller
@@ -71,8 +69,7 @@ def test_concurrent_clients_elect_exactly_one_controller(
 
     monkeypatch.setattr(ControllerClient, "_spawn_controller", counted_spawn)
     clients = [
-        ControllerClient(paths=controller_paths, startup_timeout=5)
-        for _ in range(12)
+        ControllerClient(paths=controller_paths, startup_timeout=5) for _ in range(12)
     ]
 
     with ThreadPoolExecutor(max_workers=len(clients)) as pool:
@@ -220,41 +217,52 @@ def test_profiles_are_isolated_behind_one_controller(
     assert "secret" not in repr(oauth_sessions + adc_sessions)
 
 
-def test_controller_status_survives_external_wal_writers(
+def test_controller_excludes_external_database_owners(
     controller_client, controller_paths, tmp_path
 ):
-    """Foreground typed operations must not stale the controller's DB view."""
     controller_client.ensure_running()
-    profile = _profile(tmp_path, "oauth2")
-
-    for index in range(100):
-        with DurableStore(paths=controller_paths, profile=profile) as store:
-            store.upsert_session(
-                name="shared",
-                endpoint=f"endpoint-{index}",
-                backend_url="https://runtime.example",
-                runtime_token="secret",
-                hardware="CPU",
-            )
-        status = controller_client.status()
-        assert status["controller_alive"] is True
+    with pytest.raises(filelock.Timeout):
+        DurableStore(paths=controller_paths, profile=_profile(tmp_path, "oauth2"))
+    assert controller_client.status()["controller_alive"] is True
 
 
-def test_controller_scopes_metadata_connections_to_each_operation(
-    controller_paths,
+def test_controller_uses_one_connection_for_all_profile_operations(
+    controller_paths, tmp_path, monkeypatch
 ):
+    import asyncio
+    import sqlite3
+    from better_colab.protocol import INTERNAL_PROTOCOL_VERSION
+
+    calls = []
+    original = sqlite3.connect
+
+    def connect(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+
     async def scenario():
         server = ControllerServer(paths=controller_paths)
         await server.start()
         try:
-            assert getattr(server, "_metadata_store", None) is None
-            assert server._status()["controller_alive"] is True
+            for provider in ("adc", "oauth2"):
+                await server._dispatch(
+                    {
+                        "protocol_version": INTERNAL_PROTOCOL_VERSION,
+                        "request_id": provider,
+                        "method": "profile.ensure",
+                        "params": ControllerClient._profile_params(
+                            _profile(tmp_path, provider)
+                        ),
+                    }
+                )
+                assert server._status()["controller_alive"]
         finally:
             await server.close()
 
-    import asyncio
-
     asyncio.run(scenario())
+    assert calls == [controller_paths.database]
 
 
 def test_normal_stop_refuses_active_work_and_force_journals_unknown(
@@ -278,6 +286,7 @@ def test_normal_stop_refuses_active_work_and_force_journals_unknown(
     )
     store.transition_execution(execution.execution_id, ExecutionState.DISPATCHING)
     store.confirm_dispatch(execution.execution_id)
+    store.close()
     controller_client.ensure_running()
 
     with pytest.raises(BetterColabError) as busy:
@@ -289,6 +298,7 @@ def test_normal_stop_refuses_active_work_and_force_journals_unknown(
 
     assert stopped["stopping"] is True
     controller_client.wait_until_stopped(timeout=3)
+    store = DurableStore(paths=controller_paths, profile=profile)
     recovered = store.get_execution(execution.execution_id)
     transitions = store.list_transitions(execution.execution_id)
     store.close()

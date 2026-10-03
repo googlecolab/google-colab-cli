@@ -6,6 +6,7 @@ import hashlib
 import contextlib
 import os
 import platform
+import re
 import signal
 import subprocess
 import sys
@@ -46,7 +47,7 @@ from better_colab.protocol import (
     DEFAULT_OUTPUT_PAGE_BYTES,
     SCHEMA_VERSION,
 )
-from better_colab.storage import DurableStore, ProfileSpec, StatePaths, StoredSession
+from better_colab.storage import ProfileSpec, StatePaths, StoredSession
 
 
 def _notebook_document(path):
@@ -79,13 +80,6 @@ class BetterColabClient:
             auth_provider=auth_provider,
             oauth_config_path=oauth_config_path,
         )
-        self._store: DurableStore | None = None
-
-    @property
-    def store(self) -> DurableStore:
-        if self._store is None:
-            self._store = DurableStore(paths=self.paths, profile=self.profile)
-        return self._store
 
     def capabilities(
         self,
@@ -122,11 +116,37 @@ class BetterColabClient:
         session: str | None = None,
         confirm: bool = False,
     ) -> PruneResult:
-        return self.store.prune_executions(
-            before=before,
-            session_name=session,
-            confirm=confirm,
+        return PruneResult.model_validate(
+            self._rpc(
+                "execution.prune", before=before, session=session, confirm=confirm
+            )
         )
+
+    def _rpc(self, method: str, **params) -> dict[str, Any]:
+        controller = ControllerClient(paths=self.paths)
+        controller.ensure_running()
+        values = controller._profile_params(self.profile)
+        values.update(params)
+        return controller.request(method, values, timeout=120)
+
+    def _session_connection(self, name: str | None = None) -> StoredSession:
+        """Private connection material, never a public result or log payload."""
+        return StoredSession.model_validate(self._rpc("session.connection", name=name))
+
+    def _update_session_connection(
+        self, session: StoredSession, *, kernel_id: str, jupyter_session_id: str
+    ) -> None:
+        self._rpc(
+            "session.connection.update",
+            name=session.name,
+            endpoint=session.endpoint,
+            generation=session.generation,
+            kernel_id=kernel_id,
+            jupyter_session_id=jupyter_session_id,
+        )
+
+    def _lookup_endpoint(self, endpoint: str) -> str | None:
+        return self._rpc("session.lookup_endpoint", endpoint=endpoint).get("name")
 
     def controller_status(self) -> ControllerStatus:
         controller = ControllerClient(paths=self.paths)
@@ -146,7 +166,7 @@ class BetterColabClient:
         self,
         *,
         force: bool = False,
-        wait_timeout: float = 3,
+        wait_timeout: float = 6,
     ) -> ControllerStopResult:
         controller = ControllerClient(paths=self.paths)
         try:
@@ -244,143 +264,23 @@ class BetterColabClient:
             status=status,
         )
 
-    def _delete_local_session(self, session: StoredSession) -> None:
-        if session.keep_alive_pid is not None:
-            self._terminate_keep_alive(session.keep_alive_pid)
-        self.store.delete_session(session.name)
-
-    def _reconcile_sessions(self, control: Any | None = None) -> list[StoredSession]:
-        """Return server-confirmed rows, preserving all rows on list failure."""
-        sessions = self.store.list_sessions()
-        if not sessions:
-            return []
-        control = control or self._control_client()
-        active_endpoints = {
-            str(assignment.endpoint) for assignment in control.list_assignments()
-        }
-        reconciled = []
-        for session in sessions:
-            if session.endpoint in active_endpoints:
-                reconciled.append(session)
-                continue
-            self._delete_local_session(session)
-        return reconciled
-
     def ensure_session(
-        self,
-        name: str,
-        *,
-        gpu: str | None = None,
-        tpu: str | None = None,
+        self, name: str, *, gpu: str | None = None, tpu: str | None = None
     ) -> SessionSummary:
-        if not name:
-            raise api_error(
-                "SESSION_REQUIRED",
-                "Session name must not be empty",
-                exit_code=ExitCode.USAGE,
-                retryable=False,
-                suggested_action="specify_session",
-            )
-        variant, accelerator = self._hardware_request(gpu=gpu, tpu=tpu)
-        existing = self.store.get_session(name)
-        control = None
-        if existing is not None:
-            control = self._control_client()
-            reconciled = {
-                session.name: session
-                for session in self._reconcile_sessions(control)
-            }
-            existing = reconciled.get(name)
-        if existing is not None:
-            requested = accelerator.value
-            if (
-                (gpu is not None or tpu is not None)
-                and existing.hardware != requested
-            ):
-                raise api_error(
-                    "SESSION_HARDWARE_CONFLICT",
-                    f"Session '{name}' already uses {existing.hardware}",
-                    exit_code=ExitCode.CONFLICT,
-                    retryable=False,
-                    suggested_action="use_another_session_name",
-                )
-            return self._session_summary(existing, status="ready")
-
-        control = control or self._control_client()
-        assignment = control.assign(
-            uuid.uuid4(),
-            variant=variant,
-            accelerator=accelerator,
+        self._hardware_request(gpu=gpu, tpu=tpu)
+        # Consent is foreground-only. Only its private cache is shared with the controller.
+        self._control_client()
+        return SessionSummary.model_validate(
+            self._rpc("session.ensure", name=name, gpu=gpu, tpu=tpu)
         )
-        endpoint = str(assignment.endpoint)
-        proxy = getattr(assignment, "runtime_proxy_info", None)
-        backend_url = (
-            str(proxy.url)
-            if proxy is not None
-            else str(getattr(assignment, "runtime_proxy_url", ""))
-        )
-        runtime_token = (
-            str(proxy.token)
-            if proxy is not None
-            else str(getattr(assignment, "runtime_proxy_token", ""))
-        )
-        try:
-            control.keep_alive_assignment(endpoint)
-            self.store.upsert_session(
-                name=name,
-                endpoint=endpoint,
-                backend_url=backend_url,
-                runtime_token=runtime_token,
-                variant=variant.value,
-                hardware=accelerator.value,
-            )
-            pid = self._spawn_keep_alive(name, endpoint)
-            self.store.update_session_keep_alive_pid(name, pid)
-        except BaseException:
-            try:
-                control.unassign(endpoint)
-            except Exception:
-                pass
-            if self.store.get_session(name) is not None:
-                self.store.delete_session(name)
-            raise
-        created = self.store.get_session(name)
-        assert created is not None
-        return self._session_summary(created, status="ready")
 
     def list_sessions(self) -> SessionListResult:
-        return SessionListResult(
-            sessions=[
-                self._session_summary(session)
-                for session in self._reconcile_sessions()
-            ]
-        )
+        return SessionListResult.model_validate(self._rpc("session.list"))
 
     def stop_session(self, name: str) -> SessionStopResult:
-        session = self.store.get_session(name)
-        if session is None:
-            raise api_error(
-                "SESSION_NOT_FOUND",
-                f"Session not found: {name}",
-                exit_code=ExitCode.NOT_FOUND,
-                retryable=False,
-                suggested_action="list_sessions",
-            )
-        with self.session_lease(name, reconnect=False):
-            if session.keep_alive_pid is not None:
-                self._terminate_keep_alive(session.keep_alive_pid)
-            from colab_cli.client import ColabRequestError
-            from colab_cli.utils import get_status_code
+        return SessionStopResult.model_validate(self._rpc("session.stop", name=name))
 
-            try:
-                self._control_client().unassign(session.endpoint)
-            except ColabRequestError as error:
-                if get_status_code(error) != 404:
-                    raise
-            self.store.delete_session(name)
-        return SessionStopResult(name=name, stopped=True)
-
-    def _spawn_keep_alive(self, name: str, endpoint: str) -> int:
+    def _spawn_keep_alive(self, name: str, endpoint: str, generation: str) -> int:
         self.paths.ensure()
         log_path = (
             self.paths.state_dir
@@ -410,6 +310,8 @@ class BetterColabClient:
             name,
             "--endpoint",
             endpoint,
+            "--generation",
+            generation,
         ]
         try:
             process = subprocess.Popen(
@@ -448,7 +350,7 @@ class BetterColabClient:
     def _drive_runtime_target(self, name: str, *, probe_timeout: float):
         from better_colab.drive_readonly import RuntimeTarget
 
-        session = self.store.get_session(name)
+        session = self._session_connection(name)
         if session is None:
             raise api_error(
                 "SESSION_NOT_FOUND",
@@ -466,7 +368,7 @@ class BetterColabClient:
                 retryable=True,
                 suggested_action="probe_session_and_retry",
             )
-        session = self.store.get_session(name)
+        session = self._session_connection(name)
         if session is None:
             raise api_error(
                 "SESSION_NOT_FOUND",
@@ -477,8 +379,8 @@ class BetterColabClient:
             )
 
         def persist_identity(kernel_id: str, jupyter_session_id: str) -> None:
-            self.store.update_session_connection(
-                name,
+            self._update_session_connection(
+                session,
                 kernel_id=kernel_id,
                 jupyter_session_id=jupyter_session_id,
             )
@@ -846,32 +748,12 @@ class BetterColabClient:
         self,
         execution_id: str,
     ) -> NotebookWriteResult:
-        record = self.store.get_execution(execution_id)
-        if record is None:
-            raise api_error(
-                "EXECUTION_NOT_FOUND",
-                f"Execution not found: {execution_id}",
-                exit_code=ExitCode.NOT_FOUND,
-                retryable=False,
-                suggested_action="list_executions",
-            )
-        if record.source_path is None:
-            raise api_error(
-                "WRITEBACK_PROVENANCE_REQUIRED",
-                "Execution has no original notebook path",
-                exit_code=ExitCode.CONFLICT,
-                retryable=False,
-                suggested_action="execute_an_identified_notebook_cell",
-            )
-        return _notebook_document(record.source_path).write_execution_output(
-            record=record,
-            events=self.store.list_output_events(execution_id),
+        return NotebookWriteResult.model_validate(
+            self._rpc("notebook.write_output", execution_id=execution_id)
         )
 
     def close(self) -> None:
-        if self._store is not None:
-            self._store.close()
-            self._store = None
+        pass
 
     def __enter__(self) -> BetterColabClient:
         return self

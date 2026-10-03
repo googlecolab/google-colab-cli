@@ -15,7 +15,7 @@ def _client_context(mocker):
 
 def test_legacy_only_session_does_not_require_a_controller_lease(mocker):
     client = _client_context(mocker)
-    client.store.list_sessions.return_value = []
+    client._lookup_endpoint.return_value = None
 
     with compatibility_session_lease("legacy", endpoint="legacy-endpoint"):
         pass
@@ -28,7 +28,7 @@ def test_matching_endpoint_leases_the_controller_session(mocker):
     durable = MagicMock(name="durable_session")
     durable.name = "durable-name"
     durable.endpoint = "shared-endpoint"
-    client.store.list_sessions.return_value = [durable]
+    client._lookup_endpoint.return_value = durable.name
 
     with compatibility_session_lease("legacy-name", endpoint="shared-endpoint"):
         pass
@@ -40,7 +40,8 @@ def test_matching_endpoint_leases_the_controller_session(mocker):
 
 def test_name_fallback_leases_a_known_controller_session(mocker):
     client = _client_context(mocker)
-    client.store.get_session.return_value = MagicMock()
+    client._session_connection.return_value = MagicMock()
+    client._session_connection.return_value.name = "durable-name"
 
     with compatibility_session_lease("durable-name", reconnect=False):
         pass

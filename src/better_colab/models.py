@@ -340,6 +340,8 @@ class ControllerStatus(PublicModel):
     protocol_version: int | None = None
     started_at: str | None = None
     active_executions: int | None = None
+    instance_id: str | None = None
+    storage_health: str | None = None
 
 
 class ControllerStopResult(PublicModel):

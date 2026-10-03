@@ -1,7 +1,7 @@
 ---
 title: Durable execution lifecycle
 version: 0.1.0
-last_updated: 2026-08-18
+last_updated: 2026-10-03
 ---
 
 # Durable execution lifecycle
@@ -125,3 +125,13 @@ non-success terminal child stops the batch and marks later queued children
 Cancellation uses each child's existing queued/running cancellation contract.
 On restart, active parent membership prevents children from being submitted as
 unrelated executions.
+
+## Storage ownership and uncertain cancellation
+
+Workers share controller-owned profile views rather than opening SQLite.
+Dispatch admission is serialized with the named session lifecycle. Source bytes
+are hash-checked before scheduling and again immediately before sending;
+shutdown closes admission and signals workers before persistence attempts.
+Cancelling `unknown` returns `EXECUTION_OUTCOME_UNKNOWN`, a conflict requiring
+independent remote inspection. An interrupt delivery failure during
+`dispatching` also becomes `unknown`; it never authorizes replay.

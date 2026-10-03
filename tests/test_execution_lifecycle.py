@@ -73,7 +73,7 @@ class _ScriptedTransport:
 
     def send(self, prepared):
         # A separate connection sees the durable crash boundary before send.
-        with DurableStore(paths=self.store.paths, profile=self.profile) as observer:
+        with self.store.view(self.profile) as observer:
             record = observer.get_execution(self.execution_id)
         assert record.state is ExecutionState.DISPATCHING
         assert record.kernel_message_id == prepared.message_id
@@ -151,9 +151,7 @@ def _terminal_events(message_id, *, status="ok"):
     ]
 
 
-def test_runner_commits_dispatch_before_send_and_completes_from_proof(
-    paths, profile
-):
+def test_runner_commits_dispatch_before_send_and_completes_from_proof(paths, profile):
     store = _store(paths, profile)
     execution = _create(
         store,
@@ -167,6 +165,7 @@ def test_runner_commits_dispatch_before_send_and_completes_from_proof(
     transport.execution_id = execution.execution_id
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -259,16 +258,17 @@ def test_same_kernel_is_fifo_but_different_sessions_can_run_concurrently(
         transports.setdefault(session.name, []).append(transport)
         return transport
 
-    coordinator = ExecutionCoordinator(paths=paths, transport_factory=factory)
+    coordinator = ExecutionCoordinator(
+        paths=paths, store_factory=store.view, transport_factory=factory
+    )
     coordinator.submit(profile, first.execution_id)
     coordinator.submit(profile, second.execution_id)
     coordinator.submit(profile, third.execution_id)
 
     deadline = time.monotonic() + 1
     while (
-        ("training" not in transports or "other" not in transports)
-        and time.monotonic() < deadline
-    ):
+        "training" not in transports or "other" not in transports
+    ) and time.monotonic() < deadline:
         time.sleep(0.01)
     assert transports["training"][0].sent.wait(1)
     assert transports["other"][0].sent.wait(1)
@@ -285,9 +285,7 @@ def test_same_kernel_is_fifo_but_different_sessions_can_run_concurrently(
     assert len(transports["training"]) == 1
 
 
-def test_disconnect_before_confirmation_is_unknown_and_never_replayed(
-    paths, profile
-):
+def test_disconnect_before_confirmation_is_unknown_and_never_replayed(paths, profile):
     from better_colab.kernel_transport import TransportDisconnected
 
     store = _store(paths, profile)
@@ -304,6 +302,7 @@ def test_disconnect_before_confirmation_is_unknown_and_never_replayed(
     transport.execution_id = execution.execution_id
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -318,9 +317,7 @@ def test_disconnect_before_confirmation_is_unknown_and_never_replayed(
     assert record.dispatch_confirmed is False
 
 
-def test_confirmed_disconnect_is_disconnected_and_output_incomplete(
-    paths, profile
-):
+def test_confirmed_disconnect_is_disconnected_and_output_incomplete(paths, profile):
     from better_colab.kernel_transport import TransportDisconnected
 
     store = _store(paths, profile)
@@ -354,6 +351,7 @@ def test_confirmed_disconnect_is_disconnected_and_output_incomplete(
 
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=factory,
     )
 
@@ -394,6 +392,7 @@ def test_exception_preserves_preceding_stdout_and_metadata(paths, profile):
     transport.execution_id = execution.execution_id
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -437,6 +436,7 @@ def test_internal_observation_failure_becomes_unknown_not_stuck_running(
     monkeypatch.setattr(DurableStore, "append_output_event", fail_output)
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
 
@@ -463,7 +463,9 @@ def test_queued_cancel_never_dispatches(paths, profile):
         transport_created = True
         raise AssertionError("queued cancellation must not connect")
 
-    coordinator = ExecutionCoordinator(paths=paths, transport_factory=factory)
+    coordinator = ExecutionCoordinator(
+        paths=paths, store_factory=store.view, transport_factory=factory
+    )
     cancelled = coordinator.cancel(profile, execution.execution_id)
 
     coordinator.close()
@@ -488,6 +490,7 @@ def test_running_cancel_interrupts_and_waits_for_matching_proof(paths, profile):
     transport.execution_id = execution.execution_id
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
     coordinator.submit(profile, execution.execution_id)
@@ -502,8 +505,7 @@ def test_running_cancel_interrupts_and_waits_for_matching_proof(paths, profile):
     )
     deadline = time.monotonic() + 1
     while (
-        store.get_execution(execution.execution_id).state
-        is not ExecutionState.RUNNING
+        store.get_execution(execution.execution_id).state is not ExecutionState.RUNNING
         and time.monotonic() < deadline
     ):
         time.sleep(0.01)
@@ -547,9 +549,7 @@ def test_running_cancel_interrupts_and_waits_for_matching_proof(paths, profile):
     assert record.state is ExecutionState.INTERRUPTED
 
 
-def test_execution_deadline_starts_only_after_matching_inbound_message(
-    paths, profile
-):
+def test_execution_deadline_starts_only_after_matching_inbound_message(paths, profile):
     store = _store(paths, profile)
     execution = _create(
         store,
@@ -566,6 +566,7 @@ def test_execution_deadline_starts_only_after_matching_inbound_message(
     transport.execution_id = execution.execution_id
     coordinator = ExecutionCoordinator(
         paths=paths,
+        store_factory=store.view,
         transport_factory=lambda _session: transport,
     )
     coordinator.submit(profile, execution.execution_id)

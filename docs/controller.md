@@ -1,7 +1,7 @@
 ---
 title: Local controller and startup election
 version: 0.1.0
-last_updated: 2026-07-18
+last_updated: 2026-10-03
 ---
 
 # Local controller and startup election
@@ -42,17 +42,32 @@ without waiting for its body. Requests contain `protocol_version`,
 request ID and contain either `result` or a stable error. A mismatch never
 causes automatic controller replacement.
 
-Implemented methods cover handshake/status, profile registration/session
-listing, execution start/status/wait/output/cancel/list, batch
-start/status/wait/cancel, condition wait/notification, and controller stop.
-Profile RPCs accept the normalized config/auth/OAuth inputs and filter every
-response to that profile. Tokens and backend URLs are never returned.
+Internal protocol 2 covers profile/session lifecycle, private connection lookup
+and identity updates, compatibility endpoint lookup, keep-alive scheduling,
+execution and batch operations, pruning, notebook writeback, conditions, and
+shutdown. Public JSON remains schema 1. Version skew is a conflict; clients
+never replace an incompatible controller or fall back to SQL.
 
-Controller-wide profile discovery and active-execution counts open a fresh
-query-only SQLite snapshot for each operation. This keeps kernel connections
-persistent without retaining a WAL reader across unrelated worker commits.
-Live testing caught and now covers the prior failure mode in which such a
-reader returned `SQLITE_NOTADB` even though a fresh integrity check succeeded.
+The controller opens one long-lived SQLite connection in EXCLUSIVE/WAL/FULL
+mode. Immutable profile views and worker views share that connection and one
+reentrant operation lock. Clients and detached keep-alive schedulers never
+open the active database. A state-directory ownership lock also excludes a
+second owner using a different runtime directory. Directory setup never opens
+or closes the database file: SQLite POSIX locks can be released by unrelated
+opens/closes in the owning process.
+
+Public results omit credentials. One private profile-scoped connection RPC
+provides runtime connection material for Contents API transfers and Drive
+operations; tokens and backend URLs are excluded from its model representation
+and from public output and transport diagnostics. Blocking lifecycle operations
+run in threads. Large artifact copies use execution pins, stage outside the
+storage lock, and revalidate metadata before committing. Pruning conflicts
+with a pinned execution.
+
+Handshake/status uses process-owned identity and scheduling counters rather
+than SQLite. It includes an instance UUID and storage health. The active-work
+count in status is the in-memory scheduling count; the normal-stop guard checks
+durable active work as well.
 
 ## Waits
 
@@ -86,14 +101,17 @@ execution for one kernel therefore share the same FIFO and queue consumer.
 ## Lifecycle safety
 
 `better-colab controller status` is passive. `controller start` performs
-election/autostart. `controller stop` waits for socket shutdown.
+election/autostart. `controller stop` verifies exit of the original process.
 
-Normal stop refuses when durable state contains `created`, `queued`,
-`dispatching`, `running`, or `disconnected` work. `--force` first sets
-`output_complete=false` and journals
-affected work to `unknown`. A running record passes through `disconnected` so
-the public state graph remains valid. Only then does the server close its
-listener, clients, database connection, PID file, socket, and lifetime lock.
+Normal stop refuses durable `created`, `queued`, `dispatching`, `running`, or
+`disconnected` work. Shutdown first closes admission and signals all workers,
+then attempts uncertainty journaling. Storage failure or a broken reply cannot
+prevent exit. A daemon watchdog enforces a five-second total cleanup deadline
+and records uncertain history when the deadline expires. Clients allow six
+seconds for verified exit. Linux pidfds bind verification to the original
+process, including Python builds without `os.pidfd_open`; socket disappearance
+alone never proves shutdown. A shutdown request carries the instance UUID so
+it cannot target a successor.
 
 Signals use the same forced-uncertainty path. A hard process death cannot run
 cleanup; the next election sees the released OS lock, removes the stale socket,

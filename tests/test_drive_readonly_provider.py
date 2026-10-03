@@ -40,9 +40,7 @@ def _oauth_config(path: Path, *, secret: str = "client-secret") -> Path:
         json.dumps(
             {
                 "installed": {
-                    "client_id": (
-                        "1234567890-reader.apps.googleusercontent.com"
-                    ),
+                    "client_id": ("1234567890-reader.apps.googleusercontent.com"),
                     "client_secret": secret,
                     "auth_uri": "https://accounts.google.com/o/oauth2/auth",
                     "token_uri": "https://oauth2.googleapis.com/token",
@@ -190,9 +188,7 @@ def test_loopback_capture_rejects_wrong_state_then_accepts_exact_callback(
             except HTTPError as error:
                 assert error.code == 400
             with urlopen(
-                redirect_uri
-                + "?"
-                + urlencode({"state": state, "code": "right-code"}),
+                redirect_uri + "?" + urlencode({"state": state, "code": "right-code"}),
                 timeout=2,
             ) as response:
                 requests.append(response.status)
@@ -346,9 +342,7 @@ def test_only_exact_bundled_config_can_activate_production_mode(
     mocker,
     tmp_path,
 ):
-    bundled = _oauth_config(
-        tmp_path / drive_readonly.PRODUCTION_OAUTH_CONFIG_RESOURCE
-    )
+    bundled = _oauth_config(tmp_path / drive_readonly.PRODUCTION_OAUTH_CONFIG_RESOURCE)
     parsed = load_oauth_client_config(bundled)
     mocker.patch.object(
         drive_readonly,
@@ -380,9 +374,7 @@ def test_exact_bundled_config_produces_authorized_production_receipt(
     mocker,
     tmp_path,
 ):
-    bundled = _oauth_config(
-        tmp_path / drive_readonly.PRODUCTION_OAUTH_CONFIG_RESOURCE
-    )
+    bundled = _oauth_config(tmp_path / drive_readonly.PRODUCTION_OAUTH_CONFIG_RESOURCE)
     parsed = load_oauth_client_config(bundled)
     mocker.patch.object(
         drive_readonly,
@@ -478,11 +470,7 @@ def test_runtime_executor_sends_secret_payload_once_via_password_stdin():
                 }
             )
             return [
-                {
-                    "text": REMOTE_RESULT_PREFIX
-                    + json.dumps(_remote_status())
-                    + "\n"
-                }
+                {"text": REMOTE_RESULT_PREFIX + json.dumps(_remote_status()) + "\n"}
             ]
 
         def stop(self):
@@ -492,9 +480,7 @@ def test_runtime_executor_sends_secret_payload_once_via_password_stdin():
         name="reader",
         url="https://runtime.example",
         token="runtime-token",
-        persist_identity=lambda kernel, session: persisted.append(
-            (kernel, session)
-        ),
+        persist_identity=lambda kernel, session: persisted.append((kernel, session)),
     )
     executor = DriveRuntimeExecutor(runtime_factory=FakeRuntime)
 
@@ -533,11 +519,7 @@ def test_runtime_executor_does_not_persist_mixed_old_and_new_identity():
             assert persisted == []
             self.kwargs["on_session_started"]("jupyter-new")
             return [
-                {
-                    "text": REMOTE_RESULT_PREFIX
-                    + json.dumps(_remote_status())
-                    + "\n"
-                }
+                {"text": REMOTE_RESULT_PREFIX + json.dumps(_remote_status()) + "\n"}
             ]
 
         def stop(self):
@@ -550,9 +532,7 @@ def test_runtime_executor_does_not_persist_mixed_old_and_new_identity():
         token="runtime-token",
         kernel_id="kernel-old",
         session_id="jupyter-old",
-        persist_identity=lambda kernel, session: persisted.append(
-            (kernel, session)
-        ),
+        persist_identity=lambda kernel, session: persisted.append((kernel, session)),
     )
 
     executor.status(target, timeout=30)
@@ -660,15 +640,13 @@ def test_runtime_constructor_errors_are_redacted():
     [
         (None, DRIVE_READONLY_SCOPE),
         (
-            DRIVE_READONLY_SCOPE
-            + " https://www.googleapis.com/auth/drive.file",
+            DRIVE_READONLY_SCOPE + " https://www.googleapis.com/auth/drive.file",
             DRIVE_READONLY_SCOPE,
         ),
         (DRIVE_READONLY_SCOPE, None),
         (
             DRIVE_READONLY_SCOPE,
-            DRIVE_READONLY_SCOPE
-            + " https://www.googleapis.com/auth/cloud-platform",
+            DRIVE_READONLY_SCOPE + " https://www.googleapis.com/auth/cloud-platform",
         ),
     ],
 )
@@ -1001,7 +979,13 @@ def test_typed_client_probes_leases_and_persists_drive_kernel_identity(
             runtime_dir=tmp_path / "run",
         ),
     )
-    client.store.upsert_session(
+    from better_colab.storage import StoredSession
+
+    stored = StoredSession(
+        variant="DEFAULT",
+        profile_id=client.profile.profile_id,
+        created_at="now",
+        updated_at="now",
         name="reader",
         endpoint="endpoint",
         backend_url="https://runtime.example",
@@ -1010,6 +994,8 @@ def test_typed_client_probes_leases_and_persists_drive_kernel_identity(
         kernel_id="kernel-old",
         jupyter_session_id="jupyter-old",
     )
+    mocker.patch.object(client, "_session_connection", return_value=stored)
+    update = mocker.patch.object(client, "_update_session_connection")
     health = SessionHealthResult(
         name="reader",
         endpoint="endpoint",
@@ -1044,9 +1030,9 @@ def test_typed_client_probes_leases_and_persists_drive_kernel_identity(
     assert target.kernel_id == "kernel-old"
     assert target.session_id == "jupyter-old"
     target.persist_identity("kernel-new", "jupyter-new")
-    stored = client.store.get_session("reader")
-    assert stored.kernel_id == "kernel-new"
-    assert stored.jupyter_session_id == "jupyter-new"
+    update.assert_called_once_with(
+        stored, kernel_id="kernel-new", jupyter_session_id="jupyter-new"
+    )
 
 
 def test_typed_client_reports_session_removed_during_probe(mocker, tmp_path):
@@ -1058,7 +1044,13 @@ def test_typed_client_reports_session_removed_during_probe(mocker, tmp_path):
             runtime_dir=tmp_path / "run",
         ),
     )
-    client.store.upsert_session(
+    from better_colab.storage import StoredSession
+
+    stored = StoredSession(
+        variant="DEFAULT",
+        profile_id=client.profile.profile_id,
+        created_at="now",
+        updated_at="now",
         name="reader",
         endpoint="endpoint",
         backend_url="https://runtime.example",
@@ -1067,10 +1059,9 @@ def test_typed_client_reports_session_removed_during_probe(mocker, tmp_path):
         kernel_id="kernel-old",
         jupyter_session_id="jupyter-old",
     )
-    stored = client.store.get_session("reader")
     mocker.patch.object(
-        client.store,
-        "get_session",
+        client,
+        "_session_connection",
         side_effect=[stored, None],
     )
     mocker.patch.object(

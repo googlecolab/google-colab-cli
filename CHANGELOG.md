@@ -12,6 +12,19 @@ and is retained for attribution.
 
 ## [Unreleased]
 
+### Fixed
+
+- Controller-owned SQLite connection and profile/worker views prevent POSIX
+  lock loss and invisible WAL commits. Schema 4 records allocation intents and
+  session generations; internal protocol 2 excludes old clients while public
+  JSON remains schema 1.
+- Session lifecycle, keep-alive scheduling, pruning, notebook output, Drive
+  identity updates, and compatibility lookup now cross the controller RPC
+  boundary. Ambiguous allocation never retries a VM automatically.
+- Controller status survives storage failure; shutdown closes admission before
+  journaling, enforces a five-second cleanup deadline, and verifies original
+  process exit with Linux pidfds. Unknown cancellation is a conflict.
+
 ## [0.1.0] - 2026-09-09
 
 First release of the unofficial Better Colab fork. Runtime allocation,

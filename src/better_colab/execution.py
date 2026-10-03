@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import logging
 import queue
@@ -91,9 +92,7 @@ def _normalize_output(event: KernelEvent) -> dict[str, Any] | None:
     message = event.message
     header = message.get("header")
     message_type = (
-        header.get("msg_type")
-        if isinstance(header, dict)
-        else message.get("msg_type")
+        header.get("msg_type") if isinstance(header, dict) else message.get("msg_type")
     )
     content = message.get("content")
     if not isinstance(message_type, str) or not isinstance(content, dict):
@@ -143,9 +142,7 @@ def _normalize_output(event: KernelEvent) -> dict[str, Any] | None:
         return {
             "event_type": "update_display_data",
             "data": (
-                content.get("data")
-                if isinstance(content.get("data"), dict)
-                else {}
+                content.get("data") if isinstance(content.get("data"), dict) else {}
             ),
             "metadata": (
                 content.get("metadata")
@@ -172,6 +169,7 @@ class _KernelWorker:
         notify: NotifyCallback,
         notify_batch: NotifyCallback,
         completed: Callable[[str], None],
+        store_factory: Callable[[ProfileSpec], DurableStore],
     ):
         self.paths = paths
         self.profile = profile
@@ -180,6 +178,7 @@ class _KernelWorker:
         self.notify = notify
         self.notify_batch = notify_batch
         self.completed = completed
+        self._store = store_factory
         self.items: queue.Queue[_WorkItem | None] = queue.Queue()
         self.stop_event = threading.Event()
         self.transport: ExecutionTransport | None = None
@@ -222,9 +221,7 @@ class _KernelWorker:
 
     def close_transport(self, *, timeout: float = 5) -> None:
         request = _TransportCloseRequest(completed=threading.Event())
-        self.items.put(
-            _WorkItem(kind="transport_close", transport_close=request)
-        )
+        self.items.put(_WorkItem(kind="transport_close", transport_close=request))
         if not request.completed.wait(timeout=timeout):
             raise api_error(
                 "SESSION_LEASE_TIMEOUT",
@@ -293,7 +290,7 @@ class _KernelWorker:
                     self.completed(work_key)
 
     def _batch_internal_failure(self, batch_id: str) -> None:
-        with DurableStore(paths=self.paths, profile=self.profile) as store:
+        with self._store(self.profile) as store:
             batch = store.get_batch(batch_id)
             if batch is None or batch.state in {
                 "finished",
@@ -317,7 +314,7 @@ class _KernelWorker:
         execution_id: str,
         error: Exception,
     ) -> None:
-        with DurableStore(paths=self.paths, profile=self.profile) as store:
+        with self._store(self.profile) as store:
             current = store.get_execution(execution_id)
             if current is None or current.state in {
                 ExecutionState.FINISHED,
@@ -382,6 +379,8 @@ class _KernelWorker:
                 session.name,
                 kernel_id=transport.kernel_id,
                 jupyter_session_id=transport.jupyter_session_id,
+                expected_endpoint=session.endpoint,
+                expected_generation=session.generation,
             )
             store.record_kernel_connection(
                 session.name,
@@ -407,10 +406,7 @@ class _KernelWorker:
                 )
             else:
                 with contextlib.suppress(Exception):
-                    with DurableStore(
-                        paths=self.paths,
-                        profile=self.profile,
-                    ) as opened:
+                    with self._store(self.profile) as opened:
                         opened.disconnect_kernel_connection(
                             self.session_name,
                             connection_id=connection_id,
@@ -418,11 +414,7 @@ class _KernelWorker:
 
     @staticmethod
     def _health_timestamp() -> str:
-        return (
-            datetime.now(timezone.utc)
-            .isoformat()
-            .replace("+00:00", "Z")
-        )
+        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
     def _health_result(
         self,
@@ -440,8 +432,7 @@ class _KernelWorker:
             and connection.connection_id == self.connection_id
             and self.transport is not None
             and connection.kernel_id == self.transport.kernel_id
-            and connection.jupyter_session_id
-            == self.transport.jupyter_session_id
+            and connection.jupyter_session_id == self.transport.jupyter_session_id
         )
         cached_ready = bool(
             connected
@@ -451,9 +442,7 @@ class _KernelWorker:
         return SessionHealthResult(
             name=session.name,
             endpoint=session.endpoint,
-            hardware=(
-                "CPU" if session.hardware == "NONE" else session.hardware
-            ),
+            hardware=("CPU" if session.hardware == "NONE" else session.hardware),
             variant=session.variant,
             controller_alive=True,
             backend_alive=connected,
@@ -489,7 +478,7 @@ class _KernelWorker:
         )
 
     def status(self) -> SessionHealthResult:
-        with DurableStore(paths=self.paths, profile=self.profile) as store:
+        with self._store(self.profile) as store:
             session = store.get_session(self.session_name)
             if session is None:
                 raise api_error(
@@ -503,7 +492,7 @@ class _KernelWorker:
 
     def _run_probe(self, request: _ProbeRequest) -> None:
         started = time.monotonic()
-        with DurableStore(paths=self.paths, profile=self.profile) as store:
+        with self._store(self.profile) as store:
             session = store.get_session(self.session_name)
             if session is None:
                 request.error = api_error(
@@ -546,8 +535,7 @@ class _KernelWorker:
                 proof = ReadinessProof(prepared.message_id, nonce)
                 transport.send(prepared)
                 while (
-                    not self.stop_event.is_set()
-                    and time.monotonic() < request.deadline
+                    not self.stop_event.is_set() and time.monotonic() < request.deadline
                 ):
                     remaining = request.deadline - time.monotonic()
                     try:
@@ -592,7 +580,7 @@ class _KernelWorker:
             request.completed.set()
 
     def _run_one(self, execution_id: str) -> None:
-        with DurableStore(paths=self.paths, profile=self.profile) as store:
+        with self._store(self.profile) as store:
             record = store.get_execution(execution_id)
             if record is None or record.state is not ExecutionState.QUEUED:
                 return
@@ -608,6 +596,7 @@ class _KernelWorker:
                 )
                 self.notify(self.profile, execution_id)
                 return
+            store.require_healthy()
             source = store.read_execution_source(execution_id)
             try:
                 code = source.decode("utf-8")
@@ -633,6 +622,12 @@ class _KernelWorker:
                     jupyter_session_id=transport.jupyter_session_id,
                 )
                 self.notify(self.profile, execution_id)
+                store.require_healthy()
+                if self.stop_event.is_set():
+                    raise RuntimeError("controller shutdown prevents dispatch")
+                store.verify_execution_source(execution_id)
+                if hashlib.sha256(source).hexdigest() != record.source_sha256:
+                    raise RuntimeError("source hash changed before dispatch")
                 transport.send(prepared)
             except Exception as error:
                 self._dispatch_failed(store, execution_id, error)
@@ -711,8 +706,7 @@ class _KernelWorker:
                     )
                     if running.execution_timeout_seconds is not None:
                         deadline_monotonic = (
-                            time.monotonic()
-                            + running.execution_timeout_seconds
+                            time.monotonic() + running.execution_timeout_seconds
                         )
                     self.notify(self.profile, execution_id)
 
@@ -803,7 +797,7 @@ class _KernelWorker:
 
     def _recover_one(self, execution_id: str) -> None:
         """Reconnect to the same kernel without ever replaying the request."""
-        with DurableStore(paths=self.paths, profile=self.profile) as store:
+        with self._store(self.profile) as store:
             while not self.stop_event.is_set():
                 record = store.get_execution(execution_id)
                 if record is None or record.state is not ExecutionState.DISCONNECTED:
@@ -964,7 +958,7 @@ class _KernelWorker:
                         return
 
     def _run_batch(self, batch_id: str) -> None:
-        with DurableStore(paths=self.paths, profile=self.profile) as store:
+        with self._store(self.profile) as store:
             batch = store.get_batch(batch_id)
             if batch is None or batch.state in {
                 "finished",
@@ -1112,7 +1106,7 @@ class _KernelWorker:
                 reason="interrupt_delivery_ambiguous",
             )
             current = store.get_execution(execution_id)
-        if current.state is ExecutionState.DISCONNECTED:
+        if current.state in {ExecutionState.DISCONNECTED, ExecutionState.DISPATCHING}:
             store.finalize_output(execution_id)
             store.transition_execution(
                 execution_id,
@@ -1126,8 +1120,9 @@ class _KernelWorker:
     def close(self) -> None:
         self.stop_event.set()
         self.items.put(None)
-        self.thread.join(timeout=2)
-        self._drop_transport()
+        self.thread.join(timeout=0.1)
+        if not self.thread.is_alive():
+            self._drop_transport()
 
 
 class ExecutionCoordinator:
@@ -1140,13 +1135,17 @@ class ExecutionCoordinator:
         transport_factory: TransportFactory = _default_transport_factory,
         notify: NotifyCallback | None = None,
         notify_batch: NotifyCallback | None = None,
+        store_factory: Callable[[ProfileSpec], DurableStore] | None = None,
     ):
         self.paths = paths or StatePaths.discover()
+        self._owned_store = None
+        if store_factory is None:
+            self._owned_store = DurableStore(paths=self.paths)
+            store_factory = self._owned_store.view
+        self._store = store_factory
         self.transport_factory = transport_factory
         self.notify = notify or (lambda _profile, _execution_id: None)
-        self.notify_batch = notify_batch or (
-            lambda _profile, _batch_id: None
-        )
+        self.notify_batch = notify_batch or (lambda _profile, _batch_id: None)
         self._workers: dict[tuple[str, str], _KernelWorker] = {}
         self._condition = threading.Condition()
         self._pending = 0
@@ -1168,6 +1167,8 @@ class ExecutionCoordinator:
     ) -> None:
         key = self._session_key(profile, session_name)
         with self._condition:
+            if self._closed:
+                raise RuntimeError("execution coordinator is closed")
             if key in self._leases:
                 raise api_error(
                     "SESSION_LEASED",
@@ -1198,12 +1199,13 @@ class ExecutionCoordinator:
                     notify=self.notify,
                     notify_batch=self.notify_batch,
                     completed=self._completed,
+                    store_factory=self._store,
                 )
                 self._workers[key] = worker
             return worker
 
     def submit(self, profile: ProfileSpec, execution_id: str) -> None:
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             record = store.get_execution(execution_id)
             if record is None:
                 raise api_error(
@@ -1215,6 +1217,8 @@ class ExecutionCoordinator:
                 )
             if record.state is not ExecutionState.QUEUED:
                 return
+            store.require_healthy()
+            store.read_execution_source(execution_id)
             session_name = record.session_name
         self.ensure_session_available(profile, session_name)
         worker = self._worker(profile, session_name, create=True)
@@ -1227,7 +1231,7 @@ class ExecutionCoordinator:
             worker.submit(execution_id)
 
     def recover(self, profile: ProfileSpec, execution_id: str) -> None:
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             record = store.get_execution(execution_id)
             if record is None:
                 raise api_error(
@@ -1251,7 +1255,7 @@ class ExecutionCoordinator:
             worker.recover(execution_id)
 
     def submit_batch(self, profile: ProfileSpec, batch_id: str) -> None:
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             batch = store.get_batch(batch_id)
             if batch is None:
                 raise api_error(
@@ -1276,7 +1280,7 @@ class ExecutionCoordinator:
             worker.submit_batch(batch_id)
 
     def cancel_batch(self, profile: ProfileSpec, batch_id: str):
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             batch = store.request_batch_cancel(batch_id)
             for execution_id in store.list_batch_members(batch_id):
                 self.notify(profile, execution_id)
@@ -1288,7 +1292,7 @@ class ExecutionCoordinator:
         profile: ProfileSpec,
         session_name: str,
     ) -> SessionHealthResult:
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             session = store.get_session(session_name)
             if session is None:
                 raise api_error(
@@ -1302,15 +1306,11 @@ class ExecutionCoordinator:
         worker = self._worker(profile, session_name, create=False)
         if worker is not None:
             return worker.status()
-        connected = bool(
-            connection is not None and connection.disconnected_at is None
-        )
+        connected = bool(connection is not None and connection.disconnected_at is None)
         return SessionHealthResult(
             name=session.name,
             endpoint=session.endpoint,
-            hardware=(
-                "CPU" if session.hardware == "NONE" else session.hardware
-            ),
+            hardware=("CPU" if session.hardware == "NONE" else session.hardware),
             variant=session.variant,
             controller_alive=True,
             backend_alive=False,
@@ -1318,11 +1318,7 @@ class ExecutionCoordinator:
             kernel_execution_ready=False,
             kernel_probe_at=None,
             kernel_probe_latency_ms=None,
-            kernel_probe_error=(
-                "CONNECTION_NOT_OWNED"
-                if connected
-                else None
-            ),
+            kernel_probe_error=("CONNECTION_NOT_OWNED" if connected else None),
         )
 
     def probe_session(
@@ -1341,7 +1337,7 @@ class ExecutionCoordinator:
                 suggested_action="use_a_positive_timeout",
             )
         self.ensure_session_available(profile, session_name)
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             if store.get_session(session_name) is None:
                 raise api_error(
                     "SESSION_NOT_FOUND",
@@ -1359,7 +1355,7 @@ class ExecutionCoordinator:
         profile: ProfileSpec,
         session_name: str,
     ) -> str:
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             if store.get_session(session_name) is None:
                 raise api_error(
                     "SESSION_NOT_FOUND",
@@ -1427,7 +1423,7 @@ class ExecutionCoordinator:
         return True
 
     def cancel(self, profile: ProfileSpec, execution_id: str):
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._store(profile) as store:
             record = store.request_execution_cancel(execution_id)
         self.notify(profile, execution_id)
         return record
@@ -1443,13 +1439,17 @@ class ExecutionCoordinator:
         with self._condition:
             while self._pending:
                 remaining = (
-                    None
-                    if deadline is None
-                    else max(0.0, deadline - time.monotonic())
+                    None if deadline is None else max(0.0, deadline - time.monotonic())
                 )
                 if remaining == 0:
                     raise TimeoutError("execution coordinator did not become idle")
                 self._condition.wait(timeout=remaining)
+
+    def close_admission(self) -> None:
+        with self._condition:
+            self._closed = True
+            for worker in self._workers.values():
+                worker.stop_event.set()
 
     def close(self) -> None:
         with self._condition:
@@ -1458,4 +1458,8 @@ class ExecutionCoordinator:
             self._workers.clear()
             self._leases.clear()
         for worker in workers:
+            worker.stop_event.set()
+        for worker in workers:
             worker.close()
+        if self._owned_store is not None:
+            self._owned_store.close()

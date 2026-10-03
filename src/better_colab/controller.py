@@ -11,6 +11,8 @@ import logging
 import math
 import os
 import signal
+import sqlite3
+import threading
 import sys
 import time
 import uuid
@@ -63,9 +65,17 @@ class ControllerServer:
         *,
         paths: StatePaths,
         transport_factory: TransportFactory | None = None,
+        exit_on_deadline: bool = False,
     ):
         self.paths = paths
         self.started_at = _timestamp()
+        self.instance_id = str(uuid.uuid4())
+        self._store: DurableStore | None = None
+        self._storage_health = "healthy"
+        self._lifecycle_locks: dict[tuple[str, str], threading.RLock] = {}
+        self._lifecycle_lock = threading.Lock()
+        self._exit_on_deadline = exit_on_deadline
+        self._watchdog = None
         self._server: asyncio.AbstractServer | None = None
         self._stop_event = asyncio.Event()
         self._shutdown_requested = False
@@ -97,13 +107,15 @@ class ControllerServer:
                 "controller socket already exists; startup election must "
                 "remove stale sockets"
             )
-        with DurableStore(
-            paths=self.paths,
-            profile=self._default_profile(),
-        ):
-            pass
+        try:
+            self._store = DurableStore(
+                paths=self.paths, profile=self._default_profile()
+            )
+        except (sqlite3.DatabaseError, BetterColabError):
+            self._storage_health = "failed"
         coordinator_kwargs: dict[str, Any] = {
             "paths": self.paths,
+            "store_factory": self._profile_store,
             "notify": self._notify_from_worker,
             "notify_batch": self._notify_batch_from_worker,
         }
@@ -116,7 +128,12 @@ class ControllerServer:
         )
         self.paths.socket.chmod(0o600)
         self._write_pid()
-        self._reconcile_and_resume()
+        if self._store is not None and not self.paths.failure_marker.exists():
+            try:
+                await asyncio.to_thread(self._reconcile_and_resume)
+            except Exception:
+                self._storage_health = "failed"
+                self._store.mark_failed("restart_reconciliation_failed")
 
     def _write_pid(self) -> None:
         descriptor = os.open(
@@ -150,8 +167,11 @@ class ControllerServer:
                 await writer.wait_closed()
         self._writers.clear()
         if self._coordinator is not None:
-            self._coordinator.close()
+            await asyncio.to_thread(self._coordinator.close)
             self._coordinator = None
+        if self._store is not None:
+            await asyncio.to_thread(self._store.close)
+            self._store = None
         self.paths.socket.unlink(missing_ok=True)
         self.paths.pid_file.unlink(missing_ok=True)
         if self._lifetime_lock.is_locked:
@@ -160,9 +180,176 @@ class ControllerServer:
     def request_signal_stop(self) -> None:
         asyncio.create_task(self._force_and_stop("controller_signal"))
 
+    def _begin_shutdown(self) -> None:
+        self._shutdown_requested = True
+        if self._server is not None:
+            self._server.close()
+        if self._coordinator is not None:
+            self._coordinator.close_admission()
+        if self._exit_on_deadline and self._watchdog is None:
+
+            def deadline_exit():
+                try:
+                    if self._store is not None:
+                        self._store.mark_failed("shutdown_deadline_exceeded")
+                finally:
+                    os._exit(0)
+
+            self._watchdog = threading.Timer(5, deadline_exit)
+            self._watchdog.daemon = True
+            self._watchdog.start()
+
     async def _force_and_stop(self, reason: str) -> None:
-        self._force_active_uncertain(reason=reason)
-        self._stop_event.set()
+        self._begin_shutdown()
+        try:
+            await asyncio.to_thread(self._force_active_uncertain, reason=reason)
+        except Exception:
+            self._storage_health = "failed"
+            if self._store is not None:
+                self._store.mark_failed("shutdown_journal_failed")
+        finally:
+            self._stop_event.set()
+
+    def _profile_store(self, profile: ProfileSpec) -> DurableStore:
+        if self._store is None:
+            raise api_error(
+                "STORAGE_FAILED",
+                "Controller storage is unavailable",
+                exit_code=ExitCode.CONFLICT,
+                retryable=False,
+                suggested_action="stop_controller_and_recover",
+            )
+        return self._store.view(profile)
+
+    def _session_operation(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        from better_colab.session_manager import SessionManager
+
+        profile = self._profile_from_params(params)
+        store = self._profile_store(profile)
+        manager = SessionManager(
+            store, self._coordinator, lifecycle=self._lifecycle_for
+        )
+        name = params.get("name")
+        lock = self._lifecycle_for(profile, name or "")
+        with lock:
+            if self._shutdown_requested:
+                raise api_error(
+                    "CONTROLLER_STOPPING",
+                    "Controller is stopping",
+                    exit_code=ExitCode.UNAVAILABLE,
+                    retryable=False,
+                    suggested_action="wait_for_controller_exit",
+                )
+            if method == "session.ensure":
+                return manager.ensure_session(
+                    name, gpu=params.get("gpu"), tpu=params.get("tpu")
+                ).to_wire()
+            if method == "session.list":
+                return manager.list_sessions().to_wire()
+            if method == "session.stop":
+                return manager.stop_session(name).to_wire()
+            if method == "session.keep_alive":
+                session = store.get_session(name)
+                if (
+                    session is None
+                    or session.endpoint != params.get("endpoint")
+                    or session.generation != params.get("generation")
+                ):
+                    return {"continue": False}
+                manager._control_client().keep_alive_assignment(session.endpoint)
+                return {"continue": True}
+            if method == "session.connection.update":
+                store.update_session_connection(
+                    name,
+                    kernel_id=params["kernel_id"],
+                    jupyter_session_id=params["jupyter_session_id"],
+                    expected_endpoint=params["endpoint"],
+                    expected_generation=params["generation"],
+                )
+                return {"updated": True}
+            if method == "session.lookup_endpoint":
+                matching = next(
+                    (
+                        s
+                        for s in store.list_sessions()
+                        if s.endpoint == params.get("endpoint")
+                    ),
+                    None,
+                )
+                return {"name": matching.name if matching else None}
+            if method == "session.connection":
+                if name is None:
+                    sessions = store.list_sessions()
+                    if len(sessions) != 1:
+                        raise api_error(
+                            "SESSION_REQUIRED",
+                            "Specify one durable session",
+                            exit_code=ExitCode.USAGE,
+                            retryable=False,
+                            suggested_action="specify_session",
+                        )
+                    session = sessions[0]
+                else:
+                    session = store.get_session(name)
+                if session is None:
+                    raise api_error(
+                        "SESSION_NOT_FOUND",
+                        "Durable session not found",
+                        exit_code=ExitCode.NOT_FOUND,
+                        retryable=False,
+                        suggested_action="ensure_session",
+                    )
+                return session.model_dump(mode="json")
+        raise RuntimeError("unknown session operation")
+
+    def _lifecycle_for(self, profile: ProfileSpec, name: str):
+        with self._lifecycle_lock:
+            return self._lifecycle_locks.setdefault(
+                (profile.profile_id, name), threading.RLock()
+            )
+
+    def _admitted_operation(self, operation, params):
+        profile = self._profile_from_params(params)
+        name = params.get("session") or params.get("name")
+        with self._lifecycle_for(profile, name):
+            if self._shutdown_requested:
+                raise api_error(
+                    "CONTROLLER_STOPPING",
+                    "Controller admission is closed",
+                    exit_code=ExitCode.UNAVAILABLE,
+                    retryable=False,
+                    suggested_action="wait_for_controller_exit",
+                )
+            self._profile_store(profile).require_healthy()
+            return operation(params)
+
+    def _prune(self, params):
+        with self._profile_store(self._profile_from_params(params)) as store:
+            return store.prune_executions(
+                before=params["before"],
+                session_name=params.get("session"),
+                confirm=bool(params.get("confirm")),
+            ).to_wire()
+
+    def _notebook_output(self, params):
+        from better_colab.notebooks import NotebookDocument
+
+        with self._profile_store(self._profile_from_params(params)) as store:
+            record = self._require_execution(store, self._execution_id(params))
+            if record.source_path is None:
+                raise api_error(
+                    "WRITEBACK_PROVENANCE_REQUIRED",
+                    "Execution has no original notebook path",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="execute_an_identified_notebook_cell",
+                )
+            events = store.list_output_events(record.execution_id)
+        return (
+            NotebookDocument(record.source_path)
+            .write_execution_output(record=record, events=events)
+            .to_wire()
+        )
 
     async def _handle_connection(
         self,
@@ -198,7 +385,7 @@ class ControllerServer:
                 except BetterColabError as error:
                     frame = self._error_response(request_id, error)
                 except Exception:
-                    logging.exception("Controller request failed")
+                    logging.error("Controller request failed (details withheld)")
                     frame = self._error_response(
                         request_id,
                         api_error(
@@ -216,7 +403,11 @@ class ControllerServer:
                         "ok": True,
                         "result": response,
                     }
-                await write_frame(writer, frame)
+                try:
+                    await write_frame(writer, frame)
+                finally:
+                    if self._shutdown_requested:
+                        self._stop_event.set()
                 if self._shutdown_requested:
                     self._stop_event.set()
                     break
@@ -272,16 +463,38 @@ class ControllerServer:
 
         if method in {"hello", "controller.status"}:
             return self._status()
+        if self._shutdown_requested:
+            raise api_error(
+                "CONTROLLER_STOPPING",
+                "Controller rejects new work during shutdown",
+                exit_code=ExitCode.UNAVAILABLE,
+                retryable=False,
+                suggested_action="wait_for_controller_exit",
+            )
+        if method in {
+            "session.ensure",
+            "session.list",
+            "session.stop",
+            "session.connection",
+            "session.connection.update",
+            "session.lookup_endpoint",
+            "session.keep_alive",
+        }:
+            return await asyncio.to_thread(self._session_operation, method, params)
+        if method == "execution.prune":
+            return await asyncio.to_thread(self._prune, params)
+        if method == "notebook.write_output":
+            return await asyncio.to_thread(self._notebook_output, params)
         if method == "profile.ensure":
             profile = self._profile_from_params(params)
-            with DurableStore(paths=self.paths, profile=profile) as store:
+            with self._profile_store(profile) as store:
                 return {
                     "profile_id": profile.profile_id,
                     "diagnostics": [item.to_wire() for item in store.diagnostics],
                 }
         if method == "profile.sessions":
             profile = self._profile_from_params(params)
-            with DurableStore(paths=self.paths, profile=profile) as store:
+            with self._profile_store(profile) as store:
                 return {
                     "sessions": [
                         {
@@ -298,7 +511,7 @@ class ControllerServer:
                     ]
                 }
         if method == "session.status":
-            return self._session_status(params)
+            return await asyncio.to_thread(self._session_status, params)
         if method == "session.probe":
             return await self._session_probe(params)
         if method == "session.lease.acquire":
@@ -306,32 +519,46 @@ class ControllerServer:
         if method == "session.lease.release":
             return await self._release_session_lease(params)
         if method == "execution.start":
-            return self._start_execution(params)
+            return await asyncio.to_thread(
+                self._admitted_operation, self._start_execution, params
+            )
         if method == "execution.batch.start":
-            return self._start_batch(params)
+            return await asyncio.to_thread(
+                self._admitted_operation, self._start_batch, params
+            )
         if method == "execution.batch.status":
-            return self._batch_status(params)
+            return await asyncio.to_thread(self._batch_status, params)
         if method == "execution.batch.wait":
             return await self._wait_batch(params)
         if method == "execution.batch.cancel":
-            return self._cancel_batch(params)
+            return await asyncio.to_thread(self._cancel_batch, params)
         if method == "execution.status":
-            return self._execution_status(params)
+            return await asyncio.to_thread(self._execution_status, params)
         if method == "execution.wait":
             return await self._wait_execution(params)
         if method == "execution.output":
-            return self._execution_output(params)
+            return await asyncio.to_thread(self._execution_output, params)
         if method == "execution.cancel":
-            return self._cancel_execution(params)
+            return await asyncio.to_thread(self._cancel_execution, params)
         if method == "execution.list":
-            return self._list_executions(params)
+            return await asyncio.to_thread(self._list_executions, params)
         if method == "condition.wait":
             return await self._wait_condition(params)
         if method == "condition.notify":
             return await self._notify_condition(params)
         if method == "controller.stop":
+            if params.get("instance_id", self.instance_id) != self.instance_id:
+                raise api_error(
+                    "CONTROLLER_INSTANCE_CHANGED",
+                    "Shutdown targeted another controller instance",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="inspect_controller_status",
+                )
             force = bool(params.get("force", False))
-            active = self._active_execution_count()
+            active = self._coordinator._pending if self._coordinator is not None else 0
+            if not force and self._store is not None:
+                active = await asyncio.to_thread(self._active_execution_count)
             if active and not force:
                 raise api_error(
                     "CONTROLLER_BUSY",
@@ -341,12 +568,19 @@ class ControllerServer:
                     suggested_action="wait_or_force_controller_stop",
                     details={"active_executions": active},
                 )
-            affected = (
-                self._force_active_uncertain(reason="forced_controller_stop")
-                if force
-                else []
-            )
-            self._shutdown_requested = True
+            self._begin_shutdown()
+            affected = []
+            try:
+                if force:
+                    affected = await asyncio.to_thread(
+                        self._force_active_uncertain, reason="forced_controller_stop"
+                    )
+            except Exception:
+                self._storage_health = "failed"
+                if self._store is not None:
+                    self._store.mark_failed("shutdown_journal_failed")
+            finally:
+                self._stop_event.set()
             return {"stopping": True, "forced": force, "affected": affected}
 
         raise api_error(
@@ -363,7 +597,13 @@ class ControllerServer:
             "pid": os.getpid(),
             "protocol_version": INTERNAL_PROTOCOL_VERSION,
             "started_at": self.started_at,
-            "active_executions": self._active_execution_count(),
+            "active_executions": self._coordinator._pending
+            if self._coordinator is not None
+            else 0,
+            "instance_id": self.instance_id,
+            "storage_health": "failed"
+            if self.paths.failure_marker.exists()
+            else self._storage_health,
         }
 
     def _profile_from_params(self, params: dict[str, Any]) -> ProfileSpec:
@@ -468,7 +708,7 @@ class ControllerServer:
         }
         assert self._coordinator is not None
         self._coordinator.ensure_session_available(profile, session_name)
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             record = store.create_execution(
                 execution_id=execution_id,
                 session_name=session_name,
@@ -552,16 +792,14 @@ class ControllerServer:
                     "request": {
                         "batch_id": batch_id,
                         "session": session_name,
-                        "source_sha256": hashlib.sha256(
-                            source_bytes
-                        ).hexdigest(),
+                        "source_sha256": hashlib.sha256(source_bytes).hexdigest(),
                         "provenance": provenance,
                     },
                 }
             )
         assert self._coordinator is not None
         self._coordinator.ensure_session_available(profile, session_name)
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             batch = store.create_batch_executions(
                 batch_id=batch_id,
                 session_name=session_name,
@@ -575,7 +813,7 @@ class ControllerServer:
     def _batch_status(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile_from_params(params)
         batch_id = self._batch_id(params)
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             batch = store.get_batch(batch_id)
             if batch is None:
                 raise api_error(
@@ -615,7 +853,7 @@ class ControllerServer:
         timed_out = False
         async with topic.condition:
             while True:
-                with DurableStore(paths=self.paths, profile=profile) as store:
+                with self._profile_store(profile) as store:
                     batch = store.get_batch(batch_id)
                     if batch is None:
                         raise api_error(
@@ -630,9 +868,7 @@ class ControllerServer:
                         result["wait_timed_out"] = False
                         return result
                 remaining = (
-                    None
-                    if deadline is None
-                    else max(0.0, deadline - time.monotonic())
+                    None if deadline is None else max(0.0, deadline - time.monotonic())
                 )
                 if remaining == 0:
                     timed_out = True
@@ -645,7 +881,7 @@ class ControllerServer:
                 except TimeoutError:
                     timed_out = True
                     break
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             batch = store.get_batch(batch_id)
             if batch is None:
                 raise api_error(
@@ -664,7 +900,7 @@ class ControllerServer:
         batch_id = self._batch_id(params)
         assert self._coordinator is not None
         batch = self._coordinator.cancel_batch(profile, batch_id)
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             return self._batch_result(store, batch)
 
     @staticmethod
@@ -763,8 +999,7 @@ class ControllerServer:
         execution_id = self._execution_id(params)
         include = params.get("include", [])
         if not isinstance(include, list) or any(
-            value not in {"provenance", "transitions", "traceback"}
-            for value in include
+            value not in {"provenance", "transitions", "traceback"} for value in include
         ):
             raise api_error(
                 "INVALID_INCLUDE",
@@ -773,7 +1008,7 @@ class ControllerServer:
                 retryable=False,
                 suggested_action="use_a_named_expansion",
             )
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             record = self._require_execution(store, execution_id)
             return self._execution_result(store, record, include=include)
 
@@ -805,7 +1040,7 @@ class ControllerServer:
         timed_out = False
         async with topic.condition:
             while True:
-                with DurableStore(paths=self.paths, profile=profile) as store:
+                with self._profile_store(profile) as store:
                     record = self._require_execution(store, execution_id)
                     if record.state in TERMINAL_STATES:
                         result = self._execution_result(
@@ -824,9 +1059,7 @@ class ControllerServer:
                         )
                         return result
                 remaining = (
-                    None
-                    if deadline is None
-                    else max(0.0, deadline - time.monotonic())
+                    None if deadline is None else max(0.0, deadline - time.monotonic())
                 )
                 if remaining == 0:
                     timed_out = True
@@ -840,7 +1073,7 @@ class ControllerServer:
                     timed_out = True
                     break
 
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             record = self._require_execution(store, execution_id)
             result = self._execution_result(store, record, include=[])
             result["wait_timed_out"] = timed_out
@@ -855,7 +1088,7 @@ class ControllerServer:
     def _execution_output(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile_from_params(params)
         execution_id = self._execution_id(params)
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             record = self._require_execution(store, execution_id)
             return self._output_page(
                 store,
@@ -869,7 +1102,7 @@ class ControllerServer:
         execution_id = self._execution_id(params)
         assert self._coordinator is not None
         record = self._coordinator.cancel(profile, execution_id)
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             return self._execution_result(store, record, include=[])
 
     def _list_executions(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -911,7 +1144,7 @@ class ControllerServer:
                 retryable=False,
                 suggested_action="restart_pagination",
             ) from error
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             records = store.list_executions(session_name=session_name)
             if offset > len(records):
                 raise api_error(
@@ -1075,9 +1308,7 @@ class ControllerServer:
         if self._loop is None or self._loop.is_closed():
             return
         self._loop.call_soon_threadsafe(
-            lambda: asyncio.create_task(
-                self._publish_execution(profile, execution_id)
-            )
+            lambda: asyncio.create_task(self._publish_execution(profile, execution_id))
         )
 
     async def _publish_execution(
@@ -1086,7 +1317,7 @@ class ControllerServer:
         execution_id: str,
     ) -> None:
         topic = self._topic(self._execution_topic(profile, execution_id))
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             record = store.get_execution(execution_id)
             payload = (
                 self._execution_result(store, record, include=[])
@@ -1110,9 +1341,7 @@ class ControllerServer:
         if self._loop is None or self._loop.is_closed():
             return
         self._loop.call_soon_threadsafe(
-            lambda: asyncio.create_task(
-                self._publish_batch(profile, batch_id)
-            )
+            lambda: asyncio.create_task(self._publish_batch(profile, batch_id))
         )
 
     async def _publish_batch(
@@ -1121,13 +1350,9 @@ class ControllerServer:
         batch_id: str,
     ) -> None:
         topic = self._topic(self._batch_topic(profile, batch_id))
-        with DurableStore(paths=self.paths, profile=profile) as store:
+        with self._profile_store(profile) as store:
             batch = store.get_batch(batch_id)
-            payload = (
-                self._batch_result(store, batch)
-                if batch is not None
-                else None
-            )
+            payload = self._batch_result(store, batch) if batch is not None else None
         async with topic.condition:
             topic.revision += 1
             topic.payload = payload
@@ -1136,7 +1361,7 @@ class ControllerServer:
     def _reconcile_and_resume(self) -> None:
         assert self._coordinator is not None
         for profile in self._profile_specs():
-            with DurableStore(paths=self.paths, profile=profile) as store:
+            with self._profile_store(profile) as store:
                 store.invalidate_kernel_connections()
                 recovery_ids = store.reconcile_after_restart()
                 queued = store.list_queued_executions()
@@ -1214,21 +1439,21 @@ class ControllerServer:
         return {"revision": topic.revision}
 
     def _profile_specs(self) -> list[ProfileSpec]:
-        return DurableStore.list_profiles(self.paths)
+        return self._store.list_profiles() if self._store else []
 
     def _active_execution_count(self) -> int:
-        return DurableStore.active_execution_count(self.paths)
+        return self._store.active_execution_count() if self._store else 0
 
     def _force_active_uncertain(self, *, reason: str) -> list[str]:
         affected: list[str] = []
         for profile in self._profile_specs():
-            with DurableStore(paths=self.paths, profile=profile) as store:
+            with self._profile_store(profile) as store:
                 affected.extend(store.force_uncertain_active(reason=reason))
         return sorted(affected)
 
 
 async def _serve(paths: StatePaths) -> None:
-    server = ControllerServer(paths=paths)
+    server = ControllerServer(paths=paths, exit_on_deadline=True)
     loop = asyncio.get_running_loop()
     for signal_name in (signal.SIGINT, signal.SIGTERM):
         with contextlib.suppress(NotImplementedError):

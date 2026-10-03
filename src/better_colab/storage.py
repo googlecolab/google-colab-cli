@@ -12,10 +12,14 @@ import sqlite3
 import tempfile
 import threading
 import uuid
+import functools
+import stat
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterator, Sequence
+import filelock
+from pydantic import Field
 
 
 from better_colab.errors import ExitCode, api_error
@@ -36,7 +40,7 @@ from better_colab.protocol import (
 )
 
 
-DATABASE_SCHEMA_VERSION = 3
+DATABASE_SCHEMA_VERSION = 4
 OUTPUT_CHUNK_BYTES = 512
 LARGE_MIME_ARTIFACT_BYTES = 32 * 1024
 OUTPUT_ARTIFACT_THRESHOLD_BYTES = 64 * 1024
@@ -180,6 +184,14 @@ class StatePaths:
     def startup_lock(self) -> Path:
         return self.runtime_dir / "startup.lock"
 
+    @property
+    def ownership_lock(self) -> Path:
+        return self.state_dir / "database.owner.lock"
+
+    @property
+    def failure_marker(self) -> Path:
+        return self.state_dir / "storage-failure.json"
+
     def ensure(self) -> None:
         for directory in (
             self.state_dir,
@@ -191,13 +203,22 @@ class StatePaths:
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             directory.chmod(0o700)
 
-        descriptor = os.open(
+    def validate_external_path(self, path: Path) -> None:
+        for protected in (
             self.database,
-            os.O_CREAT | os.O_RDWR,
-            0o600,
-        )
-        os.close(descriptor)
-        self.database.chmod(0o600)
+            Path(f"{self.database}-wal"),
+            Path(f"{self.database}-shm"),
+        ):
+            if path.resolve() == protected.resolve() or (
+                path.exists() and protected.exists() and path.samefile(protected)
+            ):
+                raise api_error(
+                    "DATABASE_PATH_ALIAS",
+                    "Configuration path aliases controller storage",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="choose_a_separate_configuration_path",
+                )
 
 
 @dataclass(frozen=True)
@@ -215,13 +236,16 @@ class ProfileSpec:
         auth_provider: str,
         oauth_config_path: str | os.PathLike[str] | None,
     ) -> ProfileSpec:
-        resolved_config = Path(
-            config_path
-            or Path.home() / ".config" / "colab-cli" / "sessions.json"
-        ).expanduser().resolve(strict=False)
-        resolved_oauth = Path(
-            oauth_config_path or Path.home() / ".colab-cli-oauth-config.json"
-        ).expanduser().resolve(strict=False)
+        resolved_config = (
+            Path(config_path or Path.home() / ".config" / "colab-cli" / "sessions.json")
+            .expanduser()
+            .resolve(strict=False)
+        )
+        resolved_oauth = (
+            Path(oauth_config_path or Path.home() / ".colab-cli-oauth-config.json")
+            .expanduser()
+            .resolve(strict=False)
+        )
         normalized_provider = str(auth_provider).lower()
         canonical = json.dumps(
             {
@@ -250,8 +274,8 @@ class StoredSession(PublicModel):
     profile_id: str
     name: str
     endpoint: str
-    backend_url: str
-    runtime_token: str
+    backend_url: str = Field(repr=False)
+    runtime_token: str = Field(repr=False)
     variant: str
     hardware: str
     kernel_id: str | None = None
@@ -260,6 +284,15 @@ class StoredSession(PublicModel):
     created_at: str
     updated_at: str
     stopped_at: str | None = None
+    generation: str = "legacy"
+
+    @property
+    def url(self) -> str:
+        return self.backend_url
+
+    @property
+    def token(self) -> str:
+        return self.runtime_token
 
 
 class ExecutionRecord(PublicModel):
@@ -508,7 +541,79 @@ ALTER TABLE executions ADD COLUMN output_sha256 TEXT;
 ALTER TABLE executions ADD COLUMN output_finalized_at TEXT;
 """
 
+MIGRATION_4 = """
+ALTER TABLE sessions ADD COLUMN generation TEXT NOT NULL DEFAULT 'legacy';
+CREATE TABLE allocation_intents (
+    profile_id TEXT NOT NULL REFERENCES profiles(profile_id),
+    name TEXT NOT NULL,
+    generation TEXT NOT NULL,
+    notebook_uuid TEXT NOT NULL,
+    variant TEXT NOT NULL,
+    hardware TEXT NOT NULL,
+    endpoint TEXT,
+    state TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY(profile_id, name)
+);
+"""
 
+
+def _locked_operations(cls):
+    """Serialize entire operations, including reads after commit, across views."""
+    for name, method in list(vars(cls).items()):
+        if name.startswith("__") or name in {
+            "transaction",
+            "create_artifact_from_file",
+            "finalize_output",
+            "_check_handles",
+            "mark_failed",
+            "close",
+        }:
+            continue
+        if not callable(method) or isinstance(method, (staticmethod, classmethod)):
+            continue
+
+        @functools.wraps(method)
+        def locked(self, *args, _method=method, **kwargs):
+            with self._lock:
+                self._check_handles()
+                try:
+                    return _method(self, *args, **kwargs)
+                except sqlite3.DatabaseError as error:
+                    code = getattr(error, "sqlite_errorcode", None)
+                    if code is None or (code & 255) in {
+                        sqlite3.SQLITE_CORRUPT,
+                        sqlite3.SQLITE_NOTADB,
+                        sqlite3.SQLITE_IOERR,
+                        sqlite3.SQLITE_FULL,
+                        sqlite3.SQLITE_CANTOPEN,
+                    }:
+                        self.mark_failed("sqlite_error")
+                    raise
+
+        setattr(cls, name, locked)
+    return cls
+
+
+def _pinned(method):
+    @functools.wraps(method)
+    def operation(self, *args, **kwargs):
+        execution_id = kwargs.get("execution_id") or args[0]
+        with self._lock:
+            self._pins[execution_id] = self._pins.get(execution_id, 0) + 1
+        try:
+            return method(self, *args, **kwargs)
+        finally:
+            with self._lock:
+                self._pins[execution_id] -= 1
+                if not self._pins[execution_id]:
+                    del self._pins[execution_id]
+
+    return operation
+
+
+@_locked_operations
 class DurableStore:
     """One profile view over the shared controller database."""
 
@@ -520,15 +625,43 @@ class DurableStore:
         clock: Callable[[], datetime] = _now,
     ):
         self.paths = paths or StatePaths.discover()
-        self.profile = profile or ProfileSpec.from_values(
+        self._profile = profile or ProfileSpec.from_values(
             config_path=None,
             auth_provider="oauth2",
             oauth_config_path=None,
         )
         self._clock = clock
         self._lock = threading.RLock()
+        self._owner = self
+        self._pins: dict[str, int] = {}
+        self._views: dict[str, DurableStore] = {}
+        self._closed = False
+        self._expected_inodes: dict[Path, int] = {}
         self.diagnostics: list[StorageDiagnostic] = []
+        self.paths.validate_external_path(self.profile.config_path)
+        self.paths.validate_external_path(self.profile.oauth_config_path)
         self.paths.ensure()
+        self._ownership = filelock.FileLock(
+            str(self.paths.ownership_lock), mode=0o600, thread_local=False
+        )
+        self._ownership.acquire(timeout=0)
+        try:
+            descriptor = os.open(
+                self.paths.database,
+                os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
+                0o600,
+            )
+        except FileExistsError:
+            info = self.paths.database.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_uid != os.getuid()
+                or info.st_nlink != 1
+            ):
+                self._ownership.release()
+                raise ValueError("unsafe controller database path")
+        else:
+            os.close(descriptor)
         self.connection = sqlite3.connect(
             self.paths.database,
             timeout=5,
@@ -536,50 +669,128 @@ class DurableStore:
             check_same_thread=False,
         )
         self.connection.row_factory = sqlite3.Row
-        self._configure()
-        self._migrate()
-        self._register_profile()
-        self._import_legacy_state()
+        try:
+            self._configure()
+            self._migrate()
+            self._expected_inodes = {
+                path: path.stat().st_ino
+                for path in (self.paths.database, Path(f"{self.paths.database}-wal"))
+                if path.exists()
+            }
+            self._register_profile()
+            self._import_legacy_state()
+        except BaseException:
+            self.close()
+            raise
+
+    def _check_handles(self) -> None:
+        owner = self._owner
+        for path, inode in owner._expected_inodes.items():
+            if not path.exists() or path.stat().st_ino != inode:
+                self.mark_failed("storage_handle_lost")
+                raise api_error(
+                    "STORAGE_FAILED",
+                    "Controller storage handles were lost; history is uncertain",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="stop_controller_and_recover",
+                )
+
+    def mark_failed(self, reason: str) -> None:
+        descriptor = os.open(
+            self.paths.failure_marker, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600
+        )
+        try:
+            os.write(
+                descriptor,
+                json.dumps({"reason": reason, "at": _timestamp(_now())}).encode(),
+            )
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+    def require_healthy(self) -> None:
+        if self.paths.failure_marker.exists():
+            raise api_error(
+                "STORAGE_FAILED",
+                "Storage history is quarantined by a failure marker",
+                exit_code=ExitCode.CONFLICT,
+                retryable=False,
+                suggested_action="stop_controller_and_recover",
+            )
+
+    def verify_execution_source(self, execution_id: str) -> None:
+        self.require_healthy()
+        record = self.get_execution(execution_id)
+        if record is None or not record.source_spool_path:
+            raise api_error(
+                "EXECUTION_SOURCE_UNAVAILABLE",
+                "Execution source is unavailable",
+                exit_code=ExitCode.CONFLICT,
+                retryable=False,
+                suggested_action="inspect_local_state",
+            )
+        try:
+            digest = self.sha256(Path(record.source_spool_path).read_bytes())
+        except OSError:
+            digest = None
+        if digest != record.source_sha256:
+            self.mark_failed("queued_source_lost_or_changed")
+            raise api_error(
+                "EXECUTION_SOURCE_CORRUPT",
+                "Execution source failed its SHA-256 check",
+                exit_code=ExitCode.CONFLICT,
+                retryable=False,
+                suggested_action="stop_controller_and_recover",
+            )
+
+    def view(self, profile: ProfileSpec) -> DurableStore:
+        owner = self._owner
+        self.paths.validate_external_path(profile.config_path)
+        self.paths.validate_external_path(profile.oauth_config_path)
+        if profile.profile_id == owner.profile.profile_id:
+            # Context managers on views never close the owner's connection.
+            pass
+        existing = owner._views.get(profile.profile_id)
+        if existing is not None:
+            return existing
+        view = object.__new__(DurableStore)
+        view.paths, view._profile = self.paths, profile
+        view.connection, view._lock, view._clock = (
+            self.connection,
+            self._lock,
+            self._clock,
+        )
+        view._owner, view._pins = owner, owner._pins
+        view.diagnostics = []
+        view._register_profile()
+        view._import_legacy_state()
+        owner._views[profile.profile_id] = view
+        return view
 
     @staticmethod
     def sha256(data: bytes) -> str:
         return hashlib.sha256(data).hexdigest()
 
+    @property
+    def profile(self) -> ProfileSpec:
+        return self._profile
+
     def _configure(self) -> None:
+        self.connection.execute("PRAGMA locking_mode=EXCLUSIVE")
         self.connection.execute("PRAGMA journal_mode=WAL")
         self.connection.execute("PRAGMA foreign_keys=ON")
         self.connection.execute("PRAGMA busy_timeout=5000")
         self.connection.execute("PRAGMA synchronous=FULL")
         self.paths.database.chmod(0o600)
 
-    @staticmethod
-    @contextlib.contextmanager
-    def _metadata_connection(
-        paths: StatePaths,
-    ) -> Iterator[sqlite3.Connection]:
-        """Open a short-lived read snapshot for controller-wide metadata."""
-        connection = sqlite3.connect(
-            paths.database,
-            timeout=5,
-            isolation_level=None,
-        )
-        try:
-            connection.row_factory = sqlite3.Row
-            connection.execute("PRAGMA busy_timeout=5000")
-            connection.execute("PRAGMA query_only=ON")
-            yield connection
-        finally:
-            connection.close()
-
-    @classmethod
-    def list_profiles(cls, paths: StatePaths) -> list[ProfileSpec]:
-        with cls._metadata_connection(paths) as connection:
-            rows = connection.execute(
-                """
+    def list_profiles(self) -> list[ProfileSpec]:
+        rows = self.connection.execute(
+            """
                 SELECT config_path, auth_provider, oauth_config_path
                 FROM profiles ORDER BY profile_id
                 """
-            ).fetchall()
+        ).fetchall()
         return [
             ProfileSpec.from_values(
                 config_path=row["config_path"],
@@ -589,16 +800,14 @@ class DurableStore:
             for row in rows
         ]
 
-    @classmethod
-    def active_execution_count(cls, paths: StatePaths) -> int:
-        with cls._metadata_connection(paths) as connection:
-            return connection.execute(
-                """
+    def active_execution_count(self) -> int:
+        return self.connection.execute(
+            """
                 SELECT COUNT(*) FROM executions
                 WHERE state IN ('created', 'queued', 'dispatching', 'running',
                                 'disconnected')
                 """
-            ).fetchone()[0]
+        ).fetchone()[0]
 
     def _migrate(self) -> None:
         current = self.connection.execute("PRAGMA user_version").fetchone()[0]
@@ -628,6 +837,13 @@ class DurableStore:
                     if statement.strip():
                         connection.execute(statement)
                 connection.execute("PRAGMA user_version=3")
+            current = 3
+        if current == 3:
+            with self.transaction() as connection:
+                for statement in MIGRATION_4.split(";"):
+                    if statement.strip():
+                        connection.execute(statement)
+                connection.execute("PRAGMA user_version=4")
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -787,6 +1003,7 @@ class DurableStore:
         kernel_id: str | None = None,
         jupyter_session_id: str | None = None,
         keep_alive_pid: int | None = None,
+        generation: str = "legacy",
     ) -> StoredSession:
         now = self._time()
         with self.transaction() as connection:
@@ -795,8 +1012,8 @@ class DurableStore:
                 INSERT INTO sessions (
                     profile_id, name, endpoint, backend_url, runtime_token,
                     variant, hardware, kernel_id, jupyter_session_id,
-                    keep_alive_pid, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    keep_alive_pid, created_at, updated_at, generation
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(profile_id, name) DO UPDATE SET
                     endpoint = excluded.endpoint,
                     backend_url = excluded.backend_url,
@@ -806,6 +1023,7 @@ class DurableStore:
                     kernel_id = excluded.kernel_id,
                     jupyter_session_id = excluded.jupyter_session_id,
                     keep_alive_pid = excluded.keep_alive_pid,
+                    generation = excluded.generation,
                     updated_at = excluded.updated_at,
                     stopped_at = NULL
                 """,
@@ -822,16 +1040,87 @@ class DurableStore:
                     keep_alive_pid,
                     now,
                     now,
+                    generation,
                 ),
             )
         return self.get_session(name)
+
+    def allocation_intent(self, name: str) -> dict[str, Any] | None:
+        row = self.connection.execute(
+            "SELECT * FROM allocation_intents WHERE profile_id=? AND name=?",
+            (self.profile.profile_id, name),
+        ).fetchone()
+        return dict(row) if row else None
+
+    def begin_allocation(
+        self, name: str, variant: str, hardware: str
+    ) -> dict[str, Any]:
+        self.require_healthy()
+        existing = self.allocation_intent(name)
+        if existing and existing["state"] != "released":
+            raise api_error(
+                "ALLOCATION_UNCERTAIN",
+                "An unresolved allocation intent prevents another VM allocation",
+                exit_code=ExitCode.CONFLICT,
+                retryable=False,
+                suggested_action="list_remote_sessions_and_cleanup",
+                details={
+                    "endpoint": existing["endpoint"],
+                    "generation": existing["generation"],
+                },
+            )
+        generation, notebook_uuid = str(uuid.uuid4()), str(uuid.uuid4())
+        with self.transaction() as connection:
+            connection.execute(
+                """INSERT INTO allocation_intents VALUES (?, ?, ?, ?, ?, ?, NULL, 'allocating', ?, ?)
+                ON CONFLICT(profile_id,name) DO UPDATE SET generation=excluded.generation,
+                    notebook_uuid=excluded.notebook_uuid, variant=excluded.variant,
+                    hardware=excluded.hardware, endpoint=NULL, state='allocating',
+                    created_at=excluded.created_at, updated_at=excluded.updated_at""",
+                (
+                    self.profile.profile_id,
+                    name,
+                    generation,
+                    notebook_uuid,
+                    variant,
+                    hardware,
+                    self._time(),
+                    self._time(),
+                ),
+            )
+        return self.allocation_intent(name)
+
+    def update_allocation(
+        self, name: str, generation: str, *, state: str, endpoint: str | None = None
+    ) -> None:
+        with self.transaction() as connection:
+            changed = connection.execute(
+                """UPDATE allocation_intents SET state=?, endpoint=COALESCE(?,endpoint),
+                updated_at=? WHERE profile_id=? AND name=? AND generation=?""",
+                (
+                    state,
+                    endpoint,
+                    self._time(),
+                    self.profile.profile_id,
+                    name,
+                    generation,
+                ),
+            )
+            if changed.rowcount != 1:
+                raise api_error(
+                    "ALLOCATION_IDENTITY_CHANGED",
+                    "Allocation generation changed",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="inspect_state",
+                )
 
     def get_session(self, name: str) -> StoredSession | None:
         row = self.connection.execute(
             """
             SELECT profile_id, name, endpoint, backend_url, runtime_token,
                    variant, hardware, kernel_id, jupyter_session_id,
-                   keep_alive_pid, created_at, updated_at, stopped_at
+                   keep_alive_pid, created_at, updated_at, stopped_at, generation
             FROM sessions WHERE profile_id = ? AND name = ?
             """,
             (self.profile.profile_id, name),
@@ -843,7 +1132,7 @@ class DurableStore:
             """
             SELECT profile_id, name, endpoint, backend_url, runtime_token,
                    variant, hardware, kernel_id, jupyter_session_id,
-                   keep_alive_pid, created_at, updated_at, stopped_at
+                   keep_alive_pid, created_at, updated_at, stopped_at, generation
             FROM sessions WHERE profile_id = ? ORDER BY name
             """,
             (self.profile.profile_id,),
@@ -856,8 +1145,29 @@ class DurableStore:
         *,
         kernel_id: str,
         jupyter_session_id: str,
+        expected_endpoint: str | None = None,
+        expected_generation: str | None = None,
     ) -> StoredSession:
         with self.transaction() as connection:
+            current = self.get_session(name)
+            if (
+                current is None
+                or (
+                    expected_endpoint is not None
+                    and current.endpoint != expected_endpoint
+                )
+                or (
+                    expected_generation is not None
+                    and current.generation != expected_generation
+                )
+            ):
+                raise api_error(
+                    "SESSION_IDENTITY_CHANGED",
+                    "Session identity changed during operation",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="resolve_session_again",
+                )
             result = connection.execute(
                 """
                 UPDATE sessions SET kernel_id = ?, jupyter_session_id = ?,
@@ -1031,8 +1341,30 @@ class DurableStore:
                 (self._time(), self.profile.profile_id),
             )
 
-    def delete_session(self, name: str) -> None:
+    def delete_session(
+        self,
+        name: str,
+        *,
+        expected_endpoint: str | None = None,
+        expected_generation: str | None = None,
+    ) -> None:
         with self.transaction() as connection:
+            current = self.get_session(name)
+            if current is None:
+                return
+            if (
+                expected_endpoint is not None and current.endpoint != expected_endpoint
+            ) or (
+                expected_generation is not None
+                and current.generation != expected_generation
+            ):
+                raise api_error(
+                    "SESSION_IDENTITY_CHANGED",
+                    "Session identity changed during cleanup",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="resolve_session_again",
+                )
             connection.execute(
                 "DELETE FROM sessions WHERE profile_id = ? AND name = ?",
                 (self.profile.profile_id, name),
@@ -1163,9 +1495,7 @@ class DurableStore:
                                 retryable=False,
                                 suggested_action="use_a_new_idempotency_key",
                             )
-                        return self._get_execution(
-                            connection, existing["execution_id"]
-                        )
+                        return self._get_execution(connection, existing["execution_id"])
 
                 existing_id = connection.execute(
                     "SELECT 1 FROM executions WHERE execution_id = ?",
@@ -1311,6 +1641,7 @@ class DurableStore:
         try:
             source = Path(record.source_spool_path).read_bytes()
         except OSError as error:
+            self.mark_failed("queued_source_missing")
             raise api_error(
                 "EXECUTION_SOURCE_UNAVAILABLE",
                 "Durably queued execution source could not be read",
@@ -1320,6 +1651,7 @@ class DurableStore:
                 details={"error": str(error)},
             ) from error
         if self.sha256(source) != record.source_sha256:
+            self.mark_failed("queued_source_changed")
             raise api_error(
                 "EXECUTION_SOURCE_CORRUPT",
                 "Durably queued execution source failed its SHA-256 check",
@@ -1520,8 +1852,7 @@ class DurableStore:
             now = self._time()
             deadline = (
                 _timestamp(
-                    self._clock()
-                    + timedelta(seconds=current.execution_timeout_seconds)
+                    self._clock() + timedelta(seconds=current.execution_timeout_seconds)
                 )
                 if current.execution_timeout_seconds is not None
                 else None
@@ -1622,21 +1953,17 @@ class DurableStore:
             return None
         if record.reply_status == "ok":
             return ExecutionState.FINISHED
-        if (
-            record.interrupt_requested_state
+        if record.interrupt_requested_state in {
+            ExecutionState.INTERRUPTED.value,
+            ExecutionState.TIMED_OUT.value,
+        } and (
+            record.reply_status == "aborted"
+            or record.error_name
             in {
-                ExecutionState.INTERRUPTED.value,
-                ExecutionState.TIMED_OUT.value,
+                "KeyboardInterrupt",
+                "InterruptedError",
+                "CancelledError",
             }
-            and (
-                record.reply_status == "aborted"
-                or record.error_name
-                in {
-                    "KeyboardInterrupt",
-                    "InterruptedError",
-                    "CancelledError",
-                }
-            )
         ):
             return ExecutionState(record.interrupt_requested_state)
         if record.reply_status in {"error", "aborted"}:
@@ -1739,6 +2066,14 @@ class DurableStore:
     def request_execution_cancel(self, execution_id: str) -> ExecutionRecord:
         with self.transaction() as connection:
             current = self._require_execution(connection, execution_id)
+            if current.state is ExecutionState.UNKNOWN:
+                raise api_error(
+                    "EXECUTION_OUTCOME_UNKNOWN",
+                    "Unknown execution cannot be cancelled or replayed",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="inspect_remote_state",
+                )
             if current.state in TERMINAL_STATES:
                 return current
             now = self._time()
@@ -1855,11 +2190,7 @@ class DurableStore:
                 event_type=event_type,
                 event=event,
             )
-        metadata = {
-            key: value
-            for key, value in event.items()
-            if key != "event_type"
-        }
+        metadata = {key: value for key, value in event.items() if key != "event_type"}
         return [
             self._append_output_index(
                 execution_id,
@@ -1969,11 +2300,15 @@ class DurableStore:
                 for position, chunk in enumerate(chunks):
                     sequence = first_sequence + position
                     sequences.append(sequence)
-                    chunk_metadata = metadata if position == 0 else {
-                        key: value
-                        for key, value in metadata.items()
-                        if key not in {"traceback", "error_name", "error_value"}
-                    }
+                    chunk_metadata = (
+                        metadata
+                        if position == 0
+                        else {
+                            key: value
+                            for key, value in metadata.items()
+                            if key not in {"traceback", "error_name", "error_value"}
+                        }
+                    )
                     connection.execute(
                         """
                         INSERT INTO output_chunks (
@@ -2025,16 +2360,12 @@ class DurableStore:
         data = event.get("data")
         representations = data if isinstance(data, dict) else {}
         display_id = (
-            str(event["display_id"])
-            if event.get("display_id") is not None
-            else None
+            str(event["display_id"]) if event.get("display_id") is not None else None
         )
         common = {
             "execution_count": event.get("execution_count"),
             "metadata": (
-                event.get("metadata")
-                if isinstance(event.get("metadata"), dict)
-                else {}
+                event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
             ),
         }
         sequences: list[int] = []
@@ -2172,10 +2503,7 @@ class DurableStore:
         return sequence
 
     def list_output_events(self, execution_id: str) -> list[dict[str, Any]]:
-        return [
-            event.to_wire()
-            for event in self._read_all_output_events(execution_id)
-        ]
+        return [event.to_wire() for event in self._read_all_output_events(execution_id)]
 
     def _read_all_output_events(self, execution_id: str) -> list[OutputEvent]:
         record = self.get_execution(execution_id)
@@ -2212,11 +2540,7 @@ class DurableStore:
         record: ExecutionRecord,
         row: sqlite3.Row,
     ) -> OutputEvent:
-        metadata = (
-            json.loads(row["metadata_json"])
-            if row["metadata_json"]
-            else {}
-        )
+        metadata = json.loads(row["metadata_json"]) if row["metadata_json"] else {}
         text: str | None = None
         if row["spool_offset"] is not None and row["byte_length"] is not None:
             if not record.output_spool_path:
@@ -2389,6 +2713,7 @@ class DurableStore:
             output_complete=record.output_complete,
         )
 
+    @_pinned
     def finalize_output(self, execution_id: str) -> list[Artifact]:
         record = self.get_execution(execution_id)
         if record is None:
@@ -2442,6 +2767,14 @@ class DurableStore:
         with self.transaction() as connection:
             current = self._require_execution(connection, execution_id)
             if current.output_finalized_at is None:
+                if current.output_byte_size != record.output_byte_size:
+                    raise api_error(
+                        "ARTIFACT_METADATA_CHANGED",
+                        "Output changed during finalization",
+                        exit_code=ExitCode.CONFLICT,
+                        retryable=False,
+                        suggested_action="inspect_execution",
+                    )
                 connection.execute(
                     """
                     UPDATE executions
@@ -2541,10 +2874,7 @@ class DurableStore:
             """,
             parameters,
         )
-        return [
-            self.get_execution(row["execution_id"])
-            for row in rows
-        ]
+        return [self.get_execution(row["execution_id"]) for row in rows]
 
     def list_queued_executions(self) -> list[ExecutionRecord]:
         rows = self.connection.execute(
@@ -2555,10 +2885,7 @@ class DurableStore:
             """,
             (self.profile.profile_id, ExecutionState.QUEUED.value),
         )
-        return [
-            self.get_execution(row["execution_id"])
-            for row in rows
-        ]
+        return [self.get_execution(row["execution_id"]) for row in rows]
 
     def list_transitions(self, execution_id: str) -> list[ExecutionTransition]:
         rows = self.connection.execute(
@@ -2969,6 +3296,7 @@ class DurableStore:
             purpose=purpose,
         )
 
+    @_pinned
     def create_artifact_from_file(
         self,
         *,
@@ -2977,7 +3305,8 @@ class DurableStore:
         media_type: str,
         purpose: str | None = None,
     ) -> Artifact:
-        if self.get_execution(execution_id) is None:
+        snapshot = self.get_execution(execution_id)
+        if snapshot is None:
             raise api_error(
                 "EXECUTION_NOT_FOUND",
                 f"Execution not found: {execution_id}",
@@ -2996,10 +3325,13 @@ class DurableStore:
         byte_size = 0
         try:
             os.fchmod(descriptor, 0o600)
-            with source.open("rb") as input_file, os.fdopen(
-                descriptor,
-                "wb",
-            ) as output_file:
+            with (
+                source.open("rb") as input_file,
+                os.fdopen(
+                    descriptor,
+                    "wb",
+                ) as output_file,
+            ):
                 while chunk := input_file.read(1024 * 1024):
                     output_file.write(chunk)
                     digest.update(chunk)
@@ -3018,6 +3350,18 @@ class DurableStore:
                 os.close(directory_descriptor)
             checksum = f"sha256:{digest.hexdigest()}"
             with self.transaction() as connection:
+                current = self._require_execution(connection, execution_id)
+                if (
+                    current.updated_at != snapshot.updated_at
+                    or current.output_byte_size != snapshot.output_byte_size
+                ):
+                    raise api_error(
+                        "ARTIFACT_METADATA_CHANGED",
+                        "Execution changed during artifact staging",
+                        exit_code=ExitCode.CONFLICT,
+                        retryable=False,
+                        suggested_action="inspect_execution",
+                    )
                 connection.execute(
                     """
                     INSERT INTO artifacts (
@@ -3086,6 +3430,16 @@ class DurableStore:
             )
         )
         execution_ids = [row["execution_id"] for row in rows]
+        if confirm and any(
+            execution_id in self._pins for execution_id in execution_ids
+        ):
+            raise api_error(
+                "EXECUTION_PINNED",
+                "An execution is staging output; pruning is temporarily blocked",
+                exit_code=ExitCode.CONFLICT,
+                retryable=True,
+                suggested_action="retry_prune",
+            )
         output_spool_paths = [
             row["output_spool_path"]
             for row in rows
@@ -3162,10 +3516,7 @@ class DurableStore:
             """,
             (self.profile.profile_id,),
         )
-        return [
-            self.get_execution(row["execution_id"])
-            for row in rows
-        ]
+        return [self.get_execution(row["execution_id"]) for row in rows]
 
     def force_uncertain_active(self, *, reason: str) -> list[str]:
         affected: list[str] = []
@@ -3202,7 +3553,12 @@ class DurableStore:
 
     def close(self) -> None:
         with self._lock:
-            self.connection.close()
+            if self._owner is self and not self._closed:
+                self._closed = True
+                try:
+                    self.connection.close()
+                finally:
+                    self._ownership.release()
 
     def __enter__(self) -> DurableStore:
         return self

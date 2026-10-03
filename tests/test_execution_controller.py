@@ -149,9 +149,7 @@ def test_controller_execution_rpc_idempotency_wait_and_error_proof(tmp_path):
                 idempotency_key="same-request",
                 execution_timeout=None,
             )
-            started = await server._dispatch(
-                _request("execution.start", start_params)
-            )
+            started = await server._dispatch(_request("execution.start", start_params))
             waited = await server._dispatch(
                 _request(
                     "execution.wait",
@@ -316,7 +314,7 @@ def test_controller_wait_timeout_does_not_mutate_or_cancel(tmp_path):
                     ),
                 )
             )
-            with DurableStore(paths=paths, profile=profile) as store:
+            with server._profile_store(profile) as store:
                 record = store.get_execution(execution_id)
 
             assert observed["wait_timed_out"] is True

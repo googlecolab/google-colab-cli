@@ -93,13 +93,29 @@ def _finish(store, *, state=ExecutionState.FINISHED):
     store.transition_execution(EXECUTION_ID, state)
 
 
-def _client(paths, profile):
-    return BetterColabClient(
+def _client(paths, profile, store):
+    client = BetterColabClient(
         paths=paths,
         config_path=profile.config_path,
         auth_provider=profile.auth_provider,
         oauth_config_path=profile.oauth_config_path,
     )
+
+    from better_colab.controller import ControllerServer
+
+    server = ControllerServer(paths=paths)
+    server._store = store
+    client._rpc = lambda method, **params: server._notebook_output(
+        {
+            "profile": {
+                "config_path": str(profile.config_path),
+                "auth_provider": profile.auth_provider,
+                "oauth_config_path": str(profile.oauth_config_path),
+            },
+            **params,
+        }
+    )
+    return client
 
 
 def test_writeback_requires_explicit_complete_terminal_execution(context):
@@ -127,7 +143,7 @@ def test_writeback_requires_explicit_complete_terminal_execution(context):
     )
     _finish(store)
 
-    with _client(paths, profile) as client:
+    with _client(paths, profile, store) as client:
         result = client.write_notebook_output(EXECUTION_ID)
     notebook = nbformat.read(path, as_version=4)
 
@@ -138,9 +154,9 @@ def test_writeback_requires_explicit_complete_terminal_execution(context):
     assert notebook.cells[1].outputs[0].output_type == "stream"
     assert notebook.cells[1].outputs[0].text == "x" * 700
     assert notebook.cells[1].outputs[1].data == {"text/plain": "plain"}
-    assert notebook.cells[1].outputs[2].data["image/png"] == base64.b64encode(
-        png
-    ).decode()
+    assert (
+        notebook.cells[1].outputs[2].data["image/png"] == base64.b64encode(png).decode()
+    )
 
 
 def test_error_writeback_preserves_error_metadata_and_preceding_output(context):
@@ -160,7 +176,7 @@ def test_error_writeback_preserves_error_metadata_and_preceding_output(context):
     )
     _finish(store, state=ExecutionState.ERROR)
 
-    with _client(paths, profile) as client:
+    with _client(paths, profile, store) as client:
         client.write_notebook_output(EXECUTION_ID)
     outputs = nbformat.read(path, as_version=4).cells[1].outputs
 
@@ -199,7 +215,7 @@ def test_writeback_guards_notebook_and_execution(context, mutation, code):
             (str(path.resolve()), EXECUTION_ID),
         )
 
-    with _client(paths, profile) as client:
+    with _client(paths, profile, store) as client:
         with pytest.raises(BetterColabError) as error:
             client.write_notebook_output(EXECUTION_ID)
 
