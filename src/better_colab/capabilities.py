@@ -59,16 +59,12 @@ COMMANDS: tuple[CommandCapability, ...] = (
     CommandCapability(
         name="controller start",
         summary="Elect and start the persistent per-user controller.",
-        arguments=[
-            _arg("format", "enum", default="text", choices=["text", "json"])
-        ],
+        arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
     ),
     CommandCapability(
         name="controller status",
         summary="Observe controller state without starting it.",
-        arguments=[
-            _arg("format", "enum", default="text", choices=["text", "json"])
-        ],
+        arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
     ),
     CommandCapability(
         name="controller stop",
@@ -82,6 +78,16 @@ COMMANDS: tuple[CommandCapability, ...] = (
         name="doctor",
         summary="Inspect local controller and configuration health.",
         arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
+    ),
+    CommandCapability(
+        name="controller check-state",
+        summary="Inspect offline state copies under verified ownership locks.",
+        arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
+    ),
+    CommandCapability(
+        name="controller recover",
+        summary="Preserve evidence and export quarantined candidates; never promote or resume.",
+        arguments=[_arg("output_dir", "path", required=True)],
     ),
     CommandCapability(
         name="drive-auth authorize",
@@ -135,9 +141,7 @@ COMMANDS: tuple[CommandCapability, ...] = (
             _arg("session", "string", required=True),
             _arg("notebook", "path", required=True),
             _arg("cell_id", "string", repeatable=True, conflicts_with=["cell_index"]),
-            _arg(
-                "cell_index", "integer", repeatable=True, conflicts_with=["cell_id"]
-            ),
+            _arg("cell_index", "integer", repeatable=True, conflicts_with=["cell_id"]),
             _arg("continue_on_error", "boolean", default=False),
             _arg("detach", "boolean", default=False),
             _arg("wait_timeout", "seconds"),
@@ -287,6 +291,7 @@ COMMANDS: tuple[CommandCapability, ...] = (
     CommandCapability(
         name="session list",
         summary="List sessions in the active profile.",
+        arguments=[_arg("remote", "boolean", default=False)],
     ),
     CommandCapability(
         name="session probe",
@@ -300,8 +305,11 @@ COMMANDS: tuple[CommandCapability, ...] = (
     ),
     CommandCapability(
         name="session stop",
-        summary="Unassign one named session.",
-        arguments=[_arg("name", "string", required=True)],
+        summary="Unassign one named session or verify remote endpoint cleanup without local state.",
+        arguments=[
+            _arg("name", "string", conflicts_with=["endpoint"]),
+            _arg("endpoint", "string", conflicts_with=["name"]),
+        ],
     ),
 )
 

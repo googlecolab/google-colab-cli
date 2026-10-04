@@ -14,6 +14,7 @@ import uuid
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any
 from collections.abc import Iterator
+from pydantic import ValidationError
 
 from better_colab.capabilities import get_capabilities
 from better_colab.controller_client import ControllerClient
@@ -40,6 +41,11 @@ from better_colab.models import (
     SessionListResult,
     SessionStopResult,
     SessionSummary,
+    RemoteAssignment,
+    RemoteSessionListResult,
+    RemoteSessionStopResult,
+    StateCheckResult,
+    StateRecoveryResult,
 )
 from better_colab.protocol import (
     DEFAULT_EXECUTION_LIMIT,
@@ -131,7 +137,18 @@ class BetterColabClient:
 
     def _session_connection(self, name: str | None = None) -> StoredSession:
         """Private connection material, never a public result or log payload."""
-        return StoredSession.model_validate(self._rpc("session.connection", name=name))
+        try:
+            return StoredSession.model_validate(
+                self._rpc("session.connection", name=name)
+            )
+        except ValidationError:
+            raise api_error(
+                "INVALID_CONTROLLER_RESPONSE",
+                "Controller returned invalid private connection metadata",
+                exit_code=ExitCode.CONFLICT,
+                retryable=False,
+                suggested_action="check_controller_version",
+            ) from None
 
     def _update_session_connection(
         self, session: StoredSession, *, kernel_id: str, jupyter_session_id: str
@@ -157,6 +174,19 @@ class BetterColabClient:
                 raise
             return ControllerStatus(controller_alive=False)
         return ControllerStatus.model_validate(result)
+
+    def controller_check_state(self) -> StateCheckResult:
+        from better_colab.recovery import check_state
+
+        return check_state(self.paths)
+
+    def controller_recover(
+        self, output_dir: str | os.PathLike[str]
+    ) -> StateRecoveryResult:
+        from pathlib import Path
+        from better_colab.recovery import recover_state
+
+        return recover_state(self.paths, Path(output_dir))
 
     def controller_start(self) -> ControllerStatus:
         result = ControllerClient(paths=self.paths).ensure_running()
@@ -279,6 +309,71 @@ class BetterColabClient:
 
     def stop_session(self, name: str) -> SessionStopResult:
         return SessionStopResult.model_validate(self._rpc("session.stop", name=name))
+
+    def list_remote_sessions(self) -> RemoteSessionListResult:
+        """Read control-plane assignments without touching controller state."""
+        try:
+            assignments = self._control_client().list_assignments()
+        except (Exception, SystemExit) as error:
+            raise api_error(
+                "REMOTE_LIST_FAILED",
+                "Remote assignment listing failed",
+                exit_code=ExitCode.UNAVAILABLE,
+                retryable=True,
+                suggested_action="check_cli_credentials_and_retry",
+            ) from error
+
+        def value(item):
+            return getattr(item, "value", item)
+
+        return RemoteSessionListResult(
+            assignments=[
+                RemoteAssignment(
+                    endpoint=str(a.endpoint),
+                    variant=value(getattr(a, "variant", None)),
+                    hardware=value(getattr(a, "accelerator", None)),
+                    machine_shape=value(getattr(a, "machine_shape", None)),
+                )
+                for a in assignments
+            ]
+        )
+
+    def stop_remote_endpoint(self, endpoint: str) -> RemoteSessionStopResult:
+        """Release exactly one endpoint and verify absence from the full remote list."""
+        if not isinstance(endpoint, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]{1,256}", endpoint
+        ):
+            raise api_error(
+                "INVALID_ENDPOINT",
+                "Provide exactly one remote endpoint",
+                exit_code=ExitCode.USAGE,
+                retryable=False,
+                suggested_action="list_remote_sessions",
+            )
+        try:
+            control = self._control_client()
+            from colab_cli.client import ColabRequestError
+            from colab_cli.utils import get_status_code
+
+            try:
+                control.unassign(endpoint)
+            except ColabRequestError as error:
+                if get_status_code(error) != 404:
+                    raise
+            remaining = control.list_assignments()
+            if any(str(a.endpoint) == endpoint for a in remaining):
+                raise RuntimeError("endpoint still assigned")
+        except (Exception, SystemExit) as error:
+            raise api_error(
+                "REMOTE_CLEANUP_UNCONFIRMED",
+                "Remote cleanup could not be confirmed",
+                exit_code=ExitCode.UNAVAILABLE,
+                retryable=False,
+                suggested_action="list_remote_sessions_and_retry_endpoint",
+            ) from error
+        return RemoteSessionStopResult(
+            endpoint=endpoint, stopped=True, local_bookkeeping_updated=False
+        )
 
     def _spawn_keep_alive(self, name: str, endpoint: str, generation: str) -> int:
         self.paths.ensure()

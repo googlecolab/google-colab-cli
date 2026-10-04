@@ -25,30 +25,34 @@ session_app = typer.Typer(
 def _render_health(result: SessionHealthResult) -> None:
     typer.echo(f"Session: {result.name}")
     typer.echo(f"Backend: {'alive' if result.backend_alive else 'unavailable'}")
+    typer.echo(f"Kernel: {'connected' if result.kernel_connected else 'disconnected'}")
     typer.echo(
-        f"Kernel: {'connected' if result.kernel_connected else 'disconnected'}"
-    )
-    typer.echo(
-        "Execution: "
-        f"{'ready' if result.kernel_execution_ready else 'not ready'}"
+        f"Execution: {'ready' if result.kernel_execution_ready else 'not ready'}"
     )
     if result.kernel_probe_error:
         typer.echo(f"Probe error: {result.kernel_probe_error}")
 
 
 def _render_summary(result: SessionSummary) -> None:
-    typer.echo(
-        f"{result.name} {result.endpoint} {result.hardware} {result.variant}"
-    )
+    typer.echo(f"{result.name} {result.endpoint} {result.hardware} {result.variant}")
 
 
 def _render_list(result: SessionListResult) -> None:
+    if hasattr(result, "assignments"):
+        for assignment in result.assignments:
+            typer.echo(
+                f"{assignment.endpoint} {assignment.hardware} {assignment.variant}"
+            )
+        return
     for session in result.sessions:
         _render_summary(session)
 
 
 def _render_stop(result: SessionStopResult) -> None:
-    typer.echo(f"Stopped {result.name}")
+    if hasattr(result, "endpoint"):
+        typer.echo(f"Stopped {result.endpoint}; local bookkeeping was not updated.")
+    else:
+        typer.echo(f"Stopped {result.name}")
 
 
 def _format_operation(output_format: str, operation, render=_render_health) -> None:
@@ -94,6 +98,10 @@ def ensure_command(
 
 @session_app.command(name="list")
 def list_command(
+    remote: Annotated[
+        bool,
+        typer.Option("--remote", help="List remote assignments without local state"),
+    ] = False,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -103,7 +111,7 @@ def list_command(
 
     def operation() -> SessionListResult:
         with _client_from_cli_state() as client:
-            return client.list_sessions()
+            return client.list_remote_sessions() if remote else client.list_sessions()
 
     _format_operation(output_format, operation, _render_list)
 
@@ -148,7 +156,8 @@ def probe_command(
 
 @session_app.command(name="stop")
 def stop_command(
-    name: Annotated[str, typer.Argument(help="Session name")],
+    name: Annotated[str | None, typer.Argument(help="Session name")] = None,
+    endpoint: Annotated[str | None, typer.Option("--endpoint")] = None,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -158,7 +167,21 @@ def stop_command(
 
     def operation() -> SessionStopResult:
         with _client_from_cli_state() as client:
-            return client.stop_session(name)
+            if bool(name) == bool(endpoint):
+                from better_colab.errors import api_error
+
+                raise api_error(
+                    "ONE_TARGET_REQUIRED",
+                    "Choose exactly one name or endpoint",
+                    exit_code=ExitCode.USAGE,
+                    retryable=False,
+                    suggested_action="specify_one_target",
+                )
+            return (
+                client.stop_remote_endpoint(endpoint)
+                if endpoint
+                else client.stop_session(name)
+            )
 
     _format_operation(output_format, operation, _render_stop)
 

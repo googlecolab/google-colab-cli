@@ -1,7 +1,7 @@
 ---
 title: Command reference
 version: 0.1.0
-last_updated: 2026-09-09
+last_updated: 2026-10-04
 ---
 
 # `better-colab` command reference
@@ -82,8 +82,12 @@ One controller per OS user owns the kernel connections. See
 | `controller start` | Elect or connect to the controller and return its handshake. |
 | `controller status` | Observe controller state without starting it. |
 | `controller stop [--force]` | Stop the controller. Refuses with `CONTROLLER_BUSY` while any execution is `created`, `queued`, `dispatching`, `running`, or `disconnected`. `--force` marks that work `unknown` with `output_complete=false` first. |
+| `controller check-state` | Require verified offline ownership and inspect a temporary database copy. |
+| `controller recover --output-dir DIR` | Preserve evidence and export quarantined candidates into a new directory. Never promote or resume recovered data. |
 
-All three accept `--format`.
+All accept `--format`. Forced shutdown signals workers before attempting
+journaling and still exits when persistence fails. Successful stop requires
+verified original-process exit; cleanup has a five-second total deadline.
 
 ## Sessions
 
@@ -96,11 +100,14 @@ and [recovery.md](recovery.md).
 Return the existing named session or allocate one. Accelerator names follow
 Colab (`T4`, `L4`, `G4`, `H100`, `A100`; `v5e1`, `v6e1`).
 
-### `session list`
+### `session list [--remote]`
 
 List durable sessions in the active profile after reconciling them against the
 authoritative assignment list. Server-absent rows are removed; a failed listing
 fails rather than reporting an empty result.
+
+`--remote` bypasses controller startup, local stores, and file logging.
+It returns allowlisted assignment metadata for emergency cleanup.
 
 ### `session status NAME`
 
@@ -114,11 +121,13 @@ seven health fields: `controller_alive`, `backend_alive`, `kernel_connected`,
 Execute a no-history nonce request through the kernel FIFO and require the
 matching reply, the exact nonce, and a matching idle. Default timeout 10 s.
 
-### `session stop NAME`
+### `session stop NAME | --endpoint ENDPOINT`
 
 Take a non-reconnecting lease, unassign the runtime, and remove the session
-row. Execution history and artifacts are retained. A server-side 404 counts as
-already stopped.
+row only after verifying remote absence. Execution history and artifacts are
+retained. `--endpoint` bypasses local bookkeeping and verifies exactly one
+explicit endpoint absent after unassignment; success reports
+`local_bookkeeping_updated=false`. Unconfirmed cleanup fails.
 
 ## Executions
 
@@ -280,3 +289,8 @@ the interactive ones take an exclusive session lease. Most accept
 The `colab` compatibility executable additionally provides
 `drivemount [--read-only]`, which requires browser consent in a user-visible
 terminal.
+
+Both executables support `sessions --remote` and `stop --endpoint ENDPOINT`
+without local state. Better Colab file commands resolve a private durable
+connection through the controller; text and JSON choose the same profile-scoped
+session. Compatibility `colab` file commands retain their legacy namespace.

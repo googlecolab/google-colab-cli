@@ -107,6 +107,8 @@ def create_app(
             "execution",
             "notebook",
             "session",
+            "sessions",
+            "stop",
         }:
             setup_logging(logtostderr)
 

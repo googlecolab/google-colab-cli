@@ -146,6 +146,38 @@ class SessionStopResult(PublicModel):
     stopped: bool
 
 
+class RemoteAssignment(PublicModel):
+    endpoint: str
+    variant: str | int | None = None
+    hardware: str | None = None
+    machine_shape: int | None = None
+
+
+class RemoteSessionListResult(PublicModel):
+    assignments: list[RemoteAssignment]
+
+
+class RemoteSessionStopResult(PublicModel):
+    wire_mandatory = ("local_bookkeeping_updated",)
+    endpoint: str
+    stopped: bool
+    local_bookkeeping_updated: bool = False
+
+
+class StateCheckResult(PublicModel):
+    integrity: list[str]
+    storage_failure_recorded: bool
+
+
+class StateRecoveryResult(PublicModel):
+    wire_mandatory = ("promoted", "lost_history_restored")
+    output_dir: str
+    candidate_sessions: int
+    quarantined_executions: int
+    promoted: bool = False
+    lost_history_restored: bool = False
+
+
 class SessionHealthResult(HealthResult):
     name: str
     endpoint: str

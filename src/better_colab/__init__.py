@@ -38,6 +38,11 @@ __all__ = [
     "SessionListResult",
     "SessionStopResult",
     "SessionSummary",
+    "RemoteAssignment",
+    "RemoteSessionListResult",
+    "RemoteSessionStopResult",
+    "StateCheckResult",
+    "StateRecoveryResult",
     "SourceProvenance",
 ]
 

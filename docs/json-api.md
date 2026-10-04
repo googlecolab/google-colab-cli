@@ -1,7 +1,7 @@
 ---
 title: JSON v1 and typed Python API
 version: 0.1.0
-last_updated: 2026-07-18
+last_updated: 2026-10-04
 ---
 
 # JSON v1 and typed API
@@ -63,7 +63,8 @@ The retained non-interactive flat commands continue to accept `--format json`
 where applicable. On `better-colab`, `new`, `sessions`, `status`, `stop`, and
 `install` now consume the same typed durable operations as their grouped
 counterparts. The optional `colab` surface keeps the direct compatibility
-adapters. Retained file and restart adapters remain compatibility operations.
+adapters. Better Colab file commands use a private controller connection RPC;
+compatibility file commands retain the legacy namespace.
 Text remains the default. JSON mode:
 
 - writes one envelope and no progress text to stdout;
@@ -109,3 +110,20 @@ assignment, execution-selection, and output-writeback behavior as the CLI.
 `wait_timed_out` field. Attached terminal batch failure exits 1 while
 status remains an exit-0 observation; wait timeout exits 124 without
 cancelling children.
+
+## Emergency cleanup and offline state models
+
+Public JSON remains schema 1; internal controller protocol 2 rejects version
+skew without replacing a live controller or falling back to local SQL.
+`ControllerStatus` includes instance identity and storage health independently
+of database access. Private connection credentials never enter public models.
+
+The typed client provides `list_remote_sessions()` returning
+`RemoteSessionListResult`, `stop_remote_endpoint(endpoint)` returning
+`RemoteSessionStopResult`, `controller_check_state()` returning
+`StateCheckResult`, and `controller_recover(output_dir)` returning
+`StateRecoveryResult`. Remote cleanup bypasses local state and controller
+startup. Successful endpoint stop always serializes
+`local_bookkeeping_updated=false`. Offline recovery always serializes
+`promoted=false` and `lost_history_restored=false`; its rows are quarantined
+candidates. See [recovery.md](recovery.md) for ownership and evidence rules.

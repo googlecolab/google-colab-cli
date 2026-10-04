@@ -376,6 +376,7 @@ def restart_kernel(
 
 
 def sessions_command(
+    remote: Annotated[bool, typer.Option("--remote")] = False,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -384,11 +385,13 @@ def sessions_command(
     """List all active sessions"""
     from colab_cli.common import state
 
-    if state.durable_wrappers:
+    if state.durable_wrappers or remote:
 
         def operation():
             with _client_from_cli_state() as client:
-                return client.list_sessions()
+                return (
+                    client.list_remote_sessions() if remote else client.list_sessions()
+                )
 
         _format_durable_operation(
             output_format,
@@ -531,6 +534,7 @@ def stop(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
     ] = None,
+    endpoint: Annotated[str | None, typer.Option("--endpoint")] = None,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -539,10 +543,20 @@ def stop(
     """Stop a session"""
     from colab_cli.common import state
 
-    if state.durable_wrappers:
+    if state.durable_wrappers or endpoint is not None:
 
         def operation():
             with _client_from_cli_state() as client:
+                if endpoint is not None:
+                    if session is not None:
+                        raise api_error(
+                            "ONE_TARGET_REQUIRED",
+                            "Choose exactly one session or endpoint",
+                            exit_code=ExitCode.USAGE,
+                            retryable=False,
+                            suggested_action="specify_one_target",
+                        )
+                    return client.stop_remote_endpoint(endpoint)
                 name = _durable_session_name(client, session)
                 return client.stop_session(name)
 

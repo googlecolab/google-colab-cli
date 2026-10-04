@@ -25,6 +25,15 @@ and is retained for attribution.
   journaling, enforces a five-second cleanup deadline, and verifies original
   process exit with Linux pidfds. Unknown cancellation is a conflict.
 
+### Added
+
+- Emergency `session list --remote` / `sessions --remote` and
+  `session stop --endpoint` / `stop --endpoint` bypass all local state and
+  verify remote cleanup without claiming local bookkeeping was updated.
+- Offline `controller check-state` and `controller recover --output-dir`
+  preserve original evidence and export quarantined candidates from copies.
+  Recovery never promotes data or claims lost idempotency history restored.
+
 ## [0.1.0] - 2026-09-09
 
 First release of the unofficial Better Colab fork. Runtime allocation,

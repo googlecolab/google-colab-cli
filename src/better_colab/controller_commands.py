@@ -104,3 +104,32 @@ def stop_command(
 
 def register(app: typer.Typer) -> None:
     app.add_typer(controller_app, name="controller")
+
+
+@controller_app.command(name="check-state")
+def check_state_command(
+    output_format: Annotated[str, typer.Option("--format")] = "text",
+) -> None:
+    """Inspect a copy of offline state while holding ownership locks."""
+    _format(
+        output_format,
+        BetterColabClient().controller_check_state,
+        lambda result: typer.echo(
+            f"Integrity: {', '.join(result.integrity)}; failure marker: {result.storage_failure_recorded}"
+        ),
+    )
+
+
+@controller_app.command(name="recover")
+def recover_command(
+    output_dir: Annotated[str, typer.Option("--output-dir")],
+    output_format: Annotated[str, typer.Option("--format")] = "text",
+) -> None:
+    """Preserve offline evidence and export quarantined candidates."""
+    _format(
+        output_format,
+        lambda: BetterColabClient().controller_recover(output_dir),
+        lambda result: typer.echo(
+            f"Exported candidates to {result.output_dir}; no state promoted; lost history is unverified."
+        ),
+    )
