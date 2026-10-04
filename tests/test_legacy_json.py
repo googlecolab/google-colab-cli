@@ -97,10 +97,13 @@ def test_compat_new_json_never_prints_progress_or_tokens(
     assert "Creating session" not in result.stdout
 
 
-def test_flat_ls_json_returns_sorted_structured_items(
-    mocker, mock_common_state
-):
+def test_flat_ls_json_returns_sorted_structured_items(mocker, mock_common_state):
     mock_common_state.store.get.return_value = MagicMock()
+    mocker.patch(
+        "better_colab.client.BetterColabClient._session_connection",
+        return_value=mock_common_state.store.get.return_value,
+    )
+    mock_common_state.store.get.return_value.name = "training"
     contents = mocker.patch("colab_cli.commands.files.ContentsClient").return_value
     contents.list_dir.return_value = {
         "type": "directory",
@@ -127,9 +130,16 @@ def test_flat_ls_json_returns_sorted_structured_items(
     }
 
 
-def test_flat_upload_json_maps_missing_local_file_to_not_found(mock_common_state):
+def test_flat_upload_json_maps_missing_local_file_to_not_found(
+    mock_common_state, mocker
+):
     mock_common_state.store.get.return_value = MagicMock()
 
+    mocker.patch(
+        "better_colab.client.BetterColabClient._session_connection",
+        return_value=mock_common_state.store.get.return_value,
+    )
+    mock_common_state.store.get.return_value.name = "training"
     result = runner.invoke(
         better_app,
         [

@@ -150,3 +150,25 @@ def test_upload_file(mock_request, client, tmp_path):
             "chunk": 1,
         },
     )
+
+
+@pytest.mark.parametrize("data", [b"123456789", b"12345678"])
+def test_large_upload_bounds_requests_and_finishes_chunk_protocol(
+    client, tmp_path, monkeypatch, data
+):
+    monkeypatch.setattr("colab_cli.contents.UPLOAD_CHUNK_BYTES", 4, raising=False)
+    local = tmp_path / "large.bin"
+    local.write_bytes(data)
+    calls = []
+    monkeypatch.setattr(
+        client,
+        "_request",
+        lambda method, path, **kwargs: calls.append(kwargs["json_data"]),
+    )
+    client.upload(str(local), "content/large.bin")
+    assert len(calls) >= 2
+    assert calls[0]["chunk"] == 1
+    assert calls[-1]["chunk"] == -1
+    pieces = [base64.b64decode(call["content"]) for call in calls]
+    assert b"".join(pieces) == data
+    assert max(map(len, pieces)) <= 4

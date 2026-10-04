@@ -30,6 +30,42 @@ from better_colab.legacy import (
 from colab_cli.contents import ContentsClient
 
 
+def _file_failure(error) -> str:
+    """Expose status only; transport exception strings can contain tokens."""
+    status = getattr(getattr(error, "response", None), "status_code", None)
+    if isinstance(status, int) and 100 <= status <= 599:
+        return f"Remote file operation failed (HTTP {status})"
+    return "Remote file operation failed"
+
+
+def _file_session(state, requested, json_output):
+    if getattr(state, "durable_wrappers", False):
+        from better_colab.durable_commands import _client_from_cli_state
+        from better_colab.errors import BetterColabError
+
+        try:
+            with _client_from_cli_state() as client:
+                connection = client._session_connection(requested)
+                return connection.name, connection
+        except BetterColabError as error:
+            if json_output:
+                emit_json_error(
+                    error.error.code,
+                    error.error.message,
+                    exit_code=error.exit_code,
+                    retryable=error.error.retryable,
+                    suggested_action=error.error.suggested_action,
+                )
+            typer.echo(error.error.message, err=True)
+            raise typer.Exit(int(error.exit_code))
+    name = (
+        resolve_json_session(state, requested)
+        if json_output
+        else state.resolve_session(requested)
+    )
+    return name, state.store.get(name)
+
+
 def ls(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
@@ -44,12 +80,7 @@ def ls(
     from colab_cli.common import state
 
     json_output = wants_json(output_format)
-    name = (
-        resolve_json_session(state, session)
-        if json_output
-        else state.resolve_session(session)
-    )
-    s = state.store.get(name)
+    name, s = _file_session(state, session, json_output)
     if not s:
         if json_output:
             emit_json_error(
@@ -109,12 +140,12 @@ def ls(
         if json_output:
             emit_json_error(
                 "FILE_OPERATION_FAILED",
-                str(e),
+                _file_failure(e),
                 exit_code=ExitCode.UNAVAILABLE,
                 retryable=True,
                 suggested_action="retry_file_operation",
             )
-        typer.echo(f"[colab] Error: {e}")
+        typer.echo(f"[colab] {_file_failure(e)}")
         raise typer.Exit(1)
 
 
@@ -132,12 +163,7 @@ def rm(
     from colab_cli.common import state
 
     json_output = wants_json(output_format)
-    name = (
-        resolve_json_session(state, session)
-        if json_output
-        else state.resolve_session(session)
-    )
-    s = state.store.get(name)
+    name, s = _file_session(state, session, json_output)
     if not s:
         if json_output:
             emit_json_error(
@@ -163,12 +189,12 @@ def rm(
         if json_output:
             emit_json_error(
                 "FILE_OPERATION_FAILED",
-                str(e),
+                _file_failure(e),
                 exit_code=ExitCode.UNAVAILABLE,
                 retryable=True,
                 suggested_action="retry_file_operation",
             )
-        typer.echo(f"[colab] Error: {e}")
+        typer.echo(f"[colab] {_file_failure(e)}")
         raise typer.Exit(1)
 
 
@@ -187,12 +213,7 @@ def upload(
     from colab_cli.common import state
 
     json_output = wants_json(output_format)
-    name = (
-        resolve_json_session(state, session)
-        if json_output
-        else state.resolve_session(session)
-    )
-    s = state.store.get(name)
+    name, s = _file_session(state, session, json_output)
     if not s:
         if json_output:
             emit_json_error(
@@ -240,12 +261,12 @@ def upload(
         if json_output:
             emit_json_error(
                 "UPLOAD_FAILED",
-                str(e),
+                _file_failure(e),
                 exit_code=ExitCode.UNAVAILABLE,
                 retryable=True,
                 suggested_action="retry_upload",
             )
-        typer.echo(f"[colab] Upload failed: {e}")
+        typer.echo(f"[colab] {_file_failure(e)}")
         raise typer.Exit(1)
 
 
@@ -268,12 +289,7 @@ def download(
     from colab_cli.common import state
 
     json_output = wants_json(output_format)
-    name = (
-        resolve_json_session(state, session)
-        if json_output
-        else state.resolve_session(session)
-    )
-    s = state.store.get(name)
+    name, s = _file_session(state, session, json_output)
     if not s:
         if json_output:
             emit_json_error(
@@ -310,12 +326,12 @@ def download(
         if json_output:
             emit_json_error(
                 "DOWNLOAD_FAILED",
-                str(e),
+                _file_failure(e),
                 exit_code=ExitCode.UNAVAILABLE,
                 retryable=True,
                 suggested_action="retry_download",
             )
-        typer.echo(f"[colab] Download failed: {e}")
+        typer.echo(f"[colab] {_file_failure(e)}")
         raise typer.Exit(1)
 
 
@@ -328,8 +344,7 @@ def edit(
     """Edit a file on a running Colab session"""
     from colab_cli.common import state
 
-    name = state.resolve_session(session)
-    s = state.store.get(name)
+    name, s = _file_session(state, session, False)
     if not s:
         typer.echo(f"[colab] Session '{name}' not found.")
         raise typer.Exit(1)
@@ -349,9 +364,12 @@ def edit(
 
         try:
             contents.download(remote_path, local_path)
-        except Exception:
-            # If download fails, assume file doesn't exist and start empty
+        except FileNotFoundError:
+            # Only a confirmed 404 permits creating a new file.
             pass
+        except Exception as error:
+            typer.echo(f"[colab] {_file_failure(error)}", err=True)
+            raise typer.Exit(1) from None
 
         hash_before = get_file_hash(local_path)
 
@@ -360,7 +378,11 @@ def edit(
         hash_after = get_file_hash(local_path)
 
         if hash_after != hash_before:
-            contents.upload(local_path, remote_path)
+            try:
+                contents.upload(local_path, remote_path)
+            except Exception as error:
+                typer.echo(f"[colab] {_file_failure(error)}", err=True)
+                raise typer.Exit(1) from None
             state.history.log_event(
                 name,
                 "file_operation",

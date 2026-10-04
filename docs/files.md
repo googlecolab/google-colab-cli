@@ -1,54 +1,54 @@
 ---
 title: File management
 version: 0.1.0
-last_updated: 2026-07-17
+last_updated: 2026-10-04
 ---
 
 # File management (`ls`, `rm`, `upload`, `download`, `edit`)
 
-## Overview
-File management on the Colab VM will be implemented using the Jupyter Contents API.
+Better Colab resolves every file command through one private, profile-scoped
+controller connection RPC. Text and JSON select the same durable session,
+including automatic selection when exactly one session exists. No command
+reads the durable database or falls back to legacy JSON. The compatibility
+`colab` executable retains its separate legacy namespace.
 
-## Approach
+The private connection contains the backend URL and runtime proxy token.
+Neither enters public results, representations, history, diagnostic logs, or
+exception messages. Malformed private responses and transport failures produce
+sanitized errors. File transfers run in the foreground through the Contents API,
+outside the controller's database lock.
 
-### 1. Listing Files (`colab ls`)
-- **API**: `GET /api/contents/<path>` (as seen in HAR L68181).
-- **Parameters**: 
-    - `authuser`: 0
-    - `colab-runtime-proxy-token`: <session_token>
-- **Response**: JSON with `content` field containing an array of directory entries.
-- **Display**: Pretty-print the list (similar to `ls -F` or a formatted table).
+## Contents API
 
-### 2. Uploading Files (`colab upload`)
-- **API**: `PUT /api/contents/<remote_path>` (as seen in HAR).
-- **Payload**: JSON body:
-    ```json
-    {
-      "name": "filename.txt",
-      "path": "path/filename.txt",
-      "type": "file",
-      "format": "text",
-      "content": "..."
-    }
-    ```
-- **Base64 Encoding**: Use `format: base64` for binary files.
-- **Progress**: Implement a simple progress bar for large uploads by chunking or providing status updates.
+Requests use the assigned backend URL plus `/api/contents/<path>`, with
+`authuser=0` and the private runtime proxy token. Paths are quoted while keeping
+slash separators. The runtime's `/content` directory is addressed as `content`.
 
-### 3. Downloading Files (`colab download`)
-- **API**: `GET /api/contents/<remote_path>?content=1` (as seen in HAR).
-- **Response**: JSON with `content` field.
-- **Handling**: Decodes content based on `format` (text or base64) and saves it locally.
+| Command | Request and behavior |
+| --- | --- |
+| `ls [PATH]` | GET; directory results list allowlisted name, type, and size fields. |
+| `rm PATH` | DELETE. |
+| `upload LOCAL REMOTE` | PUT file models with base64 content. |
+| `download REMOTE LOCAL` | GET with `content=1`; decode text or base64 into the local file. |
+| `edit REMOTE` | Download to a temporary file, open the local editor, compare SHA-256, and upload only changed contents. |
 
-### 4. Deleting Files (`colab rm`)
-- **API**: `DELETE /api/contents/<remote_path>`.
+A confirmed 404 permits `edit` to start an empty file. Authentication or
+transport failures abort before the editor opens. Upload failures also return
+sanitized errors rather than exposing authenticated transport URLs.
 
-### 5. Editing Files (`colab edit`)
-- **Approach**: Combines downloading the remote file, opening it in the user's `$EDITOR` locally, and subsequently uploading the changed file if modifications were made.
-- **State tracking**: Uses a SHA-256 hash to track file changes securely and deterministically between before and after the editor is invoked.
-- **Fallbacks**: Creates an empty local temporary file if the target file on the Colab runtime doesn't exist yet, essentially acting like `touch`.
+## Bounded uploads
 
-## Implementation Details
-- **Base URL**: The backend URL obtained during session assignment.
-- **Proxy Token**: The `colab-runtime-proxy-token` is required for each request.
-- **Error Handling**: Handle 404 (not found) and 403 (unauthorized).
-- **Large Files**: The Contents API might have limitations for very large files. If so, we'll implement a fallback via the kernel (streaming chunks).
+Uploads read at most two 8 MiB chunks at once. Multi-chunk files use Jupyter's
+large-file Contents protocol: `chunk=1` starts/overwrites the file, positive
+subsequent indexes append, and `chunk=-1` finishes the upload. A small file
+retains the single-request `chunk=1` behavior. The protocol was checked against
+[the Jupyter server implementation](https://github.com/jupyter-server/jupyter_server/blob/main/jupyter_server/services/contents/largefilemanager.py)
+and a live Colab two-chunk round trip before implementing the larger transfer.
+
+A failed transfer can leave a partial remote file. There is no automatic
+resume or transactional rename; repeating the upload starts from chunk 1.
+Downloads still consume the complete Contents response in memory.
+
+The two-CPU integration scenario verifies a 230,000,000-byte upload by size and
+SHA-256 inside the VM while another session executes and controller operations
+remain usable. Timings and limitations are recorded in [testing.md](testing.md).

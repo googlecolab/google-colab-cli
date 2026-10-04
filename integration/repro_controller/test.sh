@@ -48,6 +48,8 @@ print(
         separators=(",", ":"),
     )
 )
+client.stop()
+client.wait_until_stopped(timeout=6)
 PY
 
 execution_id="00000000-0000-4000-8000-000000000999"

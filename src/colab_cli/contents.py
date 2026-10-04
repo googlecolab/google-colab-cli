@@ -20,6 +20,8 @@ import requests
 from colab_cli.state import SessionState
 from colab_cli.utils import get_status_code
 
+UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024
+
 
 class ContentsClient:
     def __init__(self, session_state: SessionState):
@@ -55,7 +57,39 @@ class ContentsClient:
 
     def upload(self, local_path: str, remote_path: str):
         with open(local_path, "rb") as f:
-            content = f.read()
+            content = f.read(UPLOAD_CHUNK_BYTES)
+            following = f.read(UPLOAD_CHUNK_BYTES)
+            if following:
+                index = 1
+                while True:
+                    self._request(
+                        "PUT",
+                        remote_path,
+                        json_data={
+                            "name": remote_path.split("/")[-1],
+                            "path": remote_path,
+                            "type": "file",
+                            "format": "base64",
+                            "content": base64.b64encode(content).decode("ascii"),
+                            "chunk": index,
+                        },
+                    )
+                    content = following
+                    following = f.read(UPLOAD_CHUNK_BYTES)
+                    if not following:
+                        return self._request(
+                            "PUT",
+                            remote_path,
+                            json_data={
+                                "name": remote_path.split("/")[-1],
+                                "path": remote_path,
+                                "type": "file",
+                                "format": "base64",
+                                "content": base64.b64encode(content).decode("ascii"),
+                                "chunk": -1,
+                            },
+                        )
+                    index += 1
 
         b64_content = base64.b64encode(content).decode("ascii")
         filename = remote_path.split("/")[-1]

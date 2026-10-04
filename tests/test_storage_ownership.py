@@ -59,6 +59,41 @@ def test_profile_views_share_connection_and_lock(tmp_path):
         assert fresh.execute("SELECT endpoint FROM sessions").fetchone()[0] == "adc"
 
 
+def test_directory_setup_preserves_sqlite_lock_against_external_mode_change(tmp_path):
+    import subprocess
+    import sys
+
+    paths = StatePaths(tmp_path / "state", tmp_path / "run")
+    with DurableStore(paths=paths, profile=profile(tmp_path)) as store:
+        paths.ensure()
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "import sqlite3,sys; c=sqlite3.connect(sys.argv[1],timeout=.05); c.execute('PRAGMA journal_mode=DELETE'); c.close()",
+                str(paths.database),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=3,
+        )
+        assert child.returncode != 0
+        assert "database is locked" in child.stderr
+        store.upsert_session(
+            name="visible",
+            endpoint="e",
+            backend_url="https://vm",
+            runtime_token="secret",
+            hardware="CPU",
+        )
+    fresh = sqlite3.connect(paths.database)
+    try:
+        assert fresh.execute("SELECT name FROM sessions").fetchone()[0] == "visible"
+        assert fresh.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    finally:
+        fresh.close()
+
+
 def test_import_alias_rejected_before_opening_database(tmp_path):
     paths = StatePaths(tmp_path / "state", tmp_path / "run")
     alias = ProfileSpec.from_values(
@@ -159,13 +194,18 @@ def test_same_name_allocation_is_serialized_and_survives_disconnected_reply(
             }
 
         try:
-            first = asyncio.create_task(server._dispatch(request()))
+            from better_colab.controller_protocol import write_frame
+
+            _reader, writer = await asyncio.open_unix_connection(paths.socket)
+            await write_frame(writer, request())
             assert await asyncio.to_thread(entered.wait, 2)
+            writer.close()
+            await writer.wait_closed()
             second = asyncio.create_task(server._dispatch(request()))
             assert server._status()["controller_alive"]
             gate.set()
-            results = await asyncio.gather(first, second)
-            assert [r["endpoint"] for r in results] == ["e", "e"]
+            results = [await second]
+            assert results[0]["endpoint"] == "e"
             assert control.assign.call_count == 1
             assert "TOKEN-CANARY" not in repr(results)
         finally:
@@ -173,6 +213,79 @@ def test_same_name_allocation_is_serialized_and_survives_disconnected_reply(
             await server.close()
 
     asyncio.run(scenario())
+
+
+def test_slow_artifact_copy_releases_database_lock_and_pins_execution(
+    tmp_path, monkeypatch
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+
+    paths = StatePaths(tmp_path / "state", tmp_path / "run")
+    with DurableStore(paths=paths, profile=profile(tmp_path)) as store:
+        store.upsert_session(
+            name="s",
+            endpoint="e",
+            backend_url="https://vm",
+            runtime_token="secret",
+            hardware="CPU",
+        )
+        record = store.create_execution(
+            execution_id=str(uuid.uuid4()),
+            session_name="s",
+            source=b"pass",
+            provenance={"kind": "stdin"},
+            request={},
+        )
+        store.finalize_output(record.execution_id)
+        store.transition_execution(record.execution_id, ExecutionState.INTERRUPTED)
+        source = tmp_path / "artifact.bin"
+        source.write_bytes(b"artifact data")
+        opened, release = threading.Event(), threading.Event()
+        actual_open = Path.open
+
+        class SlowReader:
+            def __init__(self, stream):
+                self.stream = stream
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                self.stream.close()
+
+            def read(self, size):
+                opened.set()
+                assert release.wait(3)
+                return self.stream.read(size)
+
+        def slow_open(path, *args, **kwargs):
+            stream = actual_open(path, *args, **kwargs)
+            return SlowReader(stream) if path == source else stream
+
+        monkeypatch.setattr(Path, "open", slow_open)
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            copy = pool.submit(
+                store.create_artifact_from_file,
+                execution_id=record.execution_id,
+                source=source,
+                media_type="application/octet-stream",
+            )
+            try:
+                assert opened.wait(2)
+                assert (
+                    pool.submit(store.get_session, "s").result(timeout=1).endpoint
+                    == "e"
+                )
+                with pytest.raises(BetterColabError):
+                    pool.submit(
+                        store.prune_executions,
+                        before="2999-01-01T00:00:00+00:00",
+                        confirm=True,
+                    ).result(timeout=1)
+            finally:
+                release.set()
+            assert copy.result(timeout=2).byte_size == len(b"artifact data")
 
 
 def test_deleted_wal_blocks_apparently_successful_writes_across_restart(tmp_path):

@@ -25,6 +25,10 @@ and is retained for attribution.
   journaling, enforces a five-second cleanup deadline, and verifies original
   process exit with Linux pidfds. Unknown cancellation is a conflict.
 
+- Durable file commands resolve text and JSON through one private profile
+  connection RPC. Bounded 8 MiB Contents uploads support large files; `edit`
+  aborts on transport failures and private response errors remain sanitized.
+
 ### Added
 
 - Emergency `session list --remote` / `sessions --remote` and

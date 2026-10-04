@@ -1,7 +1,7 @@
 ---
 title: Testing and verification
 version: 0.1.0
-last_updated: 2026-09-09
+last_updated: 2026-10-04
 ---
 
 # Testing and verification
@@ -19,8 +19,9 @@ uv run python tools/package_plugin.py check         # plugin copies match the sk
 uv run bash integration/repro_<name>/test.sh        # one live scenario
 ```
 
-The pre-commit hook runs the full deterministic suite plus `ruff check` and
-`ruff format`. CI runs the suite on Python 3.12 and 3.13, lints, checks plugin
+The repository pre-commit configuration runs the full deterministic suite plus
+`ruff check` and `ruff format` when its hook is installed. This checkout has no
+active hook path; the required checks were run explicitly. CI runs the suite on Python 3.12 and 3.13, lints, checks plugin
 drift, builds both wheels, and installs the core wheel into a clean environment
 to exercise the exact private `jupyter-kernel-client==1.0.1` boundary.
 
@@ -256,6 +257,7 @@ perform itself.
 
 | Scenario | Covers |
 | --- | --- |
+| `integration/repro_controller_storage/test.sh` | Eight client processes across five simulated sessions with restart/idempotency checks, followed by two disposable CPU assignments and a concurrent 230 MB upload with emergency cleanup against unusable local state. |
 | `integration/repro_controller/test.sh` | Cold election/readiness and warm RPC and status-CLI latency; reports timing without CI thresholds. |
 | `integration/repro_durable_state/test.sh` | Durable SQLite state across CLI processes. |
 | `integration/repro_durable_execution/test.sh` | Silent proof, controlled exception exit/output, detached cross-process observation, idempotent retry, and persistent state across executions on one CPU runtime. |
@@ -281,4 +283,71 @@ requires, not a failure of the test.
 
 Release notes under [docs/releases/](releases/) record what was verified for
 each tagged version, against which commit, and on what date. The design
-documents describe guarantees; only release notes claim evidence.
+documents describe guarantees; testing notes and release notes record evidence.
+
+## Controller storage repair verification (2026-10-03–04)
+
+The deterministic suite passed **574 tests and five subtests** on CPython
+3.12.13. `ruff check .`, plugin drift checks, and both wheel builds passed.
+Both wheels were installed together in a clean temporary environment; typed
+recovery/cleanup imports, command discovery/help, and the pinned private
+`jupyter-kernel-client==1.0.1` interface passed smoke checks. Python 3.13 and
+non-Linux process-exit behavior were not exercised in this run.
+
+New regressions cover directory setup without database opens, shared connection
+and lock across profile views, alias rejection, deleted WAL handles and the
+persistent failure marker, concurrent same-name allocation after a real client
+socket disconnect, unknown cancellation, failed shutdown journaling and broken
+replies, original-process pidfd exit verification, durable-only file resolution,
+private response/transport canaries, offline ownership, preservation of evidence,
+missing/corrupt state, and export from a rebuilt native-salvage copy. A gated
+artifact reader proves that another storage operation proceeds while a copy is
+blocked and that pruning cannot remove its pinned execution.
+
+`integration/repro_controller_storage/stress.py` passed with eight real client
+processes, five simulated sessions, and 40 executions. After verified shutdown
+and restart, repeated idempotency keys produced zero new execution records;
+fresh SQLite connections observed all records and `integrity_check=ok`.
+Its fake transport exercises scheduling and storage, not the Colab service.
+The harness initially retained an offline SQLite connection because a connection
+context manager commits but does not close; explicitly closing it fixed the
+harness's exclusive-ownership conflict.
+
+The live CLI scenario allocated two disposable CPU assignments in isolated
+state. It verified Contents directory lookup and kernel readiness, overlapped a
+230,000,000-byte upload with execution on the other VM, and verified uploaded
+size and SHA-256 in the VM. Five session-list measurements were 715–1,577 ms;
+these include CLI startup and remote reconciliation, not just controller RPC.
+The overlap/verification phase took 129.78 s. Earlier single-body uploads
+returned HTTP 500; all assignments from those failed attempts were released.
+A direct two-chunk live probe succeeded before the bounded uploader was written.
+No captured HAR was available for this new chunk sequence; primary Jupyter
+source plus live Colab responses were used instead.
+
+After the successful run, both recorded endpoints were released through
+`--endpoint` while XDG state/runtime paths deliberately pointed to a regular
+file. Complete remote listing verified no assignments remained, and responses
+reported `local_bookkeeping_updated=false`. A later independent remote-list
+attempt failed because cached OAuth credentials required reauthentication;
+it returned a nonzero error and did not provide a new cleanup observation.
+No live allocations were made after the successful cleanup verification.
+
+Isolated `integration/repro_controller/test.sh` measurements:
+
+| Measurement | Result |
+| --- | --- |
+| Cold controller election/readiness | 224.469 ms |
+| Warm RPC p50 / p95, 100 samples | 0.078 / 0.125 ms |
+| Execution-status CLI p50 / p95, 50 samples | 107.717 / 115.152 ms |
+| Execution-status JSON bytes | 377 |
+
+These are observations from this machine, not portable latency guarantees.
+Offline recovery preserves evidence and exports candidates; none of these
+checks proves that already-lost rows or idempotency history can be reconstructed.
+
+The independent disposable WAL fault reproduced an invisible commit (two rows
+in the retained writer versus one in a fresh process) after an unrelated
+file-descriptor close and an external journal-mode change. A plain external
+reader did not reproduce it. The protected owner rejects that external mode
+change after directory setup. Mechanism and falsification evidence are in
+[the investigation record](../debug/controller-storage-ownership-20261004/README.md).

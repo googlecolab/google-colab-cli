@@ -37,7 +37,8 @@ observational wait timeout.
 protocol versions, byte/page limits, and at most 20 concise command schemas by
 default. `--cursor` reads the next stable page and `--limit` is bounded to
 1–100. Supplying a scoped name such as `execution.start` returns only that
-command. Drive commands are absent by construction.
+command. Compatibility Drive mounting is excluded; exact-scope `drive-auth`
+commands are discoverable.
 
 Cursors are versioned short strings. They are intentionally opaque at the
 public boundary: consumers persist and return them but never derive or edit
