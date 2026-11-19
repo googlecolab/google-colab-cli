@@ -601,9 +601,11 @@ def test_unlisted_endpoint_names_the_account(
 ):
     _listing(real_state, tmp_path, mocker, "other-ep")
     credentials = MagicMock(token=None, valid=False)
-    credentials.refresh.side_effect = lambda _: setattr(
-        credentials, "token", "cli-token"
-    )
+
+    def refresh_token(_request):
+        credentials.token = "cli-token"
+
+    credentials.refresh.side_effect = refresh_token
     real_state.client.session.credentials = credentials
     real_state.client.colab_domain = "https://colab.example.test"
     urlopen = mocker.patch("urllib.request.urlopen")
@@ -878,62 +880,89 @@ def _secret_record(kind: str) -> SessionState:
     return fresh_session(name, endpoint, attached).model_copy(update=secrets)
 
 
+def _assert_no_attach_secrets(result, tmp_path, listed=()):
+    secrets = ["wss://", "colab-runtime-proxy-token=", "Set-Cookie", "Cookie:"]
+    for ep in ["att-ep", "mine-ep", *listed]:
+        secrets.extend([f"token-{ep}", f"https://{ep}"])
+    for text in (result.output, (tmp_path / "colab.log").read_text()):
+        for secret in secrets:
+            assert secret not in text
+
+
 @pytest.mark.parametrize("argv", SECRET_ARGVS.values(), ids=SECRET_ARGVS)
 @pytest.mark.parametrize(
-    ("listed", "clash", "failure"),
+    ("listed", "failure"),
     [
-        (["att-ep"], None, None),
-        (["other-ep"], None, None),
-        (None, None, None),
-        (["att-ep"], None, _bad_status(404)),
-        (["att-ep"], ("stored", "endpoint"), None),
-        (["att-ep"], ("during-listing", "endpoint"), None),
-        (["att-ep"], ("stored", "name"), None),
-        (["att-ep"], ("during-listing", "name"), None),
-        (["att-ep"], ("stored", "attached-name"), None),
+        (["att-ep"], None),
+        (["other-ep"], None),
+        (["att-ep"], _bad_status(404)),
     ],
-    ids=[
-        "attached",
-        "unlisted",
-        "listing-error",
-        "no-ssh",
-        "cli-record",
-        "save-conflict",
-        "cli-name",
-        "save-conflict-by-name",
-        "attached-name",
-    ],
+    ids=["attached", "unlisted", "no-ssh"],
 )
 def test_attach_never_shows_or_logs_secrets(
-    real_state, tmp_path, mocker, ws_connect, listed, clash, failure, argv
+    real_state, tmp_path, mocker, ws_connect, listed, failure, argv
 ):
-    _listing(real_state, tmp_path, mocker, *(listed or []))
-    if listed is None:
-        use_guarded_client(real_state, mocker)
-    when, kind = clash or ("", "")
-    if when == "stored":
-        real_state.store.add(_secret_record(kind))
-    elif when:
-        real_req = real_state.client.session.request
-        real_state.client.session.request = lambda m, u, **k: (
-            (
-                StateStore(str(tmp_path / "sessions.json")).add(_secret_record(kind))
-                if u.endswith("/assignments")
-                else None
-            )
-            or real_req(m, u, **k)
-        )
+    _listing(real_state, tmp_path, mocker, *listed)
     ws_connect.side_effect = failure
     mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
 
     result = runner.invoke(app, argv)
 
-    secrets = ["wss://", "colab-runtime-proxy-token=", "Set-Cookie", "Cookie:"]
-    for ep in ["att-ep", "mine-ep", *(listed or [])]:
-        secrets.extend([f"token-{ep}", f"https://{ep}"])
-    for text in (result.output, (tmp_path / "colab.log").read_text()):
-        for secret in secrets:
-            assert secret not in text
+    _assert_no_attach_secrets(result, tmp_path, listed)
+
+
+@pytest.mark.parametrize("argv", SECRET_ARGVS.values(), ids=SECRET_ARGVS)
+def test_attach_listing_error_never_shows_or_logs_secrets(
+    real_state, tmp_path, mocker, ws_connect, argv
+):
+    _listing(real_state, tmp_path, mocker)
+    use_guarded_client(real_state, mocker)
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+
+    result = runner.invoke(app, argv)
+
+    _assert_no_attach_secrets(result, tmp_path)
+
+
+@pytest.mark.parametrize("argv", SECRET_ARGVS.values(), ids=SECRET_ARGVS)
+@pytest.mark.parametrize(
+    "kind",
+    ["endpoint", "name", "attached-name"],
+    ids=["cli-record", "cli-name", "attached-name"],
+)
+def test_attach_stored_clash_never_shows_or_logs_secrets(
+    real_state, tmp_path, mocker, ws_connect, kind, argv
+):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+    real_state.store.add(_secret_record(kind))
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+
+    result = runner.invoke(app, argv)
+
+    _assert_no_attach_secrets(result, tmp_path, ["att-ep"])
+
+
+@pytest.mark.parametrize("argv", SECRET_ARGVS.values(), ids=SECRET_ARGVS)
+@pytest.mark.parametrize(
+    "kind", ["endpoint", "name"], ids=["save-conflict", "save-conflict-by-name"]
+)
+def test_attach_listing_clash_never_shows_or_logs_secrets(
+    real_state, tmp_path, mocker, ws_connect, kind, argv
+):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+    real_req = real_state.client.session.request
+
+    def add_clash_before_request(method, url, **kwargs):
+        if url.endswith("/assignments"):
+            StateStore(str(tmp_path / "sessions.json")).add(_secret_record(kind))
+        return real_req(method, url, **kwargs)
+
+    real_state.client.session.request = add_clash_before_request
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+
+    result = runner.invoke(app, argv)
+
+    _assert_no_attach_secrets(result, tmp_path, ["att-ep"])
 
 
 @pytest.mark.parametrize(
