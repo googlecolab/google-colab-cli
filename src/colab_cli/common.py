@@ -28,8 +28,9 @@ from colab_cli.client import Client, Prod, RuntimeProxyInfo
 from colab_cli.history import HistoryLogger
 from colab_cli.state import (
     SessionState,
-    StateStore,
     SettingsStore,
+    StateStore,
+    StoreError,
     cli_command,
     make_private,
     private_opener,
@@ -342,6 +343,28 @@ class State:
 
 
 state = State()
+
+
+def update_matching_state(
+    name: str,
+    session: SessionState,
+    *,
+    log: Optional[logging.Logger] = None,
+) -> None:
+    """Saves ``session`` under ``name`` when its stored record matches.
+
+    Args:
+      name: Store key for the session record.
+      session: Updated ``SessionState`` to persist.
+      log: Logger for warnings if updating the store fails.
+    """
+    try:
+        state.store.update_matching(name, session)
+    except StoreError as e:
+        (log or logging.getLogger(__name__)).warning(
+            "Could not save session state: %s", e
+        )
+
 
 _SECRET_FIELD_PATTERN = r"(?:[\w-]*token|code|code_verifier|client_secret)"
 _SECRET_JSON_FIELD_PATTERN = rf"(?:{_SECRET_FIELD_PATTERN}|url)"

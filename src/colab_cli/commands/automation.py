@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import logging
 import os
 import sys
 import json
@@ -27,6 +28,7 @@ from colab_cli.auth import get_credentials
 from colab_cli.utils import get_status_code, open_url_in_browser, render_display_data
 
 _console = Console()
+logger = logging.getLogger(__name__)
 
 
 # Default execute() timeout for human-in-the-loop automations (auth /
@@ -125,7 +127,7 @@ def run_automation(
     path: str = None,
     timeout: Optional[float] = None,
 ):
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     s = state.get_session(name)
     runtime = ColabRuntime(s.url, s.token, session_name=s.name, history=state.history)
@@ -239,7 +241,7 @@ def run_automation(
             None,
             datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
         if op == "drivemount":
             state.history.log_event(
@@ -270,7 +272,7 @@ def run_automation(
                     sys.stderr.write(f"{ename}: {evalue}\n")
     finally:
         s.running = None
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
         runtime.stop()
 
 

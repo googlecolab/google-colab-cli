@@ -234,7 +234,7 @@ def run_command(
     so a single executable .py file can rent a GPU, run, and clean up after
     itself.
     """
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     script_args = script_args or []
     script_args, inline_env = _extract_env_args_from_script_args(script_args)
@@ -309,10 +309,7 @@ def run_command(
     cleanup_reason = "run_completed"
 
     def save_run_state(name: str, s: SessionState) -> None:
-        try:
-            state.store.update_matching(name, s)
-        except StoreError as e:
-            logger.warning("Could not save session state: %s", e)
+        update_matching_state(name, s, log=logger)
 
     def on_started(kid):
         s.kernel_id = kid

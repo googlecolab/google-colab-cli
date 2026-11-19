@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import logging
 import nbformat
 import os
 import re
@@ -28,6 +29,7 @@ from colab_cli.runtime import ColabRuntime
 from colab_cli.utils import handle_image, is_terminal_error, render_display_data
 
 _console = Console()
+logger = logging.getLogger(__name__)
 
 TITLE_REGEX = re.compile(r"^\s*#\s*@title\s+(.*)", re.MULTILINE)
 ENV_KEY_REGEX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -240,7 +242,7 @@ def exec_command(
     ] = None,
 ):
     """Execute code in a session"""
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     env_vars = _parse_env_vars(env)
     name = state.resolve_session(session)
@@ -275,11 +277,11 @@ def exec_command(
 
     def on_started(kid):
         s.kernel_id = kid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     def on_sess_started(sid):
         s.session_id = sid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     runtime = ColabRuntime(
         s.url,
@@ -307,7 +309,7 @@ def exec_command(
     try:
         is_nb = file and file.endswith(".ipynb")
         s.running = f"exec({file or 'stdin'})"
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
         for i, block in enumerate(code_blocks):
             code = _build_env_prelude(env_vars) + block["code"]
@@ -331,7 +333,7 @@ def exec_command(
                 identifier,
                 datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             )
-            state.store.add(s)
+            update_matching_state(name, s, log=logger)
 
             outputs = runtime.execute_code(
                 code,
@@ -355,7 +357,7 @@ def exec_command(
                 raise typer.Exit(cell_exit_code)
     finally:
         s.running = None
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
         runtime.stop()
         if file and file.endswith(".ipynb"):
             output_file = os.path.splitext(file)[0] + "_output.ipynb"
@@ -373,18 +375,18 @@ def repl(
     ] = None,
 ):
     """Start an interactive REPL"""
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     name = state.resolve_session(session)
     s = state.get_session(name)
 
     def on_started(kid):
         s.kernel_id = kid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     def on_sess_started(sid):
         s.session_id = sid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     runtime = ColabRuntime(
         s.url,
@@ -418,7 +420,7 @@ def repl(
             datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
         s.running = "repl(stdin)"
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
         try:
             outputs = runtime.execute_code(
                 code, output_hook=lambda o: display_output(o, output_image)
@@ -428,17 +430,17 @@ def repl(
             )
         finally:
             s.running = None
-            state.store.add(s)
+            update_matching_state(name, s, log=logger)
             runtime.stop()
     else:
         from colab_cli.repl import ColabREPL
 
         s.running = "repl"
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
         try:
             repl_inst = ColabREPL(
                 runtime,
-                session_name=s.name,
+                session_name=name,
                 history_logger=state.history,
                 output_image=output_image,
             )
@@ -446,7 +448,7 @@ def repl(
             repl_inst.run()
         finally:
             s.running = None
-            state.store.add(s)
+            update_matching_state(name, s, log=logger)
 
 
 def register(app: typer.Typer):

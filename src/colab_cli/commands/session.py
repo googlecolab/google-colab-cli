@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 import uuid
 from typing import Optional, Union
 
@@ -35,6 +36,8 @@ from colab_cli.commands.ssh_attach import no_runtime_message
 from colab_cli.utils import get_status_code
 from colab_cli.state import SessionState
 from colab_cli.runtime import ColabRuntime
+
+logger = logging.getLogger(__name__)
 
 
 def _hardware_label(accelerator: str) -> str:
@@ -280,18 +283,18 @@ def restart_kernel(
     ] = None,
 ):
     """Restart a session's kernel"""
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     name = state.resolve_session(session)
     s = state.get_session(name)
 
     def on_started(kid):
         s.kernel_id = kid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     def on_sess_started(sid):
         s.session_id = sid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     runtime = ColabRuntime(
         s.url,
