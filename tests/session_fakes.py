@@ -76,14 +76,18 @@ class AssignmentsSession(UnassignSession):
         if not url.endswith("/tun/m/assignments"):
             return super().request(method, url, **kwargs)
         self.requests.append((method, url))
-        info = {"token": "t", "tokenExpiresInSeconds": 3600}
+        info = {"tokenExpiresInSeconds": 3600}
         listed = [
             {
                 "accelerator": "NONE",
                 "endpoint": ep,
                 "variant": 0,
                 "machineShape": 0,
-                "runtimeProxyInfo": dict(info, url=f"https://{ep}"),
+                "runtimeProxyInfo": dict(
+                    info,
+                    token=f"token-{ep}",
+                    url=f"https://{ep}",
+                ),
             }
             for ep in self.endpoints
         ]
