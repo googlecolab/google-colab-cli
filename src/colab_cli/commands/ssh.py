@@ -495,10 +495,11 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
 def _proxy_command(session: SessionState, identity: Optional[str], mode: str) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
-    Re-invoked by the interactive shell in ``--proxy-mode``. The session
-    already exists by then, so it passes ``-s NAME`` and the identity, and
-    keeps a non-default global ``--auth`` or ``--config`` because the child is
-    a fresh CLI.
+    Re-invoked by the interactive shell in ``--proxy-mode``. It passes
+    ``--attach ENDPOINT`` for attached sessions (so a removed record cannot
+    trigger runtime creation) or ``-s NAME`` otherwise, along with the
+    identity and any non-default global ``--auth`` or ``--config`` because the
+    child is a fresh CLI.
     """
     from colab_cli.common import state
 
@@ -815,6 +816,37 @@ def _run_interactive_shell(
             _stop_session(s.name)
 
 
+def _run_attach(
+    attach: str,
+    *,
+    proxy_mode: bool,
+    session: Optional[str],
+    identity: Optional[str],
+    gpu: Optional[str],
+    tpu: Optional[str],
+    high_mem: bool,
+    rm: bool,
+    force: bool,
+    ssh_mode: str,
+) -> int:
+    """Validates attach options and bridges the proxy stream."""
+    ssh_attach.check_options(
+        proxy_mode=proxy_mode,
+        session=session,
+        gpu=gpu,
+        tpu=tpu,
+        high_mem=high_mem,
+        rm=rm,
+        force=force,
+    )
+    from colab_cli.common import state
+
+    with contextlib.redirect_stdout(sys.stderr):
+        s = ssh_attach.listed_session(attach)
+    save = functools.partial(state.store.add, s)
+    return _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
+
+
 def ssh(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
@@ -946,22 +978,20 @@ def ssh(
         typer.echo("[colab] --proxy-mode takes no command.", err=True)
         raise typer.Exit(code=2)
     if attach is not None:
-        ssh_attach.check_options(
-            proxy_mode=proxy_mode,
-            session=session,
-            gpu=gpu,
-            tpu=tpu,
-            high_mem=high_mem,
-            rm=rm,
-            force=force,
+        raise typer.Exit(
+            code=_run_attach(
+                attach,
+                proxy_mode=proxy_mode,
+                session=session,
+                identity=identity,
+                gpu=gpu,
+                tpu=tpu,
+                high_mem=high_mem,
+                rm=rm,
+                force=force,
+                ssh_mode=ssh_mode,
+            )
         )
-        from colab_cli.common import state
-
-        with contextlib.redirect_stdout(sys.stderr):
-            s = ssh_attach.listed_session(attach)
-        save = functools.partial(state.store.add, s)
-        code = _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
-        raise typer.Exit(code=code)
     if force and session is not None:
         from colab_cli.common import state
 
