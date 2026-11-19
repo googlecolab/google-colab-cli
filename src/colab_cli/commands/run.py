@@ -57,7 +57,7 @@ from colab_cli.commands.session import (
     resolve_runtime_options,
 )
 from colab_cli.runtime import ColabRuntime
-from colab_cli.state import SessionState, StoreError, cli_command
+from colab_cli.state import SessionState, StoreError, cli_command, hidden_note, shown
 from colab_cli.utils import is_terminal_error
 
 logger = logging.getLogger(__name__)
@@ -390,8 +390,9 @@ def run_command(
 
 def _retry_hint(name: str, endpoint: str, when: str) -> None:
     typer.echo(
-        f"[colab] Runtime '{endpoint}' may still be assigned; {when}, run"
-        f" {cli_command('stop', name)}.",
+        f"[colab] Runtime '{shown(endpoint, '<endpoint>')}' may still be"
+        f" assigned; {when}, run {cli_command('stop', name)}."
+        f"{hidden_note(endpoint, name)}",
         err=True,
     )
 

@@ -5,6 +5,14 @@ log:
 2026-12-02: `colab stop -s <target>` now falls back to `list_assignments()` and matches by server endpoint when `<target>` is not found in local state, allowing orphaned (`[?]`) assignments to be stopped directly (discussion #309).
 2026-12-01: Extracted `assign_runtime` in `session.py` (shared by `colab new` and `colab run`) to translate exhausted `HTTP 502/503/504` and `ReadTimeout` allocation failures into actionable CLI messages (including the browser Colab Terms of Service acceptance hint for first-time/newly entitled accounts, `colab sessions`, and `COLAB_CLI_REQUEST_TIMEOUT`) with exit code 1 instead of raw tracebacks (#273).
 2026-11-23: `colab stop -s <name>` now exits 1 when the named session does not exist (or has already vanished from the backend), delegating missing-session handling to `State.get_session` (#251).
+2026-11-19: Session names and endpoints from the store reach messages through
+  `shown()`, and suggested commands through `cli_command`: a value that is not
+  printable (`str.isprintable()`) appears as `<name>` or `<endpoint>`, and the
+  message says once that it cannot be shown, instead of echoing escape sequences
+  or a stripped name that could be another session. This covers the attach-clash
+  errors, the ssh-only and attached-runtime refusals, the listed-name refusal
+  and the `run` cleanup hint. A test checks that no source file formats a
+  session option into a command by hand.
 2026-11-18: `StateStore.save_attached` re-checks name and endpoint clashes by
   store key and record fields under `_lock_exclusive()`, refusing CLI clashes
   and attached sessions for other runtimes while preserving existing keys on

@@ -23,7 +23,7 @@ import typer
 
 from colab_cli.auth import token_info
 from colab_cli.client import Client, ListedAssignment, Prod
-from colab_cli.state import SessionState, cli_command
+from colab_cli.state import SessionState, cli_command, hidden_note, shown
 
 _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UNNAMED_ACCOUNT = "the account this CLI uses (see `colab whoami`)"
@@ -137,7 +137,9 @@ def refuse_listed_name(name: str) -> None:
 
     if any(a.endpoint == name for a in _list_runtimes(state.client)):
         attach = cli_command("ssh --proxy-mode", name, option="--attach")
-        raise _fail(f"'{name}' is one of your runtimes; use {attach}.")
+        raise _fail(
+            f"'{shown(name)}' is one of your runtimes; use {attach}.{hidden_note(name)}"
+        )
 
 
 def check_options(
