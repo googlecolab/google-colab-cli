@@ -302,7 +302,7 @@ def exec_command(
             typer.echo(
                 f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
             )
-            state.prune_session(name)
+            state.prune_session(name, attached=False)
             raise typer.Exit(1)
         raise e
 
@@ -405,7 +405,7 @@ def repl(
             typer.echo(
                 f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
             )
-            state.prune_session(name)
+            state.prune_session(name, attached=False)
             raise typer.Exit(1)
         raise e
 
