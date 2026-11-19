@@ -28,14 +28,15 @@ def _fail(message: str, code: int = 1) -> typer.Exit:
     return typer.Exit(code=code)
 
 
-def attach_session(endpoint: str) -> SessionState:
-    """Saves and returns an attached record for a listed runtime.
+def listed_session(endpoint: str) -> SessionState:
+    """Returns an unsaved attached record for a listed runtime.
 
     Args:
       endpoint: The runtime endpoint identifier from the account's listing.
 
     Returns:
-      The saved attached ``SessionState``.
+      An unsaved attached ``SessionState`` carrying the listed proxy URL,
+      token, accelerator, variant and machine shape.
 
     Raises:
       typer.Exit: Code 2 for a malformed endpoint; code 1 when the listing
@@ -55,14 +56,14 @@ def attach_session(endpoint: str) -> SessionState:
     if match is None:
         raise _fail(f"'{endpoint}' is not one of your runtimes.")
     info = match.runtime_proxy_info
-    record = SessionState(
+    return SessionState(
         name=endpoint,
         endpoint=endpoint,
         token=info.token,
         url=info.url,
         token_expires_at=info.expires_at(),
         accelerator=match.accelerator.value,
+        variant=match.variant.name,
+        machine_shape=match.machine_shape.name,
         attached=True,
     )
-    state.store.add(record)
-    return record

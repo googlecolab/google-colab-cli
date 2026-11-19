@@ -29,14 +29,22 @@ from session_fakes import (
 from typer.testing import CliRunner
 
 from colab_cli.cli import app
-from colab_cli.client import COLAB_CLIENT_AGENT_HEADER
+from colab_cli.client import (
+    Accelerator,
+    AssignmentVariant,
+    COLAB_CLIENT_AGENT_HEADER,
+    ListedAssignment,
+    RuntimeProxyInfo,
+    Shape,
+)
 from colab_cli.commands import execution
 from colab_cli.commands import ssh as ssh_module
-from colab_cli.state import StateStore
+from colab_cli.state import StateStore, StoreFileError
 
 runner = CliRunner()
 ATTACH_ARGV = tuple(shlex.split("colab ssh --proxy-mode --attach att-ep")[1:])
 CLI_AGENT = COLAB_CLIENT_AGENT_HEADER["value"]
+REAL_RESOLVE_PUBKEY = ssh_module._resolve_pubkey
 
 
 @pytest.fixture
@@ -81,6 +89,102 @@ def test_attach_bridges_a_listed_runtime(real_state, tmp_path, mocker, ws_connec
     assert record is not None
     assert record.attached is True
     assert record.token == "token-att-ep"
+
+
+def test_attach_saves_the_listed_variant_and_shape(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker)
+    listed = ListedAssignment(
+        accelerator=Accelerator.T4,
+        endpoint="att-ep",
+        variant=AssignmentVariant.GPU,
+        machineShape=Shape.HIGH_RAM,
+        runtimeProxyInfo=RuntimeProxyInfo(
+            token="t", tokenExpiresInSeconds=3600, url="https://att-ep"
+        ),
+    )
+    mocker.patch.object(real_state.client, "list_assignments", return_value=[listed])
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 0, result.output
+    record = real_state.store.get("att-ep")
+    assert record is not None
+    assert (record.variant, record.machine_shape) == (
+        AssignmentVariant.GPU.name,
+        Shape.HIGH_RAM.name,
+    )
+
+
+def _bad_status(status: int) -> websocket.WebSocketBadStatusException:
+    return websocket.WebSocketBadStatusException(
+        f"Handshake status {status}", status, resp_body=b""
+    )
+
+
+def _session_bytes(tmp_path) -> bytes | None:
+    path = tmp_path / "sessions.json"
+    return path.read_bytes() if path.exists() else None
+
+
+@pytest.mark.parametrize("records", [(), (ATT,)], ids=["new", "known"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        _bad_status(401),
+        _bad_status(403),
+        _bad_status(404),
+        _bad_status(502),
+        OSError("unreachable"),
+    ],
+    ids=["401", "403", "404", "502", "connect-error"],
+)
+def test_failed_handshake_leaves_the_store(
+    real_state, tmp_path, mocker, ws_connect, failure, records
+):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=records)
+    ws_connect.side_effect = failure
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 1
+    assert _session_bytes(tmp_path) == before
+    assert _requested(real_state) == ["assignments"]
+
+
+def test_missing_key_on_attach_leaves_the_store(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=(ATT,))
+    mocker.patch.object(ssh_module, "_resolve_pubkey", REAL_RESOLVE_PUBKEY)
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 2
+    assert _session_bytes(tmp_path) == before
+    ws_connect.assert_not_called()
+
+
+def test_on_connect_error_closes_websocket_without_bridging(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+    close = mocker.patch.object(websocket.WebSocket, "close")
+    bridge = mocker.patch.object(ssh_module, "_bridge_proxy_mode")
+    mocker.patch.object(
+        real_state.store,
+        "add",
+        side_effect=StoreFileError("sessions.json", "it is damaged"),
+    )
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 1
+    bridge.assert_not_called()
+    close.assert_called_once()
 
 
 @pytest.mark.parametrize("listed", [(), ("other-ep",)], ids=["none", "other"])
