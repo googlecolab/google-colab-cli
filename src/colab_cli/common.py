@@ -16,7 +16,6 @@ import contextlib
 import logging
 import os
 import re
-import shlex
 import sys
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
@@ -31,6 +30,7 @@ from colab_cli.state import (
     SessionState,
     StateStore,
     SettingsStore,
+    cli_command,
     make_private,
     private_opener,
 )
@@ -57,7 +57,7 @@ def exit_ssh_only(name: str, more: str = "") -> NoReturn:
     """
     typer.echo(
         f"[colab] Error: Session '{name}' uses a runtime the CLI did not"
-        f" create. Use it with `colab ssh -s {shlex.quote(name)}`{more}.",
+        f" create. Use it with {cli_command('ssh', name)}{more}.",
         err=True,
     )
     raise typer.Exit(1)
@@ -73,12 +73,10 @@ def exit_attached_runtime(name: str, attached_name: str) -> NoReturn:
     Raises:
       typer.Exit: Always exits with code 1.
     """
-    ssh_cmd = f"`colab ssh -s {shlex.quote(attached_name)}`"
-    stop_cmd = f"`colab stop -s {shlex.quote(name)}`"
     typer.echo(
         f"[colab] Error: Session '{name}' uses the same runtime as attached"
-        f" session '{attached_name}'. Use {ssh_cmd}, or remove '{name}' with"
-        f" {stop_cmd}.",
+        f" session '{attached_name}'. Use {cli_command('ssh', attached_name)},"
+        f" or remove '{name}' with {cli_command('stop', name)}.",
         err=True,
     )
     raise typer.Exit(1)
@@ -88,7 +86,7 @@ def _exit_only_attached(sessions: Mapping[str, SessionState]) -> NoReturn:
     attached = [n for n, s in sessions.items() if s.attached]
     first, *others = sorted(attached or sessions)
     also = f" (also attached: {', '.join(others)})" if others else ""
-    remove = f", or remove it with `colab stop -s {shlex.quote(first)}`"
+    remove = f", or remove it with {cli_command('stop', first)}"
     exit_ssh_only(first, remove + also)
 
 
@@ -184,7 +182,7 @@ class State:
         """
         record = self.store.get(name)
         if record is not None and record.attached:
-            remove = f", remove it with `colab stop -s {shlex.quote(name)}`"
+            remove = f", remove it with {cli_command('stop', name)}"
             exit_ssh_only(name, f"{remove}, or pick another name")
 
     def prune_session(self, name: str):

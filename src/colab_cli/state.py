@@ -16,6 +16,7 @@ import contextlib
 import errno
 import json
 import os
+import shlex
 import stat
 from datetime import datetime
 from typing import Dict, Optional, Tuple, Iterator, IO
@@ -80,6 +81,11 @@ def make_private(path: str) -> None:
         os.chmod(path, _OWNER_ONLY_MODE)
 
 
+def cli_command(verb: str, name: str) -> str:
+    """Returns a `colab VERB -s NAME` hint with the name shell-quoted."""
+    return f"`colab {verb} -s {shlex.quote(name)}`"
+
+
 class StoreError(Exception):
     """A session store problem that the CLI reports as an error message."""
 
@@ -92,12 +98,14 @@ class StoreFileError(StoreError):
 
 
 def _check_store_file(path: str, fd: int | None = None) -> None:
-    """Fails on POSIX unless `path` is a non-symlink file of this user (0600)."""
+    """Fails on POSIX unless `path` is a regular file of this user (0600)."""
     if os.name != "posix":
         return
     info = os.fstat(fd) if fd is not None else os.lstat(path)
     if stat.S_ISLNK(info.st_mode):
         raise StoreFileError(path, "it is a symbolic link")
+    if not stat.S_ISREG(info.st_mode):
+        raise StoreFileError(path, "it is not a regular file")
     if info.st_uid != os.getuid():
         raise StoreFileError(path, "it belongs to another user")
     if stat.S_IMODE(info.st_mode) != _OWNER_ONLY_MODE:
@@ -107,13 +115,19 @@ def _check_store_file(path: str, fd: int | None = None) -> None:
             raise StoreFileError(path, "it cannot be made private") from e
 
 
+_STORE_OPEN_FLAGS = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+
+
 def _store_opener(path: str, flags: int) -> int:
-    return private_opener(path, flags | getattr(os, "O_NOFOLLOW", 0))
+    return private_opener(path, flags | _STORE_OPEN_FLAGS)
 
 
 def _open_error(path: str, e: OSError) -> StoreFileError:
     if e.errno == errno.ELOOP:
         return StoreFileError(path, "it is a symbolic link")
+    with contextlib.suppress(OSError):
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return StoreFileError(path, "it is not a regular file")
     return StoreFileError(path, e.strerror or "it cannot be opened")
 
 
@@ -257,6 +271,8 @@ class StateStore(_LockedFileStore):
             return sessions.get(name)
 
     def remove(self, name: str):
+        if not os.path.lexists(self.path):
+            return
         with self._lock_exclusive() as f:
             sessions = self._load_raw(f)
             if name in sessions:

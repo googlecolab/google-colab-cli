@@ -22,6 +22,7 @@ from typing_extensions import Annotated
 
 from colab_cli import auto_update
 from colab_cli.auth import AuthProvider
+from colab_cli.client import AttachedRuntimeError
 from colab_cli.common import state, setup_logging
 from colab_cli.commands import (
     session,
@@ -33,6 +34,7 @@ from colab_cli.commands import (
     utility,
     usage,
 )
+from colab_cli.state import StoreError
 
 
 class AlphabeticalGroup(TyperGroup):
@@ -45,6 +47,13 @@ class AlphabeticalGroup(TyperGroup):
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         return sorted(super().list_commands(ctx))
+
+    def invoke(self, ctx: click.Context):
+        try:
+            return super().invoke(ctx)
+        except (StoreError, AttachedRuntimeError) as e:
+            typer.echo(f"[colab] Error: {e}", err=True)
+            raise typer.Exit(1)
 
 
 app = typer.Typer(
@@ -98,6 +107,9 @@ def callback(
     Colab CLI global configuration.
     """
     state.client_oauth_config = client_oauth_config
+    if config != state.config_path:
+        state._store = None
+        state._sessions = None
     state.config_path = config
     state.logtostderr = logtostderr
     state.auth_provider = auth
