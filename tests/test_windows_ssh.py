@@ -74,7 +74,8 @@ def test_proxy_command_launches_with_literal_arguments(
         "import json, sys; print(json.dumps(sys.argv[1:]))", encoding="utf-8"
     )
     monkeypatch.setattr(ssh.sys, "executable", windows_python)
-    command = ssh._proxy_command(SimpleNamespace(name=name), identity, "interactive")
+    session = SimpleNamespace(name=name, attached=False)
+    command = ssh._proxy_command(session, identity, "interactive")
     env = {**os.environ, "PYTHONPATH": str(tmp_path)}
     result = subprocess.run(
         command,
@@ -122,7 +123,9 @@ def test_proxy_command_survives_msys_ssh_shell(
         "import json, sys; print(json.dumps(sys.argv[1:]))", encoding="utf-8"
     )
     monkeypatch.setattr(ssh.sys, "executable", request.getfixturevalue(python_fixture))
-    command = ssh._proxy_command(SimpleNamespace(name=name), identity, "cmd")
+    command = ssh._proxy_command(
+        SimpleNamespace(name=name, attached=False), identity, "cmd"
+    )
     env = {**os.environ, "PYTHONPATH": str(tmp_path)}
     result = subprocess.run(
         [_git_bash(), "-c", f"exec {command}"],
@@ -157,7 +160,7 @@ def test_windows_openssh_starts_proxy(tmp_path, windows_python, monkeypatch):
     argv_file = tmp_path / "argv.json"
     monkeypatch.setattr(ssh.sys, "executable", windows_python)
     command = ssh._proxy_command(
-        SimpleNamespace(name="session with spaces"),
+        SimpleNamespace(name="session with spaces", attached=False),
         "C:\\SSH keys\\id_ed25519",
         "interactive",
     )

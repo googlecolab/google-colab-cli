@@ -46,6 +46,11 @@ def listed_session(endpoint: str) -> SessionState:
 
     if not _ENDPOINT_RE.fullmatch(endpoint):
         raise _fail(f"invalid endpoint {endpoint!r}.", code=2)
+    records = state.store.list().values()
+    known = next(
+        (s for s in records if s.endpoint == endpoint and s.attached is True),
+        None,
+    )
     client = state.client
     try:
         listed = client.list_assignments()
@@ -57,7 +62,7 @@ def listed_session(endpoint: str) -> SessionState:
         raise _fail(f"'{endpoint}' is not one of your runtimes.")
     info = match.runtime_proxy_info
     return SessionState(
-        name=endpoint,
+        name=known.name if known else endpoint,
         endpoint=endpoint,
         token=info.token,
         url=info.url,
