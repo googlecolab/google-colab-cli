@@ -24,6 +24,10 @@ Modes:
                                    WebSocket-stdio bridge for ``~/.ssh/config``.
 * ``colab ssh [-s S] -- CMD``      run CMD in ``/content`` on an existing
                                    session and exit with its status.
+* ``colab ssh --proxy-mode --attach ENDPOINT``
+                                   the same bridge for a runtime opened
+                                   elsewhere, such as a notebook's; it never
+                                   creates or stops that runtime.
 
 Every ``colab ssh`` flag also works in ``--proxy-mode``: with ``-s NAME`` the
 session is created if it does not exist (so a config host works on first
@@ -54,6 +58,7 @@ import uuid
 from colab_cli.auth import AuthProvider
 from colab_cli.client import COLAB_CLIENT_AGENT_HEADER
 from colab_cli.commands import execution
+from colab_cli.commands import ssh_attach
 from colab_cli.state import SessionState
 import typer
 from typing_extensions import Annotated
@@ -810,6 +815,24 @@ def ssh(
             ),
         ),
     ] = False,
+    attach: Annotated[
+        str | None,
+        typer.Option(
+            "--attach",
+            metavar="ENDPOINT",
+            help=(
+                "Attach --proxy-mode to a runtime you opened elsewhere (for "
+                "example a notebook), listed for the account this CLI uses. "
+                "Never creates or stops a runtime. A shell or -- CMD on an "
+                "attached session ignores agent, X11 and port forwarding, "
+                "Kerberos credential delegation, tunnel devices and "
+                "connection sharing from your ssh config; to forward ports "
+                "on purpose, give them to your own one-line ssh -o "
+                'ProxyCommand="colab ssh --proxy-mode --attach ENDPOINT" '
+                "command."
+            ),
+        ),
+    ] = None,
     identity: Annotated[
         Optional[str],
         typer.Option(
@@ -900,6 +923,14 @@ def ssh(
     if proxy_mode and cmd:
         typer.echo("[colab] --proxy-mode takes no command.", err=True)
         raise typer.Exit(code=2)
+    if attach is not None:
+        if not proxy_mode:
+            typer.echo("[colab] --attach needs --proxy-mode.", err=True)
+            raise typer.Exit(code=2)
+        with contextlib.redirect_stdout(sys.stderr):
+            s = ssh_attach.attach_session(attach)
+        code = _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode)
+        raise typer.Exit(code=code)
     if cmd:
         with contextlib.redirect_stdout(sys.stderr):
             s = _resolve_session(session)

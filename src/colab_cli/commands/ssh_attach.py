@@ -1,0 +1,68 @@
+# Copyright 2026 Google LLC
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Resolves ``colab ssh --attach`` to a runtime opened elsewhere."""
+
+import re
+
+import typer
+
+from colab_cli.state import SessionState
+
+_ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+
+
+def _fail(message: str, code: int = 1) -> typer.Exit:
+    typer.echo(f"[colab] Error: {message}", err=True)
+    return typer.Exit(code=code)
+
+
+def attach_session(endpoint: str) -> SessionState:
+    """Saves and returns an attached record for a listed runtime.
+
+    Args:
+      endpoint: The runtime endpoint identifier from the account's listing.
+
+    Returns:
+      The saved attached ``SessionState``.
+
+    Raises:
+      typer.Exit: Code 2 for a malformed endpoint; code 1 when the listing
+        fails or does not hold ``endpoint``.
+    """
+    from colab_cli.common import state
+
+    if not _ENDPOINT_RE.fullmatch(endpoint):
+        raise _fail(f"invalid endpoint {endpoint!r}.", code=2)
+    client = state.client
+    try:
+        listed = client.list_assignments()
+    except Exception as e:
+        kind = type(e).__name__
+        raise _fail(f"could not list your runtimes ({kind}).") from None
+    match = next((a for a in listed if a.endpoint == endpoint), None)
+    if match is None:
+        raise _fail(f"'{endpoint}' is not one of your runtimes.")
+    info = match.runtime_proxy_info
+    record = SessionState(
+        name=endpoint,
+        endpoint=endpoint,
+        token=info.token,
+        url=info.url,
+        token_expires_at=info.expires_at(),
+        accelerator=match.accelerator.value,
+        attached=True,
+    )
+    state.store.add(record)
+    return record

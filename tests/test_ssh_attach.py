@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from datetime import datetime, timedelta, timezone
+import shlex
 from urllib.parse import parse_qs, urlparse
 
 import pytest
@@ -34,6 +35,7 @@ from colab_cli.commands import ssh as ssh_module
 from colab_cli.state import StateStore
 
 runner = CliRunner()
+ATTACH_ARGV = tuple(shlex.split("colab ssh --proxy-mode --attach att-ep")[1:])
 CLI_AGENT = COLAB_CLIENT_AGENT_HEADER["value"]
 
 
@@ -51,8 +53,84 @@ def _listing(local_state, tmp_path, mocker, *endpoints, records=()):
     use_guarded_client(local_state, mocker, AssignmentsSession(*endpoints))
 
 
+def _requested(local_state):
+    return [url.split("/tun/m/")[-1] for _, url in local_state.client.session.requests]
+
+
 def _query(connect):
     return parse_qs(urlparse(connect.call_args.args[0]).query)
+
+
+def _store_files(tmp_path):
+    return sorted(p.name for p in tmp_path.glob("sessions*.json"))
+
+
+def test_attach_bridges_a_listed_runtime(real_state, tmp_path, mocker, ws_connect):
+    _listing(real_state, tmp_path, mocker, "other-ep", "att-ep")
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 0, result.output
+    assert urlparse(ws_connect.call_args.args[0]).netloc == "att-ep"
+    query = _query(ws_connect)
+    assert query["colab-runtime-proxy-token"] == ["token-att-ep"]
+    assert query["colab-client-agent"] == [CLI_AGENT, "ssh-mode-proxy", "ssh-attach"]
+    assert _requested(real_state) == ["assignments"]
+    assert _store_files(tmp_path) == ["sessions.json"]
+    record = real_state.store.get("att-ep")
+    assert record is not None
+    assert record.attached is True
+    assert record.token == "token-att-ep"
+
+
+@pytest.mark.parametrize("listed", [(), ("other-ep",)], ids=["none", "other"])
+def test_unlisted_endpoint_creates_nothing(
+    real_state, tmp_path, mocker, ws_connect, listed
+):
+    _listing(real_state, tmp_path, mocker, *listed)
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 1
+    assert "'att-ep' is not one of your runtimes" in result.output
+    ws_connect.assert_not_called()
+    assert _requested(real_state) == ["assignments"]
+    assert _store_files(tmp_path) == []
+
+
+def test_listing_error_creates_nothing(real_state, tmp_path, mocker, ws_connect):
+    real_state._store = StateStore(str(tmp_path / "sessions.json"))
+    use_guarded_client(real_state, mocker)
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 1
+    assert "could not list your runtimes (RuntimeError)" in result.output
+    assert "tun/m" not in result.output
+    ws_connect.assert_not_called()
+    assert _requested(real_state) == ["assignments"]
+    assert _store_files(tmp_path) == []
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["ssh", "--attach", "att-ep"],
+        ["ssh", "--attach", "att-ep", "--", "ls"],
+        ["ssh", "--proxy-mode", "--attach", "../att-ep"],
+    ],
+    ids=["no-proxy-mode", "command", "bad-endpoint"],
+)
+def test_attach_usage_errors_send_nothing(
+    real_state, tmp_path, mocker, ws_connect, argv
+):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 2, result.output
+    assert _requested(real_state) == []
+    ws_connect.assert_not_called()
 
 
 @pytest.mark.parametrize(
