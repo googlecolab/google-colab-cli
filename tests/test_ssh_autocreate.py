@@ -49,6 +49,7 @@ def _make_session(
     s.url = url
     s.token = token
     s.endpoint = endpoint
+    s.attached = False
     return s
 
 
@@ -381,11 +382,6 @@ def test_ssh_rm_proxy_removes_shared_attached_endpoint(
     mock_common_state, tmp_path, mocker
 ):
     store = StateStore(str(tmp_path / "sessions.json"))
-    store.add(
-        SessionState(
-            name="nb1", token="t", url="https://u", endpoint="ep1", attached=True
-        )
-    )
     store.add(SessionState(name="cli2", token="t", url="https://u", endpoint="ep1"))
     mock_common_state.store = store
     mock_common_state.resolve_session.side_effect = lambda name, **_: name
@@ -395,6 +391,22 @@ def test_ssh_rm_proxy_removes_shared_attached_endpoint(
     )
     mocker.patch("signal.signal", autospec=True)
     _patch_proxy(mocker)
+
+    def attach_during_bridge(*_, **__):
+        store.add(
+            SessionState(
+                name="nb1",
+                token="t",
+                url="https://u",
+                endpoint="ep1",
+                attached=True,
+            )
+        )
+        return 0
+
+    mocker.patch.object(
+        ssh_module, "_bridge_proxy_mode", side_effect=attach_during_bridge
+    )
 
     result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "cli2", "--rm"])
 

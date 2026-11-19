@@ -166,9 +166,14 @@ def _resolve_session(name: Optional[str]) -> SessionState:
     Raises:
       typer.Exit: If the session cannot be resolved (exit code 2).
     """
-    from colab_cli.common import state
+    from colab_cli.common import exit_attached_runtime, state
 
     resolved = state.resolve_session(name, allow_attached=True)
+    record = state.store.get(resolved)
+    if record is not None and record.attached is not True:
+        attached_name = state.store.attached_name_for_endpoint(record.endpoint)
+        if isinstance(attached_name, str):
+            exit_attached_runtime(resolved, attached_name)
     s = state.get_session(resolved, ignore_missing_session=True, allow_attached=True)
     if not s:
         typer.echo(
@@ -244,11 +249,12 @@ def _build_ws_url(session: SessionState, mode: str = _DEFAULT_SSH_MODE) -> str:
         mode = _DEFAULT_SSH_MODE
     parsed = urlparse(session.url)
     scheme = "wss" if parsed.scheme == "https" else "ws"
+    attach = "&colab-client-agent=ssh-attach" if session.attached is True else ""
     return (
         f"{scheme}://{parsed.netloc}{_SSH_PATH}"
         f"?colab-runtime-proxy-token={session.token}"
         f"&colab-client-agent={COLAB_CLIENT_AGENT_HEADER['value']}"
-        f"&colab-client-agent=ssh-mode-{mode}"
+        f"&colab-client-agent=ssh-mode-{mode}{attach}"
     )
 
 
@@ -290,7 +296,10 @@ def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
     Returns:
       A human-readable, actionable error message.
     """
-    snippet = body.decode("utf-8", errors="replace").strip()[:200]
+    snippet = "".join(
+        c if c.isprintable() else "?"
+        for c in body.decode("utf-8", errors="replace").strip()[:200]
+    )
     match status:
         case 400 if "missing pubkey" in snippet:
             message = (

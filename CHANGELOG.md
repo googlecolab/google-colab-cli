@@ -12,7 +12,7 @@ below corresponds to a tag of the same name.
 
 ### Changed
 
-- **ssh:** Every `colab ssh` WebSocket now sends `X-Colab-Client-Agent: colab-cli` and the query values `colab-client-agent=colab-cli` and `colab-client-agent=ssh-mode-<mode>`, where the mode is `interactive` for plain `colab ssh`, `cmd` for `colab ssh -- CMD`, and `proxy` otherwise.
+- **ssh:** Every `colab ssh` WebSocket now sends `X-Colab-Client-Agent: colab-cli` and the query values `colab-client-agent=colab-cli` and `colab-client-agent=ssh-mode-<mode>`, where the mode is `interactive` for plain `colab ssh`, `cmd` for `colab ssh -- CMD`, and `proxy` otherwise. An attached session also sends `colab-client-agent=ssh-attach`.
 - **ssh:** When the server rejects a connection with HTTP 429 and reports its
   SSH session limit, `colab ssh` now says the limit is reached (N of N sessions
   in use on the runtime) and that the limit depends on the Colab plan. A 429
@@ -31,9 +31,9 @@ below corresponds to a tag of the same name.
 - **sessions:** Attached sessions are ssh-only: commands other than
   `colab ssh`, `colab stop`, `colab sessions` and `colab status` refuse an
   attached session before any request and point to `colab ssh -s NAME`,
-  including `colab url`; commands that load an existing session and `colab url`
-  also refuse a CLI session whose runtime is attached and point to
-  `colab stop -s NAME`.
+  including `colab url`; commands that load an existing session, `colab url`
+  and `colab ssh` also refuse a CLI session whose runtime is attached and point
+  to `colab stop -s NAME`.
 - **sessions:** Without `-s`, the unique-session pick skips attached sessions,
   and when only attached sessions are stored (or remain after stale ones are
   pruned) it refuses and names `colab ssh -s NAME` and `colab stop -s NAME`, so
@@ -50,6 +50,8 @@ below corresponds to a tag of the same name.
   it ships in a new major version.
 
 ### Fixed
+
+- **ssh:** A failed `colab ssh` handshake prints the server's response body with each character that cannot be printed replaced by `?`, so escape sequences in it never reach the terminal.
 
 - **security:** The debug log now also masks the proxy `url` of each runtime in
   a logged runtime listing, as defense in depth: the runtime proxy token is the
