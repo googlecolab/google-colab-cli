@@ -423,7 +423,9 @@ def _stop_by_name(name: str, *, ignore_missing: bool) -> bool:
     ):
         _stopOne(name, record)
         return True
-    s = state.get_session(name, ignore_missing_session=ignore_missing)
+    s = state.get_session(
+        name, ignore_missing_session=ignore_missing, allow_attached=True
+    )
     if s is None:
         return False
     if _stopOne(name, s):
