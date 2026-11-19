@@ -46,6 +46,7 @@ from colab_cli.client import (
     Shape,
 )
 from colab_cli.commands import execution
+from colab_cli.commands import session as session_cmd
 from colab_cli.commands import ssh as ssh_module
 from colab_cli.commands import ssh_attach
 from colab_cli.runtime import ColabRuntime
@@ -314,41 +315,33 @@ def test_listing_error_creates_nothing(real_state, tmp_path, mocker, ws_connect)
     assert _store_files(tmp_path) == []
 
 
-@pytest.mark.parametrize("cmd", [[], ["--", "ls"]], ids=["shell", "command"])
-def test_attach_without_proxy_mode_is_refused(
-    real_state, tmp_path, mocker, ws_connect, cmd
-):
-    _listing(real_state, tmp_path, mocker, "att-ep", records=[CLI, ATT])
-    spawn = mocker.patch.object(ssh_module.subprocess, "call")
-    before = _session_bytes(tmp_path)
-
-    result = runner.invoke(app, ["ssh", "--attach", "att-ep", *cmd])
-
-    assert result.exit_code == 2
-    assert result.output == "[colab] --attach needs --proxy-mode.\n"
-    assert _requested(real_state) == []
-    spawn.assert_not_called()
-    ws_connect.assert_not_called()
-    assert _session_bytes(tmp_path) == before
+SHELL_AND_COMMAND = pytest.mark.parametrize(
+    "cmd", [[], ["--", "ls"]], ids=["shell", "command"]
+)
 
 
 @pytest.mark.parametrize(
     "argv",
     [
+        ["ssh", "--proxy-mode", "--attach", "att-ep", "--", "ls"],
         ["ssh", "--proxy-mode", "--attach", "../att-ep"],
+        ["ssh", "--attach", "../att-ep", "--", "ls"],
         [*ATTACH_ARGV, "-s", "att"],
         [*ATTACH_ARGV, "--gpu", "T4"],
         [*ATTACH_ARGV, "--tpu", "v5e1"],
         [*ATTACH_ARGV, "--high-mem"],
         [*ATTACH_ARGV, "--force"],
+        ["ssh", "--attach", "att-ep", "--force"],
+        ["ssh", "--attach", "att-ep", "--force", "--", "ls"],
     ],
-    ids=["bad-ep", "session", "gpu", "tpu", "high-mem", "force"],
+    ids=["p-cmd", "bad", "bad-cmd", "s", "gpu", "tpu", "ram", "f-p", "f-s", "f-c"],
 )
 def test_attach_takes_no_session_shape_or_force(
     real_state, tmp_path, mocker, ws_connect, argv
 ):
     _listing(real_state, tmp_path, mocker, "att-ep")
     kill_sshd = mocker.patch.object(ssh_module, "_killStaleSshd")
+    spawn = mocker.patch.object(ssh_module.subprocess, "call")
 
     result = runner.invoke(app, argv)
 
@@ -356,6 +349,98 @@ def test_attach_takes_no_session_shape_or_force(
     assert _requested(real_state) == []
     ws_connect.assert_not_called()
     kill_sshd.assert_not_called()
+    spawn.assert_not_called()
+
+
+def _child_of(ssh_call) -> list[str]:
+    proxy = next(a for a in ssh_call.args[0] if a.startswith("ProxyCommand="))
+    words = shlex.split(proxy.removeprefix("ProxyCommand="))
+    return words[words.index("colab_cli.cli") + 1 :]
+
+
+ATTACH_BRANCHES = {
+    "listed": (["att-ep"], [CLI], 7, 0),
+    "ssh-fails": (["att-ep"], [], 255, None),
+    "unlisted": (["other-ep"], [CLI], 1, None),
+    "listing-error": (None, [CLI], 1, None),
+    "stale-unlisted": (["other-ep"], [CLI, ("att-ep", "att-ep", True)], 1, None),
+    "stale-listing-error": (None, [CLI, ("att-ep", "att-ep", True)], 1, None),
+    "pruned": (["att-ep"], [CLI, ("att-ep", "att-ep", True)], 7, 0),
+    "pruned-ended": ([], [CLI, ("att-ep", "att-ep", True)], 7, 1),
+}
+
+
+@SHELL_AND_COMMAND
+@pytest.mark.parametrize("branch", ATTACH_BRANCHES)
+def test_attach_shell_and_command_only_list_runtimes(
+    real_state, tmp_path, mocker, branch, cmd
+):
+    listed, records, code, child_code = ATTACH_BRANCHES[branch]
+    pruned = branch.startswith("pruned")
+    _listing(real_state, tmp_path, mocker, *(listed or []), records=records)
+    if listed is None:
+        use_guarded_client(real_state, mocker)
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
+    mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
+    mocker.patch.object(websocket.WebSocket, "connect")
+    refusal = AssertionError("attach never creates a runtime")
+    mocker.patch.object(session_cmd, "new", side_effect=refusal)
+    mocker.patch.object(ssh_module, "_auto_create_session", side_effect=refusal)
+    guards = _block_other_traffic(mocker)
+    cli_record = real_state.store.get("cli")
+    before = _session_bytes(tmp_path)
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=code)
+    target = ["-s", "att-ep"] if pruned else ["--attach", "att-ep"]
+
+    result = runner.invoke(app, ["ssh", *target, *cmd])
+
+    assert result.exit_code == code, result.output
+    assert _session_bytes(tmp_path) == before
+    if code == 1:
+        spawn.assert_not_called()
+    else:
+        spawn.assert_called_once()
+        assert spawn.call_args.args[0][-1].endswith("; ls" if cmd else " -l")
+        child = _child_of(spawn.call_args)
+        mode = "cmd" if cmd else "interactive"
+        assert child == [*ATTACH_ARGV, "--colab-internal-mode", mode]
+        if child_code is not None:
+            if pruned:
+                real_state.store.remove("att-ep", attached=True)
+            real_state.client.session.endpoints = listed
+            assert runner.invoke(app, child).exit_code == child_code
+    assert _requested(real_state) == ["assignments"] * (2 if branch == "listed" else 1)
+    for guard in guards:
+        guard.assert_not_called()
+    assert real_state.store.get("cli") == cli_record
+
+
+@SHELL_AND_COMMAND
+def test_attach_shell_and_command_ignore_rm_once(real_state, tmp_path, mocker, cmd):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, ["ssh", "--attach", "att-ep", "--rm", *cmd])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("--rm ignored") == 1
+    spawn.assert_called_once()
+    assert unassigned_endpoints(real_state) == set()
+    assert _session_bytes(tmp_path) == before
+
+
+@SHELL_AND_COMMAND
+def test_bare_ssh_on_a_sole_attached_record_attaches(real_state, tmp_path, mocker, cmd):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+
+    result = runner.invoke(app, ["ssh", *cmd])
+
+    assert result.exit_code == 0, result.output
+    mode = "cmd" if cmd else "interactive"
+    assert _child_of(spawn.call_args) == [*ATTACH_ARGV, "--colab-internal-mode", mode]
+    assert _requested(real_state) == ["assignments"]
 
 
 def test_attach_ignores_rm(real_state, tmp_path, mocker, ws_connect):
@@ -728,9 +813,6 @@ def test_ssh_refuses_cli_session_sharing_an_attached_runtime(
     spawn.assert_not_called()
 
 
-SHELL_AND_COMMAND = pytest.mark.parametrize(
-    "cmd", [[], ["--", "ls"]], ids=["shell", "command"]
-)
 NO_FORWARDING = [
     item
     for opt in (
