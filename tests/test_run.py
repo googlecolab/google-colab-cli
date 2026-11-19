@@ -897,9 +897,10 @@ def test_teardown_skips_kernel_and_keeps_attached_record(
 
     assert result.exit_code == 0, result.output
     mock_runtime_class.return_value.stop.assert_called_once_with()
-    assert store.get("job1") is not None
+    mock_client.unassign.assert_not_called()
+    assert store.get("job1") is None
     assert store.get("nb1") is not None
-    assert "colab stop -s job1" in result.stderr
+    assert "Forgot session 'job1'; its runtime is attached" in result.stderr
 
 
 def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(

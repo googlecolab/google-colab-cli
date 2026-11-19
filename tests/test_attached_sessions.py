@@ -13,7 +13,9 @@
 # limitations under the License.
 
 from datetime import datetime, timedelta, timezone
+import json
 from types import MappingProxyType
+from unittest.mock import MagicMock
 
 import pytest
 import typer.main
@@ -198,7 +200,8 @@ def test_teardown_reads_attached_record_without_ssh_only_refusal(
     assert real_state.client.session.requests == []
     run_cmd.ColabRuntime.return_value.stop.assert_called_once_with()
     assert real_state.store.get("att").attached is True
-    assert real_state.store.get("job") is not None
+    assert real_state.store.get("job") is None
+    assert "Forgot session 'job'; its runtime is attached" in result.output
 
 
 PICK_COMMANDS = ("stop", *sorted(set(ATTACHED_REFUSED) - {"new", "run", "start"}))
@@ -376,3 +379,97 @@ def test_damaged_sessions_file_blocks_unassign_and_stop(real_state, tmp_path, mo
     assert real_state.client.session.requests == []
     session_cmd.ColabRuntime.assert_not_called()
     assert sessions_file.read_bytes() == before
+
+
+def test_teardown_never_reaches_attached_endpoint(real_state, mocker, capsys):
+    _seed_store(real_state, mocker, (ATT, SHARED), ("att-ep",))
+
+    cleanup_ok = run_cmd._teardown("cli2", fresh_session(*SHARED), reason="x")
+
+    assert cleanup_ok is True
+    assert unassigned_endpoints(real_state) == set()
+    run_cmd.ColabRuntime.assert_not_called()
+    assert real_state.store.get("cli2") is None
+    assert real_state.store.get("att").attached is True
+    err = capsys.readouterr().err
+    assert "Forgot session 'cli2'; its runtime is attached" in err
+    assert "Error" not in err
+
+
+def test_cleanup_forgets_an_ended_attached_runtime(real_state, tmp_path, mocker):
+    _seed_store(real_state, mocker, (CLI,), ("cli-ep",))
+    ended = fresh_session(*ATT)
+    ended.token_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+    real_state.store.add(ended)
+
+    cleanup_ok = run_cmd._teardown("att", fresh_session(*ATT), reason="x")
+
+    assert cleanup_ok is True
+    assert unassigned_endpoints(real_state) == set()
+    assert list(json.loads((tmp_path / "sessions.json").read_text())) == ["cli"]
+    run_cmd.ColabRuntime.assert_not_called()
+
+
+def test_cleanup_retry_hint_quotes_the_name(real_state, tmp_path, mocker, capsys):
+    real_state._store = StateStore(str(tmp_path / "sessions.json"))
+    record = fresh_session("my run", "my-ep", False)
+    real_state.store.add(record)
+    use_guarded_client(real_state, mocker)
+
+    cleanup_ok = run_cmd._teardown("my run", record, reason="script_exit")
+
+    assert cleanup_ok is True
+    assert "`colab stop -s 'my run'`" in capsys.readouterr().err
+
+
+def _fake_run_client(real_state, tmp_path):
+    real_state._store = StateStore(str(tmp_path / "sessions.json"))
+    client = real_state._client = MagicMock()
+    info = RuntimeProxyInfo(token="t", tokenExpiresInSeconds=3600, url="https://run-ep")
+    client.assign.return_value = MagicMock(endpoint="run-ep", runtime_proxy_info=info)
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
+    return client, script
+
+
+@pytest.mark.parametrize(("script_exit", "expected"), [("0", 1), ("7", 7)])
+def test_run_handles_damaged_sessions_file_during_cleanup(
+    real_state, tmp_path, script_exit, expected
+):
+    client, script = _fake_run_client(real_state, tmp_path)
+
+    def damage_while_running(*args, **kwargs):
+        (tmp_path / "sessions.json").write_text("not json")
+        return [{"output_type": "error", "ename": "SystemExit", "evalue": script_exit}]
+
+    run_cmd.ColabRuntime.return_value.execute_code.side_effect = damage_while_running
+
+    result = runner.invoke(app, ["run", str(script)])
+
+    assert result.exit_code == expected, result.output
+    assert result.output.count("[colab] Error:") == 1
+    assert "it is damaged" in result.output
+    assert "Runtime 'run-ep' may still be assigned" in result.output
+    assert "colab stop -s run-" in result.output
+    client.unassign.assert_not_called()
+
+
+@pytest.mark.parametrize(("script_exit", "expected"), [("0", 1), ("7", 7)])
+def test_run_handles_attached_runtime_refusal_during_cleanup(
+    real_state, tmp_path, script_exit, expected
+):
+    client, script = _fake_run_client(real_state, tmp_path)
+    client.unassign.side_effect = AttachedRuntimeError(
+        "Refusing to unassign 'run-ep': it is an attached runtime."
+    )
+    run_cmd.ColabRuntime.return_value.execute_code.return_value = [
+        {"output_type": "error", "ename": "SystemExit", "evalue": script_exit}
+    ]
+
+    result = runner.invoke(app, ["run", str(script)])
+
+    assert result.exit_code == expected, result.output
+    assert "Kept session 'run-" in result.output
+    assert "may still be assigned" not in result.output
+    names = list(json.loads((tmp_path / "sessions.json").read_text()))
+    assert len(names) == 1 and names[0].startswith("run-")

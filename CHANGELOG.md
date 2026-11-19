@@ -76,6 +76,11 @@ below corresponds to a tag of the same name.
 
 ### Fixed
 
+- **run:** `colab run` cleanup forgets a CLI session whose runtime is attached
+  instead of unassigning it, never unassigns an attached record, prints a
+  `colab stop -s NAME` retry hint and exits non-zero when a damaged
+  `sessions.json` stops cleanup, and keeps the record while exiting non-zero
+  when the client refuses to unassign an attached runtime.
 - **sessions:** The ProxyCommand that `colab ssh` starts for an attached session
   passes `--attach ENDPOINT`, so a record removed in between cannot make it
   create a runtime; it saves an attached record for that endpoint, named after
