@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import os
-from typing import Optional
+from typing import Any, Optional
 
 import click
 import typer
@@ -48,7 +48,19 @@ class AlphabeticalGroup(TyperGroup):
     def list_commands(self, ctx: click.Context) -> list[str]:
         return sorted(super().list_commands(ctx))
 
-    def invoke(self, ctx: click.Context):
+    def invoke(self, ctx: click.Context) -> Any:
+        """Invokes the resolved subcommand, formatting store errors on exit.
+
+        Args:
+          ctx: Click context for the command invocation.
+
+        Returns:
+          The return value of the invoked command.
+
+        Raises:
+          typer.Exit: With code 1 when a ``StoreError`` or
+            ``AttachedRuntimeError`` is raised.
+        """
         try:
             return super().invoke(ctx)
         except (StoreError, AttachedRuntimeError) as e:
