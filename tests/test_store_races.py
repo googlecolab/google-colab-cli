@@ -14,6 +14,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 import contextlib
+from datetime import datetime, timedelta, timezone
 import json
 import threading
 from unittest.mock import DEFAULT
@@ -81,21 +82,50 @@ def test_rm_reads_store_once_and_keeps_attached(
     assert saved is not None and saved.attached and saved.endpoint == concurrent[1]
 
 
+def test_prune_keeps_concurrent_attached_record(real_state, tmp_path, mocker):
+    store = _store_for(real_state, tmp_path, mocker)
+    expired = fakes.fresh_session(*JOB)
+    expired.token_expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    store.add(expired)
+    real_req = real_state.client.session.request
+
+    def attach_before_request(method, url, **kwargs):
+        StateStore(store.path).add(fakes.fresh_session("job", "nb-ep", True))
+        return real_req(method, url, **kwargs)
+
+    real_state.client.session.request = attach_before_request
+
+    assert real_state.get_session("job", ignore_missing_session=True) is None
+    saved = StateStore(store.path).get("job")
+    assert saved is not None and saved.attached and saved.endpoint == "nb-ep"
+
+
+def _install_pre_listing(local_state, mocker, write_fn):
+    write_fn()
+    mocker.patch.object(websocket.WebSocket, "connect")
+
+
+def _install_during_listing(local_state, mocker, write_fn):
+    def write_on_request(*_args, **_kwargs):
+        write_fn()
+        return DEFAULT
+
+    mocker.patch.object(
+        local_state.client.session,
+        "request",
+        wraps=local_state.client.session.request,
+        side_effect=write_on_request,
+    )
+    mocker.patch.object(websocket.WebSocket, "connect")
+
+
+def _install_during_handshake(local_state, mocker, write_fn):
+    mocker.patch.object(websocket.WebSocket, "connect", side_effect=write_fn)
+
+
 @pytest.mark.parametrize(
     "install",
-    [
-        lambda _s, m, w: (w(), m.patch.object(websocket.WebSocket, "connect")),
-        lambda s, m, w: (
-            m.patch.object(
-                s.client.session,
-                "request",
-                wraps=s.client.session.request,
-                side_effect=lambda *a, **k: w() or DEFAULT,
-            ),
-            m.patch.object(websocket.WebSocket, "connect"),
-        ),
-        lambda _s, m, w: m.patch.object(websocket.WebSocket, "connect", side_effect=w),
-    ],
+    [_install_pre_listing, _install_during_listing, _install_during_handshake],
     ids=["pre-listing", "listing", "handshake"],
 )
 @pytest.mark.parametrize(

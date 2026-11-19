@@ -39,8 +39,10 @@ below corresponds to a tag of the same name.
   are saved as an attached session in `sessions.json` only once a connection
   succeeds, so a failed handshake or missing key changes nothing. `-s`, `--gpu`,
   `--tpu`, `--high-mem` and `--force` are refused with `--attach`, `--force` is
-  refused on attached sessions, `--rm` is ignored, and an endpoint or name a CLI
-  session uses is refused in favor of `colab ssh -s NAME`. Handshake 401, 404,
+  refused on attached sessions, `--rm` is ignored, an endpoint or name a CLI
+  session uses is refused in favor of `colab ssh -s NAME`, and an endpoint that
+  an attached session of another runtime already uses as its name is refused
+  with `colab stop -s NAME`. Handshake 401, 404,
   429 and 502 failures on attached sessions give attach-specific advice without
   suggesting `colab new`, `colab stop` or `--force`. An `ssh` command or
   `Host` block of your own that runs `colab ssh --proxy-mode --attach` as its

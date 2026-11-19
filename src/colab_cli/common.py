@@ -191,8 +191,14 @@ class State:
             remove = f", remove it with {cli_command('stop', name)}"
             exit_ssh_only(name, f"{remove}, or pick another name")
 
-    def prune_session(self, name: str, attached: Optional[bool] = None):
-        """Removes a session from local state."""
+    def prune_session(self, name: str, attached: Optional[bool] = None) -> None:
+        """Removes a session from local state.
+
+        Args:
+          name: Session name to remove.
+          attached: When not None, only remove the stored record if its
+            ``attached`` flag matches this value.
+        """
         kw = {} if attached is None else {"attached": attached}
         self.store.remove(name, **kw)
         if self._sessions and name in self._sessions:
