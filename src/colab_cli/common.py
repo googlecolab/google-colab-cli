@@ -191,9 +191,10 @@ class State:
             remove = f", remove it with {cli_command('stop', name)}"
             exit_ssh_only(name, f"{remove}, or pick another name")
 
-    def prune_session(self, name: str):
+    def prune_session(self, name: str, attached: Optional[bool] = None):
         """Removes a session from local state."""
-        self.store.remove(name)
+        kw = {} if attached is None else {"attached": attached}
+        self.store.remove(name, **kw)
         if self._sessions and name in self._sessions:
             del self._sessions[name]
         self.history.log_event(name, "session_terminated", {"reason": "pruned"})
@@ -204,6 +205,7 @@ class State:
         *,
         ignore_missing_session: bool = False,
         allow_attached: bool = False,
+        record: Optional[SessionState] = None,
     ) -> Optional[SessionState]:
         """Load a session, refreshing its runtime proxy token if it's near expiry.
 
@@ -217,6 +219,8 @@ class State:
           ignore_missing_session: Return None instead of exiting when missing.
           allow_attached: Allow loading attached sessions and CLI records
             whose endpoint is attached (for ``ssh``, ``stop``, and teardown).
+          record: Optional pre-loaded ``SessionState`` to avoid re-reading the
+            store.
 
         Returns:
           The loaded ``SessionState``, or None when missing and
@@ -226,7 +230,7 @@ class State:
           typer.Exit: With code 1 if missing (and not ignored) or refused as
             ssh-only.
         """
-        s = self.store.get(name)
+        s = record if record is not None else self.store.get(name)
         if s and not allow_attached:
             refuse_attached_session(self.store, name, s)
         if s and (
@@ -236,9 +240,10 @@ class State:
             by_endpoint = {a.endpoint: a for a in self.client.list_assignments()}
             if s.endpoint in by_endpoint:
                 _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
-                self.store.add(s)
+                self.store.update_matching(name, s)
             else:
-                self.prune_session(name)
+                kind = s.attached if isinstance(s.attached, bool) else None
+                self.prune_session(name, kind)
                 s = None
 
         if s is None and not ignore_missing_session:
@@ -271,11 +276,11 @@ class State:
         pruned = 0
         for name, s in list(self._sessions.items()):
             if s.endpoint not in by_endpoint:
-                self.prune_session(name)
+                self.prune_session(name, attached=s.attached is True)
                 pruned += 1
             else:
                 _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
-                self.store.add(s)
+                self.store.update_matching(name, s)
 
         if pruned > 0:
             typer.echo(f"[colab] Pruned {pruned} stale local session(s).")

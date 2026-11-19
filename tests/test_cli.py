@@ -405,7 +405,7 @@ def test_cli_session_resolution(mock_store, mock_common_state):
 
     result = runner.invoke(app, ["stop"])
     assert result.exit_code == 0
-    mock_store.remove.assert_called_with("unique-session")
+    mock_store.remove.assert_called_with("unique-session", attached=False)
 
 
 def test_cli_stop(mock_client, mock_store, mock_common_state):
@@ -419,7 +419,7 @@ def test_cli_stop(mock_client, mock_store, mock_common_state):
     assert result.exit_code == 0
 
     mock_client.unassign.assert_called_with("e1")
-    mock_store.remove.assert_called_with("s1")
+    mock_store.remove.assert_called_with("s1", attached=False)
 
 
 def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
@@ -524,7 +524,10 @@ def test_cli_stop_all(mock_client, mock_store, mock_common_state):
     assert result.exit_code == 0
     assert "Stopped 2 session(s)" in result.output
     assert mock_client.unassign.call_args_list == [call("e1"), call("e2")]
-    assert mock_store.remove.call_args_list == [call("s1"), call("s2")]
+    assert mock_store.remove.call_args_list == [
+        call("s1", attached=False),
+        call("s2", attached=False),
+    ]
 
 
 def test_cli_stop_all_no_sessions(mock_common_state):
