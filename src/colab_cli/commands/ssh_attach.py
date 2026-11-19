@@ -113,7 +113,6 @@ def no_runtime_message(client: Client | None, endpoint: str | None = None) -> st
 
 def check_options(
     *,
-    proxy_mode: bool,
     session: str | None,
     gpu: str | None,
     tpu: str | None,
@@ -122,9 +121,6 @@ def check_options(
     force: bool = False,
 ) -> None:
     """Refuses ``colab ssh`` options that ``--attach`` cannot honor."""
-    if not proxy_mode:
-        typer.echo("[colab] --attach needs --proxy-mode.", err=True)
-        raise typer.Exit(code=2)
     if session is not None or gpu or tpu or high_mem or force:
         typer.echo(
             "[colab] --attach names the runtime itself; it takes no -s, "

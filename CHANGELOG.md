@@ -30,9 +30,9 @@ below corresponds to a tag of the same name.
 
 ### Added
 
-- **ssh:** `colab ssh --proxy-mode --attach ENDPOINT` bridges to a runtime
-  opened elsewhere, such as a notebook, so an `~/.ssh/config` host can use
-  `ProxyCommand colab ssh --proxy-mode --attach <endpoint>`. The endpoint must
+- **ssh:** `colab ssh --attach ENDPOINT` connects to a runtime opened
+  elsewhere, such as a notebook (interactive shell in `/content`, `-- CMD`, or
+  `--proxy-mode` bridge). The endpoint must
   be listed for the CLI's account (an unlisted endpoint is an error that names
   the CLI's account), and `--attach` never creates, stops or unassigns a
   runtime. The listed proxy URL, token, variant and machine shape

@@ -24,12 +24,14 @@ Modes:
                                    WebSocket-stdio bridge for ``~/.ssh/config``.
 * ``colab ssh [-s S] -- CMD``      run CMD in ``/content`` on an existing
                                    session and exit with its status.
+* ``colab ssh --attach ENDPOINT [-- CMD]``
+                                   a shell, or CMD, on a runtime opened
+                                   elsewhere, such as a notebook's.
 * ``colab ssh --proxy-mode --attach ENDPOINT``
-                                   the same bridge for a runtime opened
-                                   elsewhere, such as a notebook's; it never
-                                   creates or stops that runtime.
+                                   the bridge for such a runtime.
 
-Every ``colab ssh`` flag also works in ``--proxy-mode``: with ``-s NAME`` the
+The two ``--attach`` forms never create or stop that runtime. Every
+``colab ssh`` flag also works in ``--proxy-mode``: with ``-s NAME`` the
 session is created if it does not exist (so a config host works on first
 connect), ``--gpu/--tpu`` pick the accelerator for that auto-created runtime,
 and ``--rm`` stops the runtime when you disconnect. ``--attach`` is the
@@ -875,10 +877,10 @@ def _run_attach(
     rm: bool,
     force: bool,
     ssh_mode: str,
+    cmd: Optional[list[str]],
 ) -> int:
-    """Validates attach options and bridges the proxy stream."""
+    """Validates attach options and runs the shell, command, or bridge."""
     ssh_attach.check_options(
-        proxy_mode=proxy_mode,
         session=session,
         gpu=gpu,
         tpu=tpu,
@@ -890,6 +892,10 @@ def _run_attach(
 
     with contextlib.redirect_stdout(sys.stderr):
         s = ssh_attach.listed_session(attach)
+    if cmd:
+        return _run_remote_command(s, identity, cmd)
+    if not proxy_mode:
+        return _run_interactive_shell(s, identity, created=False, rm=False)
     save = functools.partial(state.store.save_attached, s)
     return _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
 
@@ -917,9 +923,10 @@ def ssh(
             "--attach",
             metavar="ENDPOINT",
             help=(
-                "Attach --proxy-mode to a runtime you opened elsewhere (for "
-                "example a notebook), listed for the account this CLI uses. "
-                "Never creates or stops a runtime. A shell or -- CMD on an "
+                "Connect to a runtime you opened elsewhere (for example a "
+                "notebook), listed for the account this CLI uses: a shell, "
+                "-- CMD or --proxy-mode. Never creates or stops a runtime. "
+                "A shell or -- CMD on an "
                 "attached session ignores agent, X11 and port forwarding, "
                 "Kerberos credential delegation, tunnel devices and "
                 "connection sharing from your ssh config; to forward ports "
@@ -1015,9 +1022,9 @@ def ssh(
     --proxy-mode it is a ProxyCommand-compatible WebSocket-stdio bridge; every
     flag above still applies (``-s NAME`` creates the session if missing,
     ``--gpu/--tpu`` set its accelerator, ``--rm`` stops it on disconnect),
-    except with ``--attach ENDPOINT``, which bridges to a runtime opened
-    elsewhere, takes no ``-s``, ``--gpu``, ``--tpu``, ``--high-mem`` or
-    ``--force``, and never stops the runtime.
+    except with ``--attach ENDPOINT``, which connects to a runtime opened
+    elsewhere (a shell, ``-- CMD`` or the bridge), takes no ``-s``, ``--gpu``,
+    ``--tpu``, ``--high-mem`` or ``--force``, and never stops the runtime.
     With ``-- CMD`` it runs CMD in ``/content`` on an existing session and
     exits with its status, using a PTY only when stdin and stdout are terminals.
     """
@@ -1037,6 +1044,7 @@ def ssh(
                 rm=rm,
                 force=force,
                 ssh_mode=ssh_mode,
+                cmd=cmd,
             )
         )
     if force and session is not None:
