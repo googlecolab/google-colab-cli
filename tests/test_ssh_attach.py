@@ -24,6 +24,7 @@ from session_fakes import (
     SHARED,
     AssignmentsSession,
     fresh_session,
+    unassigned_endpoints,
     use_guarded_client,
 )
 from typer.testing import CliRunner
@@ -51,6 +52,7 @@ REAL_RESOLVE_PUBKEY = ssh_module._resolve_pubkey
 def ws_connect(mocker):
     mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
     mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
+    mocker.patch.object(ssh_module, "_run_interactive_ssh", return_value=0)
     return mocker.patch.object(websocket.WebSocket, "connect")
 
 
@@ -185,6 +187,81 @@ def test_on_connect_error_closes_websocket_without_bridging(
     assert result.exit_code == 1
     bridge.assert_not_called()
     close.assert_called_once()
+
+
+def test_attach_refreshes_the_known_record(real_state, tmp_path, mocker, ws_connect):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 0, result.output
+    assert list(real_state.store.list()) == ["att"]
+    refreshed = real_state.store.get("att")
+    assert refreshed is not None
+    assert refreshed.token == "token-att-ep"
+
+
+def _child_argv(mode: str) -> list[str]:
+    argv = shlex.split(ssh_module._proxy_command(fresh_session(*ATT), None, mode))
+    return argv[argv.index("colab_cli.cli") + 1 :]
+
+
+def test_child_of_a_pruned_record_listed_saves_attached_record(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+    child = _child_argv("cmd")
+
+    result = runner.invoke(app, child)
+
+    assert "-s" not in child
+    assert result.exit_code == 0, result.output
+    assert _requested(real_state) == ["assignments"]
+    assert _query(ws_connect)["colab-client-agent"] == [
+        CLI_AGENT,
+        "ssh-mode-cmd",
+        "ssh-attach",
+    ]
+    saved = real_state.store.list()
+    assert {k: s.endpoint for k, s in saved.items()} == {"att-ep": "att-ep"}
+    assert saved["att-ep"].attached is True
+
+
+def test_child_of_a_pruned_record_ended_fails_without_connecting(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker)
+    child = _child_argv("cmd")
+
+    result = runner.invoke(app, child)
+
+    assert "-s" not in child
+    assert result.exit_code == 1
+    assert _requested(real_state) == ["assignments"]
+    ws_connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("argv", "remaining"),
+    [
+        (["stop", "-s", "att-ep"], []),
+        (["ssh", "--proxy-mode", "--rm", "-s", "att-ep"], []),
+        (["ssh", "--rm", "-s", "att-ep"], ["att-ep"]),
+    ],
+    ids=["stop", "proxy-rm", "interactive-rm"],
+)
+def test_attached_runtime_outlives_stop_and_rm(
+    real_state, tmp_path, mocker, ws_connect, argv, remaining
+):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+    assert runner.invoke(app, list(ATTACH_ARGV)).exit_code == 0
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 0, result.output
+    assert unassigned_endpoints(real_state) == set()
+    assert list(real_state.store.list()) == remaining
+    assert _store_files(tmp_path) == ["sessions.json"]
 
 
 @pytest.mark.parametrize("listed", [(), ("other-ep",)], ids=["none", "other"])

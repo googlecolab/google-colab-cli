@@ -70,6 +70,10 @@ below corresponds to a tag of the same name.
 
 ### Fixed
 
+- **sessions:** The ProxyCommand that `colab ssh` starts for an attached session
+  passes `--attach ENDPOINT`, so a record removed in between cannot make it
+  create a runtime; it saves an attached record for that endpoint, named after
+  the endpoint.
 - **ssh:** A failed `colab ssh` handshake prints the server's response body
   with each character that cannot be printed replaced by `?`, so escape
   sequences in it never reach the terminal.

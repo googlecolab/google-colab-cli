@@ -305,7 +305,9 @@ def test_ssh_resolves_attached_session(real_state, mocker, args):
     assert result.exit_code == 0, result.output
     ssh_call.assert_called_once()
     ssh_args = ssh_call.call_args.args[0]
-    assert any(arg.startswith("ProxyCommand=") and "-s att" in arg for arg in ssh_args)
+    assert any(
+        arg.startswith("ProxyCommand=") and "--attach att-ep" in arg for arg in ssh_args
+    )
 
 
 @pytest.mark.parametrize("command", ["status", "sessions"])

@@ -512,7 +512,10 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
         argv += ["--auth", state.auth_provider.value]
     if state.config_path:
         argv += ["--config", path_arg(os.path.abspath(state.config_path))]
-    argv += ["ssh", "--proxy-mode", "-s", session.name]
+    if session.attached is True:
+        argv.extend(["ssh", "--proxy-mode", "--attach", session.endpoint])
+    else:
+        argv.extend(["ssh", "--proxy-mode", "-s", session.name])
     if identity:
         argv += ["--identity", path_arg(identity)]
     argv += ["--colab-internal-mode", mode]
