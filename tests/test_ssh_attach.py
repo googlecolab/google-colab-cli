@@ -50,7 +50,7 @@ from colab_cli.commands import session as session_cmd
 from colab_cli.commands import ssh as ssh_module
 from colab_cli.commands import ssh_attach
 from colab_cli.runtime import ColabRuntime
-from colab_cli.state import StateStore, StoreFileError
+from colab_cli.state import SessionState, StateStore, StoreFileError
 
 runner = CliRunner()
 ATTACH_ARGV = tuple(shlex.split("colab ssh --proxy-mode --attach att-ep")[1:])
@@ -719,29 +719,76 @@ def test_attached_session_gets_generic_advice_on_other_statuses(
     assert result.output == f"[colab] {generic}\n"
 
 
+SECRET_RECORDS = {
+    "endpoint": ("mine", "att-ep", False),
+    "name": ("att-ep", "mine-ep", False),
+    "attached-name": ("att-ep", "mine-ep", True),
+}
+SECRET_ARGVS = {
+    "proxy": list(ATTACH_ARGV),
+    "shell": ["ssh", "--attach", "att-ep"],
+    "command": ["ssh", "--attach", "att-ep", "--", "ls"],
+}
+
+
+def _secret_record(kind: str) -> SessionState:
+    name, endpoint, attached = SECRET_RECORDS[kind]
+    secrets = {"url": f"https://{endpoint}", "token": f"token-{endpoint}"}
+    return fresh_session(name, endpoint, attached).model_copy(update=secrets)
+
+
+@pytest.mark.parametrize("argv", SECRET_ARGVS.values(), ids=SECRET_ARGVS)
 @pytest.mark.parametrize(
-    ("listed", "records", "failure"),
+    ("listed", "clash", "failure"),
     [
-        (["att-ep"], [], None),
-        (["other-ep"], [], None),
-        (None, [], None),
-        (["att-ep"], [], _bad_status(404)),
-        (["att-ep"], [("mine", "att-ep", False)], None),
+        (["att-ep"], None, None),
+        (["other-ep"], None, None),
+        (None, None, None),
+        (["att-ep"], None, _bad_status(404)),
+        (["att-ep"], ("stored", "endpoint"), None),
+        (["att-ep"], ("during-listing", "endpoint"), None),
+        (["att-ep"], ("stored", "name"), None),
+        (["att-ep"], ("during-listing", "name"), None),
+        (["att-ep"], ("stored", "attached-name"), None),
     ],
-    ids=["attached", "unlisted", "listing-error", "no-ssh", "cli-record"],
+    ids=[
+        "attached",
+        "unlisted",
+        "listing-error",
+        "no-ssh",
+        "cli-record",
+        "save-conflict",
+        "cli-name",
+        "save-conflict-by-name",
+        "attached-name",
+    ],
 )
 def test_attach_never_shows_or_logs_secrets(
-    real_state, tmp_path, mocker, ws_connect, listed, records, failure
+    real_state, tmp_path, mocker, ws_connect, listed, clash, failure, argv
 ):
-    _listing(real_state, tmp_path, mocker, *(listed or []), records=records)
+    _listing(real_state, tmp_path, mocker, *(listed or []))
     if listed is None:
         use_guarded_client(real_state, mocker)
+    when, kind = clash or ("", "")
+    if when == "stored":
+        real_state.store.add(_secret_record(kind))
+    elif when:
+        real_req = real_state.client.session.request
+        real_state.client.session.request = lambda m, u, **k: (
+            (
+                StateStore(str(tmp_path / "sessions.json")).add(_secret_record(kind))
+                if u.endswith("/assignments")
+                else None
+            )
+            or real_req(m, u, **k)
+        )
     ws_connect.side_effect = failure
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
 
-    result = runner.invoke(app, list(ATTACH_ARGV))
+    result = runner.invoke(app, argv)
 
-    secrets = ["wss://", "colab-runtime-proxy-token="]
-    for ep in listed or []:
+    secrets = ["wss://", "colab-runtime-proxy-token=", "Set-Cookie", "Cookie:"]
+    for ep in ["att-ep", "mine-ep", *(listed or [])]:
         secrets.extend([f"token-{ep}", f"https://{ep}"])
     for text in (result.output, (tmp_path / "colab.log").read_text()):
         for secret in secrets:
@@ -827,6 +874,7 @@ NO_FORWARDING = [
     for item in ("-o", opt)
 ]
 FORWARDING_ENTRIES = {
+    "typed-attach": (["--attach", "att-ep"], [], True),
     "stored-name": (["-s", "att"], [CLI, ATT], True),
     "bare-sole-attached": ([], [ATT], True),
     "cli-session": (["-s", "cli"], [CLI, ATT], False),
@@ -858,7 +906,7 @@ def test_attached_sessions_turn_forwarding_off(
 
 
 @pytest.mark.parametrize("shape", ARGV_SHAPES)
-@pytest.mark.parametrize("entry", ["stored-name", "bare-sole-attached"])
+@pytest.mark.parametrize("entry", ["typed-attach", "stored-name", "bare-sole-attached"])
 def test_attached_forwarding_stays_off_with_a_tty_or_key(
     real_state, tmp_path, mocker, entry, shape
 ):
