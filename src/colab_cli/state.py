@@ -271,7 +271,17 @@ class StateStore(_LockedFileStore):
             sessions = self._load_raw(f)
             return sessions.get(name)
 
-    def remove(self, name: str, *, attached: Optional[bool] = None):
+    def remove(self, name: str, *, attached: Optional[bool] = None) -> None:
+        """Removes session ``name`` if its ``attached`` flag matches.
+
+        Args:
+          name: Store key for the session record to remove.
+          attached: When not None, only remove the record if its ``attached``
+            flag matches this boolean value.
+
+        Raises:
+          StoreFileError: If the store file is unsafe, unreadable, or damaged.
+        """
         if not os.path.lexists(self.path):
             return
         with self._lock_exclusive() as f:
@@ -356,7 +366,21 @@ class AttachConflictError(StoreError):
 def attached_target(
     sessions: Mapping[str, SessionState], endpoint: str
 ) -> Tuple[str, str]:
-    """Returns ``(store_key, record_name)`` to save ``endpoint`` under."""
+    """Returns ``(store_key, record_name)`` to save ``endpoint`` under.
+
+    Args:
+      sessions: Existing session records keyed by store key.
+      endpoint: Colab runtime endpoint identifier to attach.
+
+    Returns:
+      A ``(store_key, record_name)`` tuple preserving any existing attached key
+      and name for ``endpoint`` or defaulting to ``(endpoint, endpoint)``.
+
+    Raises:
+      AttachConflictError: If a CLI session already uses ``endpoint`` or the
+        target key/name, or another attached session already uses ``endpoint``
+        as its key or name.
+    """
     known = [
         (k, s.name)
         for k, s in sessions.items()
