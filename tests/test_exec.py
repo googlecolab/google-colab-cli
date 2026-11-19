@@ -429,7 +429,7 @@ def test_cli_exec_lost_session_prunes(
     result = runner.invoke(app, ["exec", "-s", "lost-sess"], input="print(1)")
     assert result.exit_code == 1
     assert "appears to be lost" in result.output
-    mock_common_state.prune_session.assert_called_once_with("lost-sess")
+    mock_common_state.prune_session.assert_called_once_with("lost-sess", attached=False)
 
 
 def test_cli_exec_timeout(mock_store, mock_runtime_class, mock_common_state, tmp_path):

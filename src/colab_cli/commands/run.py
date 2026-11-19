@@ -338,7 +338,7 @@ def run_command(
                     f"[colab] Session '{name}' appears to be lost (404/401).",
                     err=True,
                 )
-                state.prune_session(name)
+                state.prune_session(name, attached=False)
                 raise typer.Exit(1)
             raise
 
@@ -401,7 +401,10 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> bool:
     """Best-effort full session teardown without releasing attached runtimes."""
     from colab_cli.common import state
 
-    typer.echo(f"[colab] Stopping session '{name}'...", err=True)
+    typer.echo(
+        f"[colab] Stopping session '{shown(name)}'...{hidden_note(name)}",
+        err=True,
+    )
     try:
         # The script may have outlived the proxy token.
         fresh = state.get_session(
@@ -419,19 +422,18 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> bool:
 
     if s.attached is True:
         typer.echo(
-            f"[colab] Session '{name}' is attached; its runtime keeps running.",
+            f"[colab] Session '{shown(name)}' is attached; its runtime keeps"
+            f" running.{hidden_note(name)}",
             err=True,
         )
         return True
 
     try:
         if state.store.is_attached_endpoint(s.endpoint) is True:
-            stored = state.store.get(name)
-            if stored is not None and stored.attached is not True:
-                state.store.remove(name)
+            state.store.remove(name, attached=False)
             typer.echo(
-                f"[colab] Forgot session '{name}'; its runtime is attached, so"
-                " it keeps running.",
+                f"[colab] Forgot session '{shown(name)}'; its runtime is"
+                f" attached, so it keeps running.{hidden_note(name)}",
                 err=True,
             )
             return True
@@ -439,8 +441,8 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> bool:
     except AttachedRuntimeError as e:
         typer.echo(f"[colab] Error: {e}", err=True)
         typer.echo(
-            f"[colab] Kept session '{name}'; its runtime is attached, so it"
-            " keeps running.",
+            f"[colab] Kept session '{shown(name)}'; its runtime is attached,"
+            f" so it keeps running.{hidden_note(name)}",
             err=True,
         )
         return False
@@ -458,9 +460,7 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> bool:
         return True
 
     try:
-        stored = state.store.get(name)
-        if stored is None or not stored.attached:
-            state.store.remove(name)
+        state.store.remove(name, attached=False)
     except Exception:
         pass
 

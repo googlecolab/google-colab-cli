@@ -32,7 +32,10 @@ from colab_cli.cli import app
 from colab_cli.client import (
     Accelerator,
     AssignmentVariant,
+    AttachedRuntimeError,
+    Client,
     PostAssignmentResponse,
+    Prod,
     RuntimeProxyInfo,
 )
 from colab_cli.commands import ssh_attach
@@ -116,6 +119,13 @@ def _run_hint(_capsys, real_state, tmp_path):
     )
 
 
+def _unassign_error(_capsys, _real_state, _tmp_path):
+    client = Client(Prod(), mock.MagicMock(), is_attached=lambda ep: ep == UNSAFE)
+    with pytest.raises(AttachedRuntimeError) as error:
+        client.unassign(UNSAFE)
+    return str(error.value)
+
+
 NAME, ENDPOINT = {"<name>"}, {"<endpoint>"}
 MESSAGES = {
     "cli-uses-endpoint": (NAME, lambda *_: _clash([(UNSAFE, "ep")], [], "ep")),
@@ -143,6 +153,7 @@ MESSAGES = {
     "only-attached": (NAME, _only_attached),
     "run-hint": (NAME | ENDPOINT, _run_hint),
     "listed-name": (NAME | ENDPOINT, _listed_name),
+    "unassign-attached": (ENDPOINT, _unassign_error),
 }
 
 
@@ -155,6 +166,58 @@ def test_messages_hide_unprintable_store_values(
     assert "\x1b" not in text and "\x07" not in text
     assert set(re.findall("<name>|<endpoint>", text)) == placeholders
     assert text.count("cannot be shown") == 1
+
+
+def _setup_run_assign(real_state):
+    real_state._client = mock.MagicMock()
+    real_state._client.assign.return_value = PostAssignmentResponse(
+        accelerator=Accelerator.NONE,
+        endpoint="ep1",
+        runtimeProxyInfo=RuntimeProxyInfo(
+            token="t", tokenExpiresInSeconds=3600, url="http://u"
+        ),
+        variant=AssignmentVariant.DEFAULT,
+    )
+
+
+def _setup_forgot(real_state, mocker):
+    _setup_run_assign(real_state)
+
+    def add_attached(code, **_kwargs):
+        if "print(1)" in code:
+            real_state.store.add(fresh_session("att", "ep1", True))
+        return []
+
+    runtime = mocker.patch("colab_cli.commands.run.ColabRuntime").return_value
+    runtime.execute_code.side_effect = add_attached
+
+
+def _setup_kept(real_state, mocker):
+    _setup_run_assign(real_state)
+    runtime = mocker.patch("colab_cli.commands.run.ColabRuntime").return_value
+    runtime.execute_code.return_value = []
+    real_state._client.unassign.side_effect = AttachedRuntimeError("attached")
+
+
+TEARDOWN_CASES = {
+    "forgot": (_setup_forgot, "Forgot session '<name>'"),
+    "kept": (_setup_kept, "Kept session '<name>'"),
+}
+
+
+@pytest.mark.parametrize("setup, phrase", TEARDOWN_CASES.values(), ids=TEARDOWN_CASES)
+def test_teardown_hides_unprintable_session_name(
+    real_state, tmp_path, mocker, setup, phrase
+):
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
+    setup(real_state, mocker)
+
+    result = runner.invoke(app, ["run", "-s", UNSAFE, str(script)])
+    err = result.stderr[result.stderr.index("[colab] Stopping session") :]
+
+    assert "\x1b" not in err and "\x07" not in err
+    assert phrase in err and "cannot be shown" in err
 
 
 def test_suggested_commands_are_built_by_cli_command():
