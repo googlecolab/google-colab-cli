@@ -548,3 +548,97 @@ def test_run_logs_warning_when_save_run_state_hits_store_error(
 
     assert result.exit_code == 1
     assert "Could not save session state:" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("argv", "rt_mod"),
+    [
+        (["exec", "-s", "cli"], execution_cmd),
+        (["repl", "-s", "cli"], execution_cmd),
+        (["install", "-s", "cli", "pkg"], automation_cmd),
+    ],
+    ids=["exec", "repl", "install"],
+)
+def test_mid_command_writes_do_not_overwrite_attached(
+    real_state, tmp_path, mocker, argv, rt_mod
+):
+    _seed_store(real_state, mocker, (CLI,), ("cli-ep",))
+
+    def replace_with_attached(code: str, **kwargs) -> list[dict]:
+        if "makedirs" not in code:
+            real_state.store.add(fresh_session("cli", "att-ep", True))
+        return []
+
+    rt_mod.ColabRuntime.return_value.execute_code.side_effect = replace_with_attached
+
+    result = runner.invoke(app, argv, input="print(1)\n")
+
+    assert result.exit_code == 0, result.output
+    stored = real_state.store.get("cli")
+    assert stored is not None and stored.attached is True
+
+
+@pytest.mark.parametrize(
+    ("argv", "rt_mod", "log_name"),
+    [
+        (["exec", "-s", "cli"], execution_cmd, "colab_cli.commands.execution"),
+        (["repl", "-s", "cli"], execution_cmd, "colab_cli.commands.execution"),
+        (
+            ["install", "-s", "cli", "pkg"],
+            automation_cmd,
+            "colab_cli.commands.automation",
+        ),
+    ],
+    ids=["exec", "repl", "install"],
+)
+def test_mid_command_writes_warn_on_store_error(
+    real_state, tmp_path, mocker, caplog, argv, rt_mod, log_name
+):
+    _seed_store(real_state, mocker, (CLI,), ("cli-ep",))
+
+    def damage_store(code: str, **kwargs) -> list[dict]:
+        if "makedirs" not in code:
+            (tmp_path / "sessions.json").write_text("not json")
+        return []
+
+    rt_mod.ColabRuntime.return_value.execute_code.side_effect = damage_store
+
+    with caplog.at_level("WARNING", logger=log_name):
+        result = runner.invoke(app, argv, input="print(1)\n")
+
+    assert result.exit_code == 0, result.output
+    assert "Could not save session state:" in caplog.text
+
+
+def test_restart_kernel_keeps_concurrent_attached_record(real_state, mocker):
+    _seed_store(real_state, mocker, (CLI,), ("cli-ep",))
+
+    def restart_after_attach() -> None:
+        on_started = session_cmd.ColabRuntime.call_args.kwargs["on_kernel_started"]
+        real_state.store.add(fresh_session("cli", "att-ep", True))
+        on_started("k2")
+
+    session_cmd.ColabRuntime.return_value.restart.side_effect = restart_after_attach
+
+    result = runner.invoke(app, ["restart-kernel", "-s", "cli"])
+
+    assert result.exit_code == 0, result.output
+    stored = real_state.store.get("cli")
+    assert stored is not None and stored.attached is True
+
+
+def test_restart_kernel_warns_on_store_error(real_state, tmp_path, mocker, caplog):
+    _seed_store(real_state, mocker, (CLI,), ("cli-ep",))
+
+    def restart_after_damage() -> None:
+        on_started = session_cmd.ColabRuntime.call_args.kwargs["on_kernel_started"]
+        (tmp_path / "sessions.json").write_text("not json")
+        on_started("k2")
+
+    session_cmd.ColabRuntime.return_value.restart.side_effect = restart_after_damage
+
+    with caplog.at_level("WARNING", logger="colab_cli.commands.session"):
+        result = runner.invoke(app, ["restart-kernel", "-s", "cli"])
+
+    assert result.exit_code == 0, result.output
+    assert "Could not save session state:" in caplog.text
