@@ -42,6 +42,7 @@ rejected by the server, so ``id_rsa`` is not auto-selected.
 """
 
 import contextlib
+import functools
 import json
 import os
 from pathlib import Path
@@ -736,7 +737,11 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
 
 
 def _run_proxy_bridge(
-    s: SessionState, identity: Optional[str], rm: bool, mode: str = _DEFAULT_SSH_MODE
+    s: SessionState,
+    identity: str | None,
+    rm: bool,
+    mode: str = _DEFAULT_SSH_MODE,
+    on_connect: Callable[[], None] | None = None,
 ) -> int:
     """Runs the ``--proxy-mode`` WebSocket-stdio bridge, honoring ``--rm``.
 
@@ -746,6 +751,8 @@ def _run_proxy_bridge(
       rm: If True, stop the session when the bridge closes or a terminating
         signal arrives.
       mode: The ssh mode to tag the WebSocket with.
+      on_connect: Called once the handshake succeeds; if it raises, the
+        WebSocket is closed and nothing is bridged.
 
     Returns:
       The bridge exit code.
@@ -767,8 +774,11 @@ def _run_proxy_bridge(
     pubkey = _resolve_pubkey(identity)
     ws = _connect_websocket(_build_ws_url(s, mode), pubkey)
     try:
+        if on_connect is not None:
+            on_connect()
         return _bridge_proxy_mode(ws)
     finally:
+        _close_quietly(ws)
         _do_rm()
 
 
@@ -927,9 +937,12 @@ def ssh(
         if not proxy_mode:
             typer.echo("[colab] --attach needs --proxy-mode.", err=True)
             raise typer.Exit(code=2)
+        from colab_cli.common import state
+
         with contextlib.redirect_stdout(sys.stderr):
-            s = ssh_attach.attach_session(attach)
-        code = _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode)
+            s = ssh_attach.listed_session(attach)
+        save = functools.partial(state.store.add, s)
+        code = _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
         raise typer.Exit(code=code)
     if cmd:
         with contextlib.redirect_stdout(sys.stderr):

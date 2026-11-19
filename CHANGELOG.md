@@ -28,11 +28,12 @@ below corresponds to a tag of the same name.
 - **ssh:** `colab ssh --proxy-mode --attach ENDPOINT` bridges to a runtime
   opened elsewhere, such as a notebook, so an `~/.ssh/config` host can use
   `ProxyCommand colab ssh --proxy-mode --attach <endpoint>`. The endpoint must
-  be listed for the CLI's account; its proxy URL and token are kept as an
-  attached session in `sessions.json`, and `--attach` never creates, stops or
-  unassigns a runtime. An `ssh` command or `Host` block of your own that runs
-  `colab ssh --proxy-mode --attach` as its ProxyCommand keeps its own forwarding
-  settings.
+  be listed for the CLI's account, and `--attach` never creates, stops or
+  unassigns a runtime. The listed proxy URL, token, variant and machine shape
+  are saved as an attached session in `sessions.json` only once a connection
+  succeeds, so a failed handshake or missing key changes nothing. An `ssh`
+  command or `Host` block of your own that runs `colab ssh --proxy-mode
+  --attach` as its ProxyCommand keeps its own forwarding settings.
 - **ssh:** `colab ssh [-s NAME] -- CMD` runs one command on an existing runtime and exits with its status. Output is byte-exact when piped (a PTY only when stdin and stdout are terminals), and it never creates a runtime. Its handshake is tagged `ssh-mode-cmd`.
 - **sessions:** Track sessions attached to runtimes the CLI did not create
   in `sessions.json`, refuse unassignment for attached endpoints, make
