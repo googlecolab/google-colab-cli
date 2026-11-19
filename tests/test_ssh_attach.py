@@ -788,15 +788,28 @@ ATTACHED_ADVICE = {
     (502, b""): ["SSH server did not answer", "Try again"],
 }
 FORBIDDEN_ON_ATTACH = ("colab new", "colab stop", "--attach", "--force")
-ENTRY_POINTS = {
-    "attach": lambda: list(ATTACH_ARGV),
-    "shell-child": lambda: _child_argv("interactive"),
-    "command-child": lambda: _child_argv("cmd"),
-    "stored-name": lambda: ["ssh", "--proxy-mode", "-s", "att"],
-    "expired-name": lambda: ["ssh", "--proxy-mode", "-s", "att"],
-    "bare-sole-attached": lambda: ["ssh", "--proxy-mode"],
-    "cli": lambda: ["ssh", "--proxy-mode", "-s", "cli"],
+ATTACHED_ENTRY_POINTS = {
+    "attach": lambda: ([CLI, ATT], list(ATTACH_ARGV)),
+    "shell-child": lambda: ([CLI, ATT], _child_argv("interactive")),
+    "command-child": lambda: ([CLI, ATT], _child_argv("cmd")),
+    "stored-name": lambda: ([CLI, ATT], ["ssh", "--proxy-mode", "-s", "att"]),
+    "bare-sole-attached": lambda: ([ATT], ["ssh", "--proxy-mode"]),
 }
+CLI_ADVICE = [
+    (401, b"", "colab new"),
+    (404, b"", "colab new"),
+    (429, b"", "--force"),
+    (429, b'{"error":"already-active-session","limit":2}', "--force"),
+    (502, b"", "colab new"),
+]
+
+
+def _assert_attached_advice(output: str, status: int, body: bytes) -> None:
+    assert f"(HTTP {status})" in output
+    for expected in ATTACHED_ADVICE[(status, body)]:
+        assert expected in output
+    for forbidden in FORBIDDEN_ON_ATTACH:
+        assert forbidden not in output
 
 
 @pytest.mark.parametrize(
@@ -804,33 +817,62 @@ ENTRY_POINTS = {
     list(ATTACHED_ADVICE),
     ids=["401", "404", "429", "429-limit", "502"],
 )
-@pytest.mark.parametrize("entry", sorted(ENTRY_POINTS))
-def test_handshake_advice_matches_the_session(
+@pytest.mark.parametrize("entry", sorted(ATTACHED_ENTRY_POINTS))
+def test_attached_handshake_advice_matches_the_session(
     real_state, tmp_path, mocker, ws_connect, status, body, entry
 ):
-    records = [ATT] if entry == "bare-sole-attached" else [CLI, ATT]
+    records, argv = ATTACHED_ENTRY_POINTS[entry]()
     _listing(real_state, tmp_path, mocker, "att-ep", records=records)
-    if entry == "expired-name":
-        expired = fresh_session(*ATT)
-        expired.token_expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
-        real_state.store.add(expired)
     ws_connect.side_effect = websocket.WebSocketBadStatusException(
         f"Handshake status {status}", status, resp_body=body
     )
-    attached = entry != "cli"
 
-    result = runner.invoke(app, ENTRY_POINTS[entry]())
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 1
+    _assert_attached_advice(result.output, status, body)
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    list(ATTACHED_ADVICE),
+    ids=["401", "404", "429", "429-limit", "502"],
+)
+def test_expired_attached_session_gets_attached_handshake_advice(
+    real_state, tmp_path, mocker, ws_connect, status, body
+):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[CLI, ATT])
+    expired = fresh_session(*ATT)
+    expired.token_expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    real_state.store.add(expired)
+    ws_connect.side_effect = websocket.WebSocketBadStatusException(
+        f"Handshake status {status}", status, resp_body=body
+    )
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "att"])
+
+    assert result.exit_code == 1
+    _assert_attached_advice(result.output, status, body)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected_cli"),
+    CLI_ADVICE,
+    ids=["401", "404", "429", "429-limit", "502"],
+)
+def test_cli_handshake_advice_matches_the_session(
+    real_state, tmp_path, mocker, ws_connect, status, body, expected_cli
+):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[CLI, ATT])
+    ws_connect.side_effect = websocket.WebSocketBadStatusException(
+        f"Handshake status {status}", status, resp_body=body
+    )
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "cli"])
 
     assert result.exit_code == 1
     assert f"(HTTP {status})" in result.output
-    if attached:
-        for expected in ATTACHED_ADVICE[(status, body)]:
-            assert expected in result.output
-        for forbidden in FORBIDDEN_ON_ATTACH:
-            assert forbidden not in result.output
-    else:
-        expected_cli = "--force" if status == 429 else "colab new"
-        assert expected_cli in result.output
+    assert expected_cli in result.output
 
 
 def test_stored_token_401_then_status_refreshes_it(
