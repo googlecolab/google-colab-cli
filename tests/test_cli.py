@@ -1270,3 +1270,46 @@ def test_stop_by_attached_endpoint_removes_local_without_http(tmp_path, mocker):
     local_state.client.unassign.assert_not_called()
     session_cmd.ColabRuntime.assert_not_called()
     assert local_state.store.get("nb1") is None
+
+
+@pytest.mark.parametrize("command", ["new", "start"])
+def test_new_refuses_attached_name_before_assign(tmp_path, mocker, command):
+    local_state = _real_stop_state(tmp_path, mocker)
+    local_state.store.add(
+        SessionState(name="nb1", token="t", url="u", endpoint="ep-nb1", attached=True)
+    )
+
+    result = runner.invoke(app, [command, "-s", "nb1"])
+
+    assert result.exit_code == 1
+    assert "colab ssh -s nb1" in result.output
+    assert "colab stop -s nb1" in result.output
+    local_state.client.assign.assert_not_called()
+
+
+def test_run_refuses_attached_name_before_assign(tmp_path, mocker):
+    local_state = _real_stop_state(tmp_path, mocker)
+    local_state.store.add(
+        SessionState(name="nb1", token="t", url="u", endpoint="ep-nb1", attached=True)
+    )
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
+
+    result = runner.invoke(app, ["run", "-s", "nb1", str(script)])
+
+    assert result.exit_code == 1
+    assert "colab ssh -s nb1" in result.output
+    assert "colab stop -s nb1" in result.output
+    local_state.client.assign.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["cli1", "fresh"], ids=["cli-owned", "unknown"])
+def test_refuse_attached_name_allows_cli_and_unknown_names(
+    tmp_path, mocker, capsys, name
+):
+    local_state = _real_stop_state(tmp_path, mocker)
+    local_state.store.add(SessionState(name="cli1", token="t", url="u", endpoint="ep1"))
+
+    local_state.refuse_attached_name(name)
+
+    assert capsys.readouterr().err == ""

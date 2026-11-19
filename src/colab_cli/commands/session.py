@@ -223,6 +223,7 @@ def new(
             err=True,
         )
 
+    state.refuse_attached_name(name)
     typer.echo(f"[colab] Creating session '{name}'...")
     res = assign_runtime(
         state.client, variant=variant, accelerator=accelerator, shape=shape
