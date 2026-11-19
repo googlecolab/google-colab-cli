@@ -28,8 +28,9 @@ below corresponds to a tag of the same name.
 - **ssh:** `colab ssh --proxy-mode --attach ENDPOINT` bridges to a runtime
   opened elsewhere, such as a notebook, so an `~/.ssh/config` host can use
   `ProxyCommand colab ssh --proxy-mode --attach <endpoint>`. The endpoint must
-  be listed for the CLI's account, and `--attach` never creates, stops or
-  unassigns a runtime. The listed proxy URL, token, variant and machine shape
+  be listed for the CLI's account (an unlisted endpoint is an error that names
+  the CLI's account), and `--attach` never creates, stops or unassigns a
+  runtime. The listed proxy URL, token, variant and machine shape
   are saved as an attached session in `sessions.json` only once a connection
   succeeds, so a failed handshake or missing key changes nothing. `-s`, `--gpu`,
   `--tpu`, `--high-mem` and `--force` are refused with `--attach`, `--force` is
