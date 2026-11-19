@@ -18,7 +18,7 @@ import re
 
 import typer
 
-from colab_cli.state import SessionState
+from colab_cli.state import SessionState, cli_command
 
 _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 
@@ -26,6 +26,45 @@ _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 def _fail(message: str, code: int = 1) -> typer.Exit:
     typer.echo(f"[colab] Error: {message}", err=True)
     return typer.Exit(code=code)
+
+
+def check_options(
+    *,
+    proxy_mode: bool,
+    session: str | None,
+    gpu: str | None,
+    tpu: str | None,
+    high_mem: bool,
+    rm: bool,
+    force: bool = False,
+) -> None:
+    """Refuses ``colab ssh`` options that ``--attach`` cannot honor."""
+    if not proxy_mode:
+        typer.echo("[colab] --attach needs --proxy-mode.", err=True)
+        raise typer.Exit(code=2)
+    if session is not None or gpu or tpu or high_mem or force:
+        typer.echo(
+            "[colab] --attach names the runtime itself; it takes no -s, "
+            "--gpu, --tpu, --high-mem or --force.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if rm:
+        typer.echo(
+            "[colab] --rm ignored with --attach: it never stops a runtime.",
+            err=True,
+        )
+
+
+def refuse_force_on_attached(session: SessionState) -> None:
+    """Exits with code 2 when ``--force`` targets an attached session."""
+    if session.attached is True:
+        typer.echo(
+            "[colab] --force cannot be used on an attached session: the CLI "
+            "does not run code on its kernel.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
 
 
 def listed_session(endpoint: str) -> SessionState:
@@ -39,14 +78,21 @@ def listed_session(endpoint: str) -> SessionState:
       token, accelerator, variant and machine shape.
 
     Raises:
-      typer.Exit: Code 2 for a malformed endpoint; code 1 when the listing
-        fails or does not hold ``endpoint``.
+      typer.Exit: Code 2 for a malformed endpoint; code 1 when a CLI session
+        uses ``endpoint`` or the listing fails or does not hold ``endpoint``.
     """
     from colab_cli.common import state
 
     if not _ENDPOINT_RE.fullmatch(endpoint):
         raise _fail(f"invalid endpoint {endpoint!r}.", code=2)
     records = state.store.list().values()
+    cli = [s for s in records if s.attached is not True]
+    owned = next((s for s in cli if endpoint in (s.endpoint, s.name)), None)
+    if owned is not None:
+        raise _fail(
+            f"'{endpoint}' is in use by the CLI session '{owned.name}'; "
+            f"connect to it with {cli_command('ssh', owned.name)}."
+        )
     known = next(
         (s for s in records if s.endpoint == endpoint and s.attached is True),
         None,

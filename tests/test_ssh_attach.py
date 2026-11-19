@@ -293,23 +293,114 @@ def test_listing_error_creates_nothing(real_state, tmp_path, mocker, ws_connect)
     assert _store_files(tmp_path) == []
 
 
+@pytest.mark.parametrize("cmd", [[], ["--", "ls"]], ids=["shell", "command"])
+def test_attach_without_proxy_mode_is_refused(
+    real_state, tmp_path, mocker, ws_connect, cmd
+):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[CLI, ATT])
+    spawn = mocker.patch.object(ssh_module.subprocess, "call")
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, ["ssh", "--attach", "att-ep", *cmd])
+
+    assert result.exit_code == 2
+    assert result.output == "[colab] --attach needs --proxy-mode.\n"
+    assert _requested(real_state) == []
+    spawn.assert_not_called()
+    ws_connect.assert_not_called()
+    assert _session_bytes(tmp_path) == before
+
+
 @pytest.mark.parametrize(
     "argv",
     [
-        ["ssh", "--attach", "att-ep"],
-        ["ssh", "--attach", "att-ep", "--", "ls"],
         ["ssh", "--proxy-mode", "--attach", "../att-ep"],
+        [*ATTACH_ARGV, "-s", "att"],
+        [*ATTACH_ARGV, "--gpu", "T4"],
+        [*ATTACH_ARGV, "--tpu", "v5e1"],
+        [*ATTACH_ARGV, "--high-mem"],
+        [*ATTACH_ARGV, "--force"],
     ],
-    ids=["no-proxy-mode", "command", "bad-endpoint"],
+    ids=["bad-ep", "session", "gpu", "tpu", "high-mem", "force"],
 )
-def test_attach_usage_errors_send_nothing(
+def test_attach_takes_no_session_shape_or_force(
     real_state, tmp_path, mocker, ws_connect, argv
 ):
     _listing(real_state, tmp_path, mocker, "att-ep")
+    kill_sshd = mocker.patch.object(ssh_module, "_killStaleSshd")
 
     result = runner.invoke(app, argv)
 
     assert result.exit_code == 2, result.output
+    assert _requested(real_state) == []
+    ws_connect.assert_not_called()
+    kill_sshd.assert_not_called()
+
+
+def test_attach_ignores_rm(real_state, tmp_path, mocker, ws_connect):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+
+    result = runner.invoke(app, [*ATTACH_ARGV, "--rm"])
+
+    assert result.exit_code == 0, result.output
+    assert "--rm ignored with --attach" in result.output
+    assert unassigned_endpoints(real_state) == set()
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["ssh", "-s", "att", "--force"],
+        ["ssh", "--proxy-mode", "-s", "att", "--force"],
+        ["ssh", "-s", "att", "--force", "--", "ls"],
+        ["ssh", "--force"],
+    ],
+    ids=["shell", "proxy", "cmd", "bare"],
+)
+def test_force_on_stored_attached_session_is_refused(
+    real_state, tmp_path, mocker, ws_connect, argv
+):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
+    kill_sshd = mocker.patch.object(ssh_module, "_killStaleSshd")
+    spawn = mocker.patch.object(ssh_module.subprocess, "call")
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 2, result.output
+    assert "--force cannot be used on an attached session" in result.stderr
+    kill_sshd.assert_not_called()
+    ws_connect.assert_not_called()
+    spawn.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "record",
+    [("my run", "att-ep", False), ("att-ep", "mine-ep", False)],
+    ids=["endpoint", "name"],
+)
+def test_attach_refuses_a_cli_session(real_state, tmp_path, mocker, ws_connect, record):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[record])
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 1
+    assert f"`colab ssh -s {shlex.quote(record[0])}`" in result.output
+    assert _requested(real_state) == []
+    ws_connect.assert_not_called()
+    assert _session_bytes(tmp_path) == before
+
+
+def test_attach_refuses_a_damaged_sessions_file(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "att-ep")
+    (tmp_path / "sessions.json").write_text("not json")
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 1
+    assert "damaged" in result.output
     assert _requested(real_state) == []
     ws_connect.assert_not_called()
 
