@@ -51,6 +51,11 @@ below corresponds to a tag of the same name.
 
 ### Fixed
 
+- **security:** The debug log now also masks the proxy `url` of each runtime in
+  a logged runtime listing, as defense in depth: the runtime proxy token is the
+  secret, and it was already masked. The runtime's host can still appear in
+  urllib3's connection and request lines, such as
+  `Starting new HTTPS connection (1): HOST:443`.
 - **security:** On POSIX systems, a `sessions.json` file or its lock that is a symbolic link, is not a regular file (such as a FIFO or a directory) or belongs to another user is refused with a one-line error instead of being followed or opened, one the user owns that cannot be made private (0600) is refused instead of being used as it is, and a `sessions.json` file that cannot be read or parsed is refused instead of being read as empty.
 - **ssh:** `colab --config FILE ssh` and `colab --auth adc ssh` now keep those options in the ProxyCommand that `colab ssh` starts, so it uses the same sessions file and auth provider instead of the defaults.
 - **security:** Create the debug log (`~/.config/colab-cli/colab.log`),
