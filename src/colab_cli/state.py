@@ -279,6 +279,25 @@ class StateStore(_LockedFileStore):
                 del sessions[name]
                 self._save_raw(f, sessions)
 
+    def update_matching(self, name: str, state: SessionState) -> None:
+        """Saves ``state`` under ``name`` when endpoint and attached match.
+
+        Args:
+          name: Store key for the session record.
+          state: Updated ``SessionState`` to persist.
+
+        Raises:
+          StoreFileError: If the store file is unsafe, unreadable, or damaged.
+        """
+        if not os.path.lexists(self.path):
+            return
+        with self._lock_exclusive() as f:
+            sessions = self._load_raw(f)
+            cur = sessions.get(name)
+            if cur and (cur.endpoint, cur.attached) == (state.endpoint, state.attached):
+                sessions[name] = state
+                self._save_raw(f, sessions)
+
     def list(self) -> Dict[str, SessionState]:
         with self._lock_shared() as f:
             if f is None:

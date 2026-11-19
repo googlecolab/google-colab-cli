@@ -502,3 +502,49 @@ def test_run_handles_attached_runtime_refusal_during_cleanup(
     assert "may still be assigned" not in result.output
     names = list(json.loads((tmp_path / "sessions.json").read_text()))
     assert len(names) == 1 and names[0].startswith("run-")
+
+
+def test_run_does_not_readd_pruned_session(real_state, tmp_path, mocker):
+    _, script = _fake_run_client(real_state, tmp_path)
+    mocker.patch("colab_cli.commands.run.is_terminal_error", return_value=True)
+    run_cmd.ColabRuntime.return_value.execute_code.side_effect = RuntimeError("404")
+
+    result = runner.invoke(app, ["run", "-s", "job", str(script)])
+
+    assert result.exit_code == 1
+    assert real_state.store.get("job") is None
+
+
+def test_run_save_run_state_does_not_overwrite_attached(real_state, tmp_path):
+    _, script = _fake_run_client(real_state, tmp_path)
+
+    def replace_with_attached(code, **kwargs):
+        if "print(1)" in code:
+            real_state.store.add(fresh_session("job", "att-ep", True))
+        return []
+
+    run_cmd.ColabRuntime.return_value.execute_code.side_effect = replace_with_attached
+
+    result = runner.invoke(app, ["run", "-s", "job", str(script)])
+
+    assert result.exit_code == 0, result.output
+    stored = real_state.store.get("job")
+    assert stored is not None and stored.attached is True
+
+
+def test_run_logs_warning_when_save_run_state_hits_store_error(
+    real_state, tmp_path, caplog
+):
+    _, script = _fake_run_client(real_state, tmp_path)
+
+    def damage_while_running(*args, **kwargs):
+        (tmp_path / "sessions.json").write_text("not json")
+        return []
+
+    run_cmd.ColabRuntime.return_value.execute_code.side_effect = damage_while_running
+
+    with caplog.at_level("WARNING", logger="colab_cli.commands.run"):
+        result = runner.invoke(app, ["run", str(script)])
+
+    assert result.exit_code == 1
+    assert "Could not save session state:" in caplog.text
