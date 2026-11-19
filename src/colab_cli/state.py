@@ -82,9 +82,15 @@ def make_private(path: str) -> None:
         os.chmod(path, _OWNER_ONLY_MODE)
 
 
-def cli_command(verb: str, name: str) -> str:
-    """Returns a `colab VERB -s NAME` hint with the name shell-quoted."""
-    return f"`colab {verb} -s {shlex.quote(name)}`"
+def cli_command(verb: str, name: str, option: str = "-s") -> str:
+    """Returns a `colab VERB OPTION NAME` hint with the name shell-quoted.
+
+    Args:
+      verb: The `colab` subcommand, with any options that go before OPTION.
+      name: The session name or endpoint that OPTION takes.
+      option: The option that takes `name`.
+    """
+    return f"`colab {verb} {option} {shlex.quote(name)}`"
 
 
 class StoreError(Exception):

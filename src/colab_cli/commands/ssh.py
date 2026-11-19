@@ -33,10 +33,11 @@ Modes:
 The two ``--attach`` forms never create or stop that runtime. Every
 ``colab ssh`` flag also works in ``--proxy-mode``: with ``-s NAME`` the
 session is created if it does not exist (so a config host works on first
-connect), ``--gpu/--tpu`` pick the accelerator for that auto-created runtime,
-and ``--rm`` stops the runtime when you disconnect. ``--attach`` is the
-exception: it takes no ``-s``, ``--gpu``, ``--tpu``, ``--high-mem`` or
-``--force``, and it ignores ``--rm``.
+connect), unless NAME is one of your listed runtimes, which is refused in
+favor of ``--attach``; ``--gpu/--tpu`` pick the accelerator for that
+auto-created runtime, and ``--rm`` stops the runtime when you disconnect.
+``--attach`` is the exception: it takes no ``-s``, ``--gpu``, ``--tpu``,
+``--high-mem`` or ``--force``, and it ignores ``--rm``.
 
 ``--identity/-i`` overrides the default key order (``~/.ssh/id_ed25519`` ->
 ``id_ecdsa``); it accepts either a public key (``.pub``) or a private key path,
@@ -692,8 +693,9 @@ def _select_proxy_session(
 
     With ``-s NAME`` and no such session, creates it -- routing creation
     output to stderr so stdout stays the clean ssh byte stream -- so a
-    ``~/.ssh/config`` host works on first connect. Otherwise resolves the
-    named (or single active) session.
+    ``~/.ssh/config`` host works on first connect, unless NAME is a listed
+    runtime. A bad ``--gpu`` or ``--tpu`` is refused before the listing.
+    Otherwise resolves the named (or single active) session.
 
     Args:
       session: The requested session name, or None.
@@ -704,7 +706,11 @@ def _select_proxy_session(
       A ``(store_key, session_state, created)`` tuple.
     """
     if session and not _session_exists(session):
+        from colab_cli.commands import session as session_cmd
+
         with contextlib.redirect_stdout(sys.stderr):
+            session_cmd.resolve_runtime_options(gpu, tpu, high_mem=high_mem)
+            ssh_attach.refuse_listed_name(session)
             key, s = _auto_create_session(gpu, tpu, name=session, high_mem=high_mem)
             return key, s, True
     key, s = _resolve_session(session)
