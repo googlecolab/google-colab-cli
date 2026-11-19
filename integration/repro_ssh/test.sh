@@ -37,6 +37,7 @@ echo "$HELP"
 
 fail=0
 for needle in "--proxy-mode" "--identity" "--session" "--gpu" "--tpu" "--rm" \
+  "--attach" "--high-mem" \
   "Connect to a Colab runtime via SSH"; do
   if ! printf '%s' "$HELP" | grep -q -- "$needle"; then
     echo "FAIL: '$needle' missing from 'colab ssh --help'"

@@ -293,17 +293,23 @@ def _session_limit(body: bytes) -> Optional[int]:
     return limit
 
 
-def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
+def _explain_handshake_failure(
+    status: int | None, body: bytes, *, session: SessionState | None = None
+) -> str:
     """Maps an upgrade-handshake status/body to an actionable message.
 
     Args:
       status: The HTTP status of the failed upgrade, or None if there was no
         HTTP status (e.g. a network error).
       body: The raw response body, used to refine the 400 and 429 messages.
+      session: The session that connected, if known.
 
     Returns:
       A human-readable, actionable error message.
     """
+    limit = _session_limit(body) if status == 429 else None
+    if advice := ssh_attach.handshake_advice(status, session, limit=limit):
+        return advice
     snippet = "".join(
         c if c.isprintable() else "?"
         for c in body.decode("utf-8", errors="replace").strip()[:200]
@@ -345,7 +351,7 @@ def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
                 "so an older or non-SSH runtime will not have it - run "
                 "`colab new` for a fresh runtime with SSH."
             )
-        case 429 if (limit := _session_limit(body)) is not None:
+        case 429 if limit is not None:
             message = (
                 f"SSH session limit reached (HTTP 429): {limit} of {limit} "
                 "SSH sessions in use on this runtime. Close another "
@@ -375,12 +381,15 @@ def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
     return message
 
 
-def _connect_websocket(url: str, pubkey: str) -> websocket.WebSocket:
+def _connect_websocket(
+    url: str, pubkey: str, *, session: SessionState | None = None
+) -> websocket.WebSocket:
     """Opens the WebSocket, mapping handshake failures to messages.
 
     Args:
       url: The ``wss://.../colab/ssh`` URL to connect to.
       pubkey: Public key to send in the ``X-Colab-Ssh-Pubkey`` header.
+      session: The session that is connecting.
 
     Returns:
       A connected ``websocket.WebSocket``.
@@ -403,7 +412,7 @@ def _connect_websocket(url: str, pubkey: str) -> websocket.WebSocket:
         body = getattr(e, "resp_body", b"") or b""
         if isinstance(body, str):
             body = body.encode("utf-8", errors="replace")
-        msg = _explain_handshake_failure(status, body)
+        msg = _explain_handshake_failure(status, body, session=session)
         typer.echo(f"[colab] {msg}", err=True)
         raise typer.Exit(code=1)
     except (
@@ -779,7 +788,7 @@ def _run_proxy_bridge(
         _install_rm_signal_handlers(_do_rm)
 
     pubkey = _resolve_pubkey(identity)
-    ws = _connect_websocket(_build_ws_url(s, mode), pubkey)
+    ws = _connect_websocket(_build_ws_url(s, mode), pubkey, session=s)
     try:
         if on_connect is not None:
             on_connect()
