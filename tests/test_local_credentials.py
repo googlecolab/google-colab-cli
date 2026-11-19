@@ -111,11 +111,20 @@ def test_history_files_are_made_private_when_only_read(home):
     assert stat.S_IMODE(path.stat().st_mode) == OWNER_ONLY
 
 
-@pytest.mark.parametrize("relative", list(_PRIVATE_FILES))
+@pytest.mark.parametrize(
+    "relative", [name for name in _PRIVATE_FILES if name != "sessions.json"]
+)
 def test_chmod_failure_is_not_fatal(home, monkeypatch, relative):
-    monkeypatch.setattr(os, "chmod", MagicMock(side_effect=PermissionError))
+    path = home / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(WORLD_READABLE)
+    chmod = MagicMock(side_effect=PermissionError)
+    monkeypatch.setattr(os, "chmod", chmod)
+
     _PRIVATE_FILES[relative](home)
-    assert (home / relative).exists()
+
+    assert chmod.called
+    assert path.exists()
 
 
 SECRET = "sentinel-0123456789abcdef"

@@ -16,6 +16,7 @@ import json
 import multiprocessing
 import os
 import pytest
+import stat
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -27,8 +28,12 @@ from colab_cli.state import (
     Settings,
     SettingsStore,
     StateStore,
+    StoreFileError,
     UpdateNotice,
 )
+
+OWNER_ONLY = 0o600
+WORLD_READABLE = 0o644
 
 
 @pytest.fixture
@@ -93,7 +98,8 @@ def test_state_store_invalid_json(temp_config):
         f.write("invalid json")
 
     store = StateStore(temp_config)
-    assert store.list() == {}
+    with pytest.raises(StoreFileError, match="damaged"):
+        store.list()
 
 
 def test_state_store_loads_session_without_token_expiry(temp_config):
@@ -477,3 +483,81 @@ def test_settings_store_creates_missing_parent_dirs(tmp_path):
     assert path.parent.is_dir()
     store.save(settings)
     assert SettingsStore(str(path)).load() == settings
+
+
+def _seed_store(sessions):
+    store = StateStore(str(sessions))
+    store.add(SessionState(name="s", token="t", url="u", endpoint="e", attached=True))
+    return store
+
+
+@pytest.mark.parametrize("suffix", ["", ".lock"], ids=["data", "lock"])
+def test_symlinked_store_file_is_refused(tmp_path, suffix):
+    target = tmp_path / "target.json"
+    target.write_text("{}")
+    target.chmod(OWNER_ONLY)
+    (tmp_path / f"sessions.json{suffix}").symlink_to(target)
+
+    with pytest.raises(StoreFileError, match="symbolic link"):
+        StateStore(str(tmp_path / "sessions.json")).list()
+
+    assert target.read_text() == "{}"
+
+
+@pytest.mark.parametrize("suffix", ["", ".lock"], ids=["data", "lock"])
+def test_symlink_swapped_in_after_build_is_refused(tmp_path, suffix):
+    store = _seed_store(tmp_path / "sessions.json")
+    target = tmp_path / "target.json"
+    target.write_text("{}")
+    swapped = tmp_path / f"sessions.json{suffix}"
+    swapped.unlink()
+    swapped.symlink_to(target)
+
+    with pytest.raises(StoreFileError, match="symbolic link"):
+        store.list()
+
+    assert target.read_text() == "{}"
+
+
+def test_symlinked_settings_file_still_works(tmp_path):
+    target = tmp_path / "dotfiles-settings.json"
+    target.write_text('{"enable_update_check": false}')
+    (tmp_path / "settings.json").symlink_to(target)
+    (tmp_path / "dangling.json").symlink_to(tmp_path / "missing.json")
+
+    store = SettingsStore(str(tmp_path / "settings.json"))
+    store.save(store.load())
+
+    assert json.loads(target.read_text())["enable_update_check"] is False
+    assert SettingsStore(str(tmp_path / "dangling.json")).load() == Settings()
+
+
+def test_store_file_checks_are_posix_only(tmp_path, monkeypatch, mocker):
+    path = tmp_path / "sessions.json"
+    path.write_text("{}")
+    path.chmod(WORLD_READABLE)
+    mocker.patch("colab_cli.state.filelock.ReadWriteLock")
+    monkeypatch.setattr(os, "name", "nt")
+    monkeypatch.delattr(os, "getuid")
+
+    assert StateStore(str(path)).list() == {}
+
+    assert stat.S_IMODE(path.stat().st_mode) == WORLD_READABLE
+
+
+def test_store_file_of_another_user_is_refused(tmp_path, monkeypatch):
+    (tmp_path / "sessions.json").write_text("{}")
+    monkeypatch.setattr(os, "getuid", lambda: os.stat(tmp_path).st_uid + 1)
+
+    with pytest.raises(StoreFileError, match="another user"):
+        StateStore(str(tmp_path / "sessions.json")).list()
+
+
+def test_unfixable_store_file_mode_is_refused(tmp_path, mocker):
+    path = tmp_path / "sessions.json"
+    path.write_text("{}")
+    path.chmod(WORLD_READABLE)
+    mocker.patch.object(os, "chmod", side_effect=OSError("read-only"))
+
+    with pytest.raises(StoreFileError, match="cannot be made private"):
+        StateStore(str(path)).list()
