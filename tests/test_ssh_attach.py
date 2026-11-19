@@ -29,6 +29,7 @@ from typer.testing import CliRunner
 
 from colab_cli.cli import app
 from colab_cli.client import COLAB_CLIENT_AGENT_HEADER
+from colab_cli.commands import execution
 from colab_cli.commands import ssh as ssh_module
 from colab_cli.state import StateStore
 
@@ -117,3 +118,73 @@ def test_ssh_refuses_cli_session_sharing_an_attached_runtime(
     assert real_state.client.session.requests == []
     ws_connect.assert_not_called()
     spawn.assert_not_called()
+
+
+SHELL_AND_COMMAND = pytest.mark.parametrize(
+    "cmd", [[], ["--", "ls"]], ids=["shell", "command"]
+)
+NO_FORWARDING = [
+    item
+    for opt in (
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "ControlMaster=no",
+        "ControlPath=none",
+        "ClearAllForwardings=yes",
+        "GSSAPIDelegateCredentials=no",
+        "Tunnel=no",
+    )
+    for item in ("-o", opt)
+]
+FORWARDING_ENTRIES = {
+    "stored-name": (["-s", "att"], [CLI, ATT], True),
+    "bare-sole-attached": ([], [ATT], True),
+    "cli-session": (["-s", "cli"], [CLI, ATT], False),
+}
+ARGV_SHAPES = {
+    "command-tty": (["--", "ls"], True, []),
+    "shell-key": ([], False, ["-i", "/k"]),
+    "command-key": (["--", "ls"], False, ["-i", "/k"]),
+}
+
+
+@SHELL_AND_COMMAND
+@pytest.mark.parametrize("entry", FORWARDING_ENTRIES)
+def test_attached_sessions_turn_forwarding_off(
+    real_state, tmp_path, mocker, entry, cmd
+):
+    target, records, attached = FORWARDING_ENTRIES[entry]
+    _listing(real_state, tmp_path, mocker, "att-ep", "cli-ep", records=records)
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+
+    result = runner.invoke(app, ["ssh", *target, *cmd])
+
+    assert result.exit_code == 0, result.output
+    argv = spawn.call_args.args[0]
+    head = argv[: argv.index("root@colab-runtime")]
+    windows = [head[i : i + len(NO_FORWARDING)] for i in range(len(head))]
+    assert (NO_FORWARDING in windows) is attached
+    assert ("ForwardAgent=no" in argv) is attached
+
+
+@pytest.mark.parametrize("shape", ARGV_SHAPES)
+@pytest.mark.parametrize("entry", ["stored-name", "bare-sole-attached"])
+def test_attached_forwarding_stays_off_with_a_tty_or_key(
+    real_state, tmp_path, mocker, entry, shape
+):
+    target, records, _ = FORWARDING_ENTRIES[entry]
+    cmd, tty, key = ARGV_SHAPES[shape]
+    _listing(real_state, tmp_path, mocker, "att-ep", "cli-ep", records=records)
+    mocker.patch.object(execution, "is_stdin_tty", return_value=tty)
+    mocker.patch.object(execution, "is_stdout_tty", return_value=tty)
+    mocker.patch("colab_cli.auto_update.run_background_check")
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+
+    result = runner.invoke(app, ["ssh", *target, *key, *cmd])
+
+    assert result.exit_code == 0, result.output
+    argv = spawn.call_args.args[0]
+    host = argv.index("root@colab-runtime")
+    assert argv[host - 1] == ("-t" if tty or not cmd else "-T")
+    start = argv.index("LogLevel=ERROR") + 1
+    assert argv[start : host - 1] == [*NO_FORWARDING, *key]

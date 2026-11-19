@@ -33,7 +33,12 @@ below corresponds to a tag of the same name.
   attached session before any request and point to `colab ssh -s NAME`,
   including `colab url`; commands that load an existing session, `colab url`
   and `colab ssh` also refuse a CLI session whose runtime is attached and point
-  to `colab stop -s NAME`.
+  to `colab stop -s NAME`. Shells and commands that `colab ssh` starts on an
+  attached session pass `-o ForwardAgent=no -o ForwardX11=no -o ControlMaster=no
+  -o ControlPath=none -o ClearAllForwardings=yes -o GSSAPIDelegateCredentials=no
+  -o Tunnel=no` to `ssh`, so forwarding, credential delegation, tunnel devices
+  and connection sharing set in `~/.ssh/config` do not apply to them; this
+  covers only the `ssh` that `colab ssh` starts.
 - **sessions:** Without `-s`, the unique-session pick skips attached sessions,
   and when only attached sessions are stored (or remain after stale ones are
   pruned) it refuses and names `colab ssh -s NAME` and `colab stop -s NAME`, so

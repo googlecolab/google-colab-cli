@@ -30,6 +30,7 @@ import pytest
 
 from colab_cli.auth import KEYRING_SERVICE_NAME, KEYRING_USERNAME
 from colab_cli.commands import ssh
+from colab_cli.state import SessionState
 
 
 @pytest.fixture(scope="module")
@@ -210,7 +211,10 @@ def test_rm_handlers_without_sighup(mocker):
 
 def test_ssh_uses_local_null_device(monkeypatch):
     monkeypatch.setattr(ssh.shutil, "which", lambda _: None)
-    args = ssh._ssh_base_args("proxy", None)
+    session = SessionState(name="s", token="t", url="https://h", endpoint="e")
+
+    args = ssh._ssh_base_args(session, None, "interactive")
+
     assert f"UserKnownHostsFile={os.devnull}" in args
 
 
@@ -222,7 +226,8 @@ def test_msys_ssh_gets_posix_null_device(tmp_path, monkeypatch, dll):
     (tmp_path / dll).write_bytes(b"")
     monkeypatch.setattr(ssh.sys, "platform", "win32")
     monkeypatch.setattr(ssh.shutil, "which", lambda _: str(tmp_path / "ssh.exe"))
-    args = ssh._ssh_base_args("proxy", None)
+    session = SessionState(name="s", token="t", url="https://h", endpoint="e")
+    args = ssh._ssh_base_args(session, None, "interactive")
     assert "UserKnownHostsFile=/dev/null" in args
 
 
@@ -231,8 +236,32 @@ def test_native_windows_ssh_keeps_nul(tmp_path, monkeypatch):
     monkeypatch.setattr(ssh.sys, "platform", "win32")
     monkeypatch.setattr(ssh.os, "devnull", "nul")
     monkeypatch.setattr(ssh.shutil, "which", lambda _: str(tmp_path / "ssh.exe"))
-    args = ssh._ssh_base_args("proxy", None)
+    session = SessionState(name="s", token="t", url="https://h", endpoint="e")
+    args = ssh._ssh_base_args(session, None, "interactive")
     assert "UserKnownHostsFile=nul" in args
+
+
+def test_live_check_adds_rm_to_proxy_command(monkeypatch):
+    monkeypatch.setattr(ssh.shutil, "which", lambda _: None)
+    module = _load_repro_windows_ssh()
+    session = SessionState(name="s", token="t", url="https://h", endpoint="e")
+
+    args = module.ssh_args(session, "/k")
+
+    assert args[:2] == ["ssh", "-o"]
+    assert args[2].startswith("ProxyCommand=")
+    assert "-m colab_cli.cli ssh --proxy-mode" in args[2]
+    assert args[2].endswith(" -s s --identity /k --colab-internal-mode proxy --rm")
+    assert args[3:] == [
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        f"UserKnownHostsFile={os.devnull}",
+        "-o",
+        "LogLevel=ERROR",
+        "-i",
+        "/k",
+    ]
 
 
 def test_rm_handlers_register_available_signals(mocker):
