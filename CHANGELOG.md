@@ -83,6 +83,12 @@ below corresponds to a tag of the same name.
 
 ### Fixed
 
+- **ssh:** `colab ssh --proxy-mode -s NAME` reads the runtime listing before
+  it creates a runtime named NAME. A NAME that is already one of your runtimes,
+  such as a notebook's endpoint, exits 1 and points at
+  `colab ssh --proxy-mode --attach NAME` instead of creating a second runtime,
+  and a failed listing exits 1 without creating one. A stored session connects
+  without the listing, as before.
 - **run:** `colab run` cleanup forgets a CLI session whose runtime is attached
   instead of unassigning it, never unassigns an attached record, prints a
   `colab stop -s NAME` retry hint and exits non-zero when a damaged

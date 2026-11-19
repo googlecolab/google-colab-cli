@@ -22,8 +22,8 @@ from google.auth.transport.requests import Request
 import typer
 
 from colab_cli.auth import token_info
-from colab_cli.client import Client, Prod
-from colab_cli.state import SessionState
+from colab_cli.client import Client, ListedAssignment, Prod
+from colab_cli.state import SessionState, cli_command
 
 _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UNNAMED_ACCOUNT = "the account this CLI uses (see `colab whoami`)"
@@ -111,6 +111,35 @@ def no_runtime_message(client: Client | None, endpoint: str | None = None) -> st
     return message
 
 
+def _list_runtimes(client: Client) -> list[ListedAssignment]:
+    try:
+        return client.list_assignments()
+    except Exception as e:  # Its text can carry response bodies; name only.
+        kind = type(e).__name__
+        raise _fail(f"could not list your runtimes ({kind}).") from None
+
+
+def refuse_listed_name(name: str) -> None:
+    """Exits when `name` is one of this account's runtimes.
+
+    `colab ssh --proxy-mode -s NAME` creates a runtime when no session is
+    named NAME. A NAME the listing holds is a runtime opened elsewhere, such
+    as a notebook's whose attached record is gone, so it is refused instead
+    of creating a second runtime under its name.
+
+    Args:
+      name: The -s name that would be created.
+
+    Raises:
+      typer.Exit: Code 1 when the listing holds `name` or fails.
+    """
+    from colab_cli.common import state
+
+    if any(a.endpoint == name for a in _list_runtimes(state.client)):
+        attach = cli_command("ssh --proxy-mode", name, option="--attach")
+        raise _fail(f"'{name}' is one of your runtimes; use {attach}.")
+
+
 def check_options(
     *,
     session: str | None,
@@ -166,11 +195,7 @@ def listed_session(endpoint: str) -> SessionState:
         raise _fail(f"invalid endpoint {endpoint!r}.", code=2)
     name = state.store.check_attach(endpoint)
     client = state.client
-    try:
-        listed = client.list_assignments()
-    except Exception as e:
-        kind = type(e).__name__
-        raise _fail(f"could not list your runtimes ({kind}).") from None
+    listed = _list_runtimes(client)
     match = next((a for a in listed if a.endpoint == endpoint), None)
     if match is None:
         raise _fail(no_runtime_message(client, endpoint))

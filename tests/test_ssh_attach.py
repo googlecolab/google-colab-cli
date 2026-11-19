@@ -50,7 +50,7 @@ from colab_cli.commands import session as session_cmd
 from colab_cli.commands import ssh as ssh_module
 from colab_cli.commands import ssh_attach
 from colab_cli.runtime import ColabRuntime
-from colab_cli.state import SessionState, StateStore, StoreFileError
+from colab_cli.state import SessionState, StateStore, StoreFileError, cli_command
 
 runner = CliRunner()
 ATTACH_ARGV = tuple(shlex.split("colab ssh --proxy-mode --attach att-ep")[1:])
@@ -572,6 +572,76 @@ def _block_other_traffic(mocker) -> list[MagicMock]:
     guards = [mocker.patch.object(o, a, side_effect=refusal) for o, a in blocked]
     guards.extend(mocker.patch.object(o, a, return_value=None) for o, a in built)
     return guards
+
+
+def test_proxy_mode_connects_stored_cli_session_without_listing(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "cli-ep", records=[CLI])
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "cli"])
+
+    assert result.exit_code == 0, result.output
+    assert _requested(real_state) == []
+
+
+def test_proxy_mode_creates_runtime_when_name_is_unlisted(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "other-ep", records=[CLI])
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "job"])
+
+    assert result.exit_code == 1, result.output
+    assert "/tun/m/assign?" in str(result.exception)
+    assert "Creating runtime 'job'" in result.output
+    paths = [request.partition("?")[0] for request in _requested(real_state)]
+    assert paths == ["assignments", "assign"]
+
+
+def test_proxy_mode_refuses_to_create_runtime_named_after_listed_one(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "m-s-abc123", records=[CLI])
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "m-s-abc123"])
+
+    assert result.exit_code == 1, result.output
+    assert _requested(real_state) == ["assignments"]
+    assert "Creating runtime" not in result.output
+    attach = cli_command("ssh --proxy-mode", "m-s-abc123", option="--attach")
+    assert attach in result.output
+
+
+def test_proxy_mode_refuses_to_create_runtime_on_listing_error(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, records=[CLI])
+    use_guarded_client(real_state, mocker)
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "m-s-abc123"])
+
+    assert result.exit_code == 1, result.output
+    assert _requested(real_state) == ["assignments"]
+    assert "Creating runtime" not in result.output
+    attach = cli_command("ssh --proxy-mode", "m-s-abc123", option="--attach")
+    assert attach not in result.output
+
+
+@pytest.mark.parametrize("flag", ["--gpu", "--tpu"])
+def test_proxy_mode_refuses_a_bad_accelerator_before_listing(
+    real_state, tmp_path, mocker, ws_connect, flag
+):
+    real_state._store = StateStore(str(tmp_path / "sessions.json"))
+    use_guarded_client(real_state, mocker, AssignmentsSession("job"))
+    argv = ["ssh", "--proxy-mode", "-s", "job", flag, "typo"]
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == 2, result.output
+    assert f"Invalid value for {flag}: unsupported value 'typo'" in result.output
+    assert _requested(real_state) == []
+    ws_connect.assert_not_called()
 
 
 def test_attach_keeps_other_attached_sessions(real_state, tmp_path, mocker, ws_connect):
