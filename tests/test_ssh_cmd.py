@@ -194,6 +194,25 @@ def test_ssh_without_cmd_builds_interactive_argv(mocker, extra):
     ]
 
 
+def test_ssh_cmd_builds_cli_argv(mocker):
+    mocker.patch.object(execution, "is_stdin_tty", return_value=False)
+    call = mocker.patch("subprocess.call", return_value=0)
+    proxy = [sys.executable, "-m", "colab_cli.cli", "ssh", "--proxy-mode"]
+    proxy.extend(["-s", "s1", "--colab-internal-mode", "cmd"])
+    opts = f"StrictHostKeyChecking=no -o UserKnownHostsFile={os.devnull}"
+
+    result = runner.invoke(app, ["ssh", "-s", "s1", "--", "true"])
+
+    assert result.exit_code == 0, result.output
+    assert call.call_args.args[0] == [
+        "ssh",
+        "-o",
+        f"ProxyCommand={shlex.join(proxy)}",
+        *f"-o {opts} -o LogLevel=ERROR -T root@colab-runtime".split(),
+        "cd /content 2>/dev/null; true",
+    ]
+
+
 @pytest.mark.parametrize(
     ("cmd", "tty"),
     [([], True), ([], False), (["--", "true"], True), (["--", "true"], False)],

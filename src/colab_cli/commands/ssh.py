@@ -536,12 +536,31 @@ def _ssh_null_device() -> str:
     return os.devnull
 
 
-def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
-    """Builds the shared ``ssh`` invocation (ProxyCommand + hardening)."""
+_ATTACHED_SSH_OPTIONS = (
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "ControlMaster=no",
+    "ControlPath=none",
+    "ClearAllForwardings=yes",
+    "GSSAPIDelegateCredentials=no",
+    "Tunnel=no",
+)
+
+
+def _ssh_base_args(
+    session: SessionState, identity: Optional[str], mode: str
+) -> list[str]:
+    """Builds the shared ``ssh`` invocation (ProxyCommand + hardening).
+
+    Attached sessions connect to runtimes the CLI did not create, so agent,
+    X11 and port forwarding, Kerberos credential delegation, tunnel devices
+    and connection sharing from ``~/.ssh/config`` are turned off on the
+    command line.
+    """
     args = [
         "ssh",
         "-o",
-        f"ProxyCommand={proxy_command}",
+        f"ProxyCommand={_proxy_command(session, identity, mode)}",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
@@ -549,6 +568,9 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
         "-o",
         "LogLevel=ERROR",
     ]
+    if session.attached is True:
+        for option in _ATTACHED_SSH_OPTIONS:
+            args.extend(["-o", option])
     if identity:
         ssh_identity = os.path.expanduser(identity)
         if ssh_identity.endswith(".pub"):
@@ -578,9 +600,7 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
-    ssh_args = _ssh_base_args(
-        _proxy_command(session, identity, "interactive"), identity
-    )
+    ssh_args = _ssh_base_args(session, identity, "interactive")
     ssh_args.append("-t")
     ssh_args.append(_SSH_HOST)
     ssh_args.append(
@@ -605,8 +625,7 @@ def _run_remote_command(
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
-    proxy = _proxy_command(session, identity, _CMD_SSH_MODE)
-    ssh_args = _ssh_base_args(proxy, identity)
+    ssh_args = _ssh_base_args(session, identity, _CMD_SSH_MODE)
     tty = execution.is_stdin_tty() and execution.is_stdout_tty()
     ssh_args.append("-t" if tty else "-T")
     ssh_args.append(_SSH_HOST)
