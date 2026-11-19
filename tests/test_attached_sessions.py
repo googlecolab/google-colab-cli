@@ -381,45 +381,74 @@ def test_damaged_sessions_file_blocks_unassign_and_stop(real_state, tmp_path, mo
     assert sessions_file.read_bytes() == before
 
 
-def test_teardown_never_reaches_attached_endpoint(real_state, mocker, capsys):
-    _seed_store(real_state, mocker, (ATT, SHARED), ("att-ep",))
+def _stub_assign(real_state, mocker, endpoint: str, expires_in: int = 3600) -> None:
+    mocker.patch.object(
+        real_state.client,
+        "assign",
+        return_value=PostAssignmentResponse(
+            accelerator=Accelerator.NONE,
+            endpoint=endpoint,
+            runtimeProxyInfo=RuntimeProxyInfo(
+                token="t", tokenExpiresInSeconds=expires_in, url=f"https://{endpoint}"
+            ),
+            variant=AssignmentVariant.DEFAULT,
+        ),
+    )
 
-    cleanup_ok = run_cmd._teardown("cli2", fresh_session(*SHARED), reason="x")
 
-    assert cleanup_ok is True
+def test_teardown_never_reaches_attached_endpoint(real_state, tmp_path, mocker):
+    _seed_store(real_state, mocker, (ATT,), ("att-ep",))
+    _stub_assign(real_state, mocker, SHARED[1])
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
+
+    result = runner.invoke(app, ["run", "-s", "cli2", str(script)])
+
+    assert result.exit_code == 0, result.output
     assert unassigned_endpoints(real_state) == set()
-    run_cmd.ColabRuntime.assert_not_called()
+    run_cmd.ColabRuntime.return_value.stop.assert_called_once_with()
     assert real_state.store.get("cli2") is None
     assert real_state.store.get("att").attached is True
-    err = capsys.readouterr().err
-    assert "Forgot session 'cli2'; its runtime is attached" in err
-    assert "Error" not in err
+    assert "Forgot session 'cli2'; its runtime is attached" in result.output
+    assert "Error" not in result.output
 
 
 def test_cleanup_forgets_an_ended_attached_runtime(real_state, tmp_path, mocker):
     _seed_store(real_state, mocker, (CLI,), ("cli-ep",))
-    ended = fresh_session(*ATT)
-    ended.token_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
-    real_state.store.add(ended)
+    _stub_assign(real_state, mocker, "job-ep", expires_in=0)
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
 
-    cleanup_ok = run_cmd._teardown("att", fresh_session(*ATT), reason="x")
+    def replace_with_ended_attached(code: str, **kwargs) -> list[dict]:
+        if "print(1)" in code:
+            ended = fresh_session("job", "att-ep", True)
+            ended.token_expires_at = datetime.now(timezone.utc) - timedelta(minutes=1)
+            real_state.store.add(ended)
+        return []
 
-    assert cleanup_ok is True
-    assert unassigned_endpoints(real_state) == set()
+    run_cmd.ColabRuntime.return_value.execute_code.side_effect = (
+        replace_with_ended_attached
+    )
+
+    result = runner.invoke(app, ["run", "-s", "job", str(script)])
+
+    assert result.exit_code == 0, result.output
+    assert "att-ep" not in unassigned_endpoints(real_state)
     assert list(json.loads((tmp_path / "sessions.json").read_text())) == ["cli"]
-    run_cmd.ColabRuntime.assert_not_called()
+    run_cmd.ColabRuntime.return_value.stop.assert_called_once_with()
 
 
-def test_cleanup_retry_hint_quotes_the_name(real_state, tmp_path, mocker, capsys):
+def test_cleanup_retry_hint_quotes_the_name(real_state, tmp_path, mocker):
     real_state._store = StateStore(str(tmp_path / "sessions.json"))
-    record = fresh_session("my run", "my-ep", False)
-    real_state.store.add(record)
     use_guarded_client(real_state, mocker)
+    _stub_assign(real_state, mocker, "my-ep")
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
 
-    cleanup_ok = run_cmd._teardown("my run", record, reason="script_exit")
+    result = runner.invoke(app, ["run", "-s", "my run", str(script)])
 
-    assert cleanup_ok is True
-    assert "`colab stop -s 'my run'`" in capsys.readouterr().err
+    assert result.exit_code == 0, result.output
+    assert "`colab stop -s 'my run'`" in result.output
 
 
 def _fake_run_client(real_state, tmp_path):

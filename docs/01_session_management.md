@@ -141,10 +141,12 @@ end to end; mocked timeouts alone do not establish backend compatibility.
   shutting down its kernel or unassigning its runtime, and print
   `[colab] '<name>' wasn't created by the cli and isn't stopped, only removed`
   `from sessions list`. `Client.unassign` refuses any endpoint the store holds
-  as attached, `colab run` cleanup removes its non-attached record only once
-  its runtime is released (otherwise it keeps the record and prints a
-  `colab stop -s <name>` retry hint), and `colab new -s` / `colab run -s`
-  refuse an attached name before any request.
+  as attached, `colab run` cleanup forgets a non-attached record when its
+  endpoint is already attached, keeps the record without a retry hint (and
+  exits non-zero) on an attached-runtime unassign refusal, and prints a
+  `colab stop -s <name>` retry hint when a store error (exiting non-zero) or
+  transient unassign failure leaves the runtime assigned; `colab new -s` and
+  `colab run -s` refuse an attached name before any request.
 - **API**: `POST https://colab.sandbox.google.com/tun/m/unassign/<endpoint>` (based on `tpu-v5e1-unassign.har`).
 - **Flow**:
     1.  Perform a `GET` request to the unassign URL to obtain a fresh XSRF token.
