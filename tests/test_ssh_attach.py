@@ -358,25 +358,7 @@ def _child_of(ssh_call) -> list[str]:
     return words[words.index("colab_cli.cli") + 1 :]
 
 
-ATTACH_BRANCHES = {
-    "listed": (["att-ep"], [CLI], 7, 0),
-    "ssh-fails": (["att-ep"], [], 255, None),
-    "unlisted": (["other-ep"], [CLI], 1, None),
-    "listing-error": (None, [CLI], 1, None),
-    "stale-unlisted": (["other-ep"], [CLI, ("att-ep", "att-ep", True)], 1, None),
-    "stale-listing-error": (None, [CLI, ("att-ep", "att-ep", True)], 1, None),
-    "pruned": (["att-ep"], [CLI, ("att-ep", "att-ep", True)], 7, 0),
-    "pruned-ended": ([], [CLI, ("att-ep", "att-ep", True)], 7, 1),
-}
-
-
-@SHELL_AND_COMMAND
-@pytest.mark.parametrize("branch", ATTACH_BRANCHES)
-def test_attach_shell_and_command_only_list_runtimes(
-    real_state, tmp_path, mocker, branch, cmd
-):
-    listed, records, code, child_code = ATTACH_BRANCHES[branch]
-    pruned = branch.startswith("pruned")
+def _setup_attach_shell_test(real_state, tmp_path, mocker, listed, records, spawn_code):
     _listing(real_state, tmp_path, mocker, *(listed or []), records=records)
     if listed is None:
         use_guarded_client(real_state, mocker)
@@ -387,29 +369,118 @@ def test_attach_shell_and_command_only_list_runtimes(
     mocker.patch.object(session_cmd, "new", side_effect=refusal)
     mocker.patch.object(ssh_module, "_auto_create_session", side_effect=refusal)
     guards = _block_other_traffic(mocker)
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=spawn_code)
+    return guards, spawn
+
+
+@SHELL_AND_COMMAND
+@pytest.mark.parametrize(
+    ("listed", "records"),
+    [
+        (["other-ep"], [CLI]),
+        (None, [CLI]),
+        (["other-ep"], [CLI, ("att-ep", "att-ep", True)]),
+        (None, [CLI, ("att-ep", "att-ep", True)]),
+    ],
+    ids=["unlisted", "listing-error", "stale-unlisted", "stale-listing-error"],
+)
+def test_attach_shell_and_command_refuse_without_spawning_ssh(
+    real_state, tmp_path, mocker, listed, records, cmd
+):
+    guards, spawn = _setup_attach_shell_test(
+        real_state, tmp_path, mocker, listed, records, 1
+    )
     cli_record = real_state.store.get("cli")
     before = _session_bytes(tmp_path)
-    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=code)
-    target = ["-s", "att-ep"] if pruned else ["--attach", "att-ep"]
 
-    result = runner.invoke(app, ["ssh", *target, *cmd])
+    result = runner.invoke(app, ["ssh", "--attach", "att-ep", *cmd])
 
-    assert result.exit_code == code, result.output
+    assert result.exit_code == 1, result.output
     assert _session_bytes(tmp_path) == before
-    if code == 1:
-        spawn.assert_not_called()
-    else:
-        spawn.assert_called_once()
-        assert spawn.call_args.args[0][-1].endswith("; ls" if cmd else " -l")
-        child = _child_of(spawn.call_args)
-        mode = "cmd" if cmd else "interactive"
-        assert child == [*ATTACH_ARGV, "--colab-internal-mode", mode]
-        if child_code is not None:
-            if pruned:
-                real_state.store.remove("att-ep", attached=True)
-            real_state.client.session.endpoints = listed
-            assert runner.invoke(app, child).exit_code == child_code
-    assert _requested(real_state) == ["assignments"] * (2 if branch == "listed" else 1)
+    spawn.assert_not_called()
+    assert _requested(real_state) == ["assignments"]
+    for guard in guards:
+        guard.assert_not_called()
+    assert real_state.store.get("cli") == cli_record
+
+
+@SHELL_AND_COMMAND
+def test_attach_shell_and_command_connect_and_reuse_attach_child(
+    real_state, tmp_path, mocker, cmd
+):
+    guards, spawn = _setup_attach_shell_test(
+        real_state, tmp_path, mocker, ["att-ep"], [CLI], 7
+    )
+    cli_record = real_state.store.get("cli")
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, ["ssh", "--attach", "att-ep", *cmd])
+
+    assert result.exit_code == 7, result.output
+    assert _session_bytes(tmp_path) == before
+    spawn.assert_called_once()
+    assert spawn.call_args.args[0][-1].endswith("; ls" if cmd else " -l")
+    child = _child_of(spawn.call_args)
+    mode = "cmd" if cmd else "interactive"
+    assert child == [*ATTACH_ARGV, "--colab-internal-mode", mode]
+    assert runner.invoke(app, child).exit_code == 0
+    assert _requested(real_state) == ["assignments", "assignments"]
+    for guard in guards:
+        guard.assert_not_called()
+    assert real_state.store.get("cli") == cli_record
+
+
+@SHELL_AND_COMMAND
+def test_attach_shell_and_command_propagate_ssh_exit_code(
+    real_state, tmp_path, mocker, cmd
+):
+    guards, spawn = _setup_attach_shell_test(
+        real_state, tmp_path, mocker, ["att-ep"], [], 255
+    )
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, ["ssh", "--attach", "att-ep", *cmd])
+
+    assert result.exit_code == 255, result.output
+    assert _session_bytes(tmp_path) == before
+    spawn.assert_called_once()
+    assert _requested(real_state) == ["assignments"]
+    for guard in guards:
+        guard.assert_not_called()
+
+
+@SHELL_AND_COMMAND
+@pytest.mark.parametrize(
+    ("listed", "child_code"),
+    [(["att-ep"], 0), ([], 1)],
+    ids=["pruned", "pruned-ended"],
+)
+def test_attached_record_shell_and_command_child_follows_listing(
+    real_state, tmp_path, mocker, listed, child_code, cmd
+):
+    guards, spawn = _setup_attach_shell_test(
+        real_state,
+        tmp_path,
+        mocker,
+        listed,
+        [CLI, ("att-ep", "att-ep", True)],
+        7,
+    )
+    cli_record = real_state.store.get("cli")
+    before = _session_bytes(tmp_path)
+
+    result = runner.invoke(app, ["ssh", "-s", "att-ep", *cmd])
+
+    assert result.exit_code == 7, result.output
+    assert _session_bytes(tmp_path) == before
+    spawn.assert_called_once()
+    child = _child_of(spawn.call_args)
+    mode = "cmd" if cmd else "interactive"
+    assert child == [*ATTACH_ARGV, "--colab-internal-mode", mode]
+    real_state.store.remove("att-ep", attached=True)
+    real_state.client.session.endpoints = listed
+    assert runner.invoke(app, child).exit_code == child_code
+    assert _requested(real_state) == ["assignments"]
     for guard in guards:
         guard.assert_not_called()
     assert real_state.store.get("cli") == cli_record
