@@ -16,16 +16,33 @@
 
 import re
 
+from google.auth.transport.requests import Request
 import typer
 
+from colab_cli.auth import token_info
+from colab_cli.client import Client
 from colab_cli.state import SessionState, cli_command
 
 _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+_UNNAMED_ACCOUNT = "the account this CLI uses (see `colab whoami`)"
 
 
 def _fail(message: str, code: int = 1) -> typer.Exit:
     typer.echo(f"[colab] Error: {message}", err=True)
     return typer.Exit(code=code)
+
+
+def _account(client: Client) -> str:
+    """Names the CLI's account for an error message, best effort."""
+    try:
+        credentials = client.session.credentials
+        credentials.refresh(Request())
+        email = token_info(credentials.token)["email"]
+    except Exception:
+        return _UNNAMED_ACCOUNT
+    if not isinstance(email, str) or not email.isprintable():
+        return _UNNAMED_ACCOUNT
+    return f"the account {email}"
 
 
 def check_options(
@@ -105,7 +122,10 @@ def listed_session(endpoint: str) -> SessionState:
         raise _fail(f"could not list your runtimes ({kind}).") from None
     match = next((a for a in listed if a.endpoint == endpoint), None)
     if match is None:
-        raise _fail(f"'{endpoint}' is not one of your runtimes.")
+        raise _fail(
+            f"'{endpoint}' is not one of your runtimes on {_account(client)}. "
+            "Attach to a runtime opened with that account."
+        )
     info = match.runtime_proxy_info
     return SessionState(
         name=known.name if known else endpoint,

@@ -13,13 +13,19 @@
 # limitations under the License.
 
 from datetime import datetime, timedelta, timezone
+import io
+import json
 import shlex
+import socket
+from unittest.mock import MagicMock
 from urllib.parse import parse_qs, urlparse
 
+import jupyter_kernel_client
 import pytest
 import websocket
 from session_fakes import (
     ATT,
+    ATT2,
     CLI,
     SHARED,
     AssignmentsSession,
@@ -33,6 +39,7 @@ from colab_cli.cli import app
 from colab_cli.client import (
     Accelerator,
     AssignmentVariant,
+    AttachedRuntimeError,
     COLAB_CLIENT_AGENT_HEADER,
     ListedAssignment,
     RuntimeProxyInfo,
@@ -40,6 +47,8 @@ from colab_cli.client import (
 )
 from colab_cli.commands import execution
 from colab_cli.commands import ssh as ssh_module
+from colab_cli.commands import ssh_attach
+from colab_cli.runtime import ColabRuntime
 from colab_cli.state import StateStore, StoreFileError
 
 runner = CliRunner()
@@ -403,6 +412,121 @@ def test_attach_refuses_a_damaged_sessions_file(
     assert "damaged" in result.output
     assert _requested(real_state) == []
     ws_connect.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "tokeninfo, account",
+    [
+        ({"email": "me@example.com"}, "the account me@example.com"),
+        (OSError("offline"), "the account this CLI uses (see `colab whoami`)"),
+        ({"aud": "x"}, "the account this CLI uses (see `colab whoami`)"),
+        ({"email": None}, "the account this CLI uses (see `colab whoami`)"),
+        (
+            {"email": "me@example.com\u202e\x07"},
+            "the account this CLI uses (see `colab whoami`)",
+        ),
+    ],
+    ids=["named", "unnamed", "no-email", "non-string-email", "unprintable"],
+)
+def test_unlisted_endpoint_names_the_account(
+    real_state, tmp_path, mocker, ws_connect, tokeninfo, account
+):
+    _listing(real_state, tmp_path, mocker, "other-ep")
+    credentials = MagicMock(token=None)
+    credentials.refresh.side_effect = lambda _: setattr(
+        credentials, "token", "cli-token"
+    )
+    real_state.client.session.credentials = credentials
+    urlopen = mocker.patch("urllib.request.urlopen")
+    if isinstance(tokeninfo, Exception):
+        urlopen.side_effect = tokeninfo
+    else:
+        urlopen.return_value = io.BytesIO(json.dumps(tokeninfo).encode())
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    assert result.exit_code == 1
+    expected = f"'att-ep' is not one of your runtimes on {account}."
+    assert expected in result.output
+    assert "cli-token" not in result.output
+    assert "access_token=cli-token" in urlopen.call_args.args[0]
+    ws_connect.assert_not_called()
+
+
+def _block_other_traffic(mocker) -> list[MagicMock]:
+    blocked = [
+        (socket, "getaddrinfo"),
+        (socket, "create_connection"),
+        (socket.socket, "connect"),
+        (socket.socket, "connect_ex"),
+        (websocket, "create_connection"),
+    ]
+    built = [
+        (ColabRuntime, "__init__"),
+        (jupyter_kernel_client.KernelClient, "__init__"),
+    ]
+    refusal = OSError("network use outside the test's fakes")
+    guards = [mocker.patch.object(o, a, side_effect=refusal) for o, a in blocked]
+    guards.extend(mocker.patch.object(o, a, return_value=None) for o, a in built)
+    return guards
+
+
+def test_attach_keeps_other_attached_sessions(real_state, tmp_path, mocker, ws_connect):
+    _listing(real_state, tmp_path, mocker, "att-ep", ATT2[1], records=[ATT2])
+
+    assert runner.invoke(app, list(ATTACH_ARGV)).exit_code == 0
+
+    kept = real_state.store.get(ATT2[0])
+    assert kept is not None and kept.attached is True
+    with pytest.raises(AttachedRuntimeError):
+        real_state.client.unassign(ATT2[1])
+    assert unassigned_endpoints(real_state) == set()
+
+
+@pytest.mark.parametrize(
+    "listed, child, code, lookups",
+    [
+        (["att-ep"], False, 0, 0),
+        (["other-ep"], False, 1, 1),
+        (None, False, 1, 0),
+        (["att-ep"], True, 0, 0),
+    ],
+    ids=["listed", "unlisted", "listing-error", "pruned-child"],
+)
+def test_attach_sends_only_the_listing_and_one_ssh_websocket(
+    real_state, tmp_path, mocker, ws_connect, listed, child, code, lookups
+):
+    others = [CLI, ATT2]
+    _listing(real_state, tmp_path, mocker, *(listed or []), records=others)
+    if listed is None:
+        use_guarded_client(real_state, mocker)
+    credentials = MagicMock(token="cli-token")
+    real_state.client.session.credentials = credentials
+    tokeninfo = mocker.patch.object(ssh_attach, "token_info")
+    tokeninfo.return_value = {"email": "me@example.com"}
+    kept = {name: real_state.store.get(name) for name, _, _ in others}
+    guards = _block_other_traffic(mocker)
+    argv = _child_argv("cmd") if child else list(ATTACH_ARGV)
+
+    result = runner.invoke(app, argv)
+
+    assert result.exit_code == code, result.output
+    assert _requested(real_state) == ["assignments"]
+    paths = [urlparse(c.args[0]).path for c in ws_connect.call_args_list]
+    assert paths == (["/colab/ssh"] if code == 0 else [])
+    assert tokeninfo.call_count == credentials.refresh.call_count == lookups
+    for guard in guards:
+        guard.assert_not_called()
+    assert {name: real_state.store.get(name) for name in kept} == kept
+
+
+def test_sync_never_stores_a_runtime_it_does_not_know(real_state, tmp_path, mocker):
+    _listing(real_state, tmp_path, mocker, "cli-ep", "browser-ep", records=[CLI])
+
+    real_state.sync_sessions()
+
+    assert list(json.loads((tmp_path / "sessions.json").read_text())) == ["cli"]
+    assert _store_files(tmp_path) == ["sessions.json"]
 
 
 @pytest.mark.parametrize(
