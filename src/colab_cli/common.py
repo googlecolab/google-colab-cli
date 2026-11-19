@@ -17,7 +17,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from typing import NoReturn, Optional
 
@@ -32,8 +32,10 @@ from colab_cli.state import (
     StateStore,
     StoreError,
     cli_command,
+    hidden_note,
     make_private,
     private_opener,
+    shown,
 )
 
 # Headroom so a token doesn't expire mid-command.
@@ -46,19 +48,21 @@ def _apply_proxy_info(s: SessionState, info: RuntimeProxyInfo):
     s.token_expires_at = info.expires_at()
 
 
-def exit_ssh_only(name: str, more: str = "") -> NoReturn:
+def exit_ssh_only(name: str, more: str = "", *, hidden: Iterable[str] = ()) -> NoReturn:
     """Prints an ssh-only error for an attached session and exits.
 
     Args:
       name: Session name the caller tried to use.
       more: Optional trailing text appended after the ``colab ssh`` command.
+      hidden: Extra store values shown in ``more`` to check for unprintables.
 
     Raises:
       typer.Exit: Always exits with code 1.
     """
     typer.echo(
-        f"[colab] Error: Session '{name}' uses a runtime the CLI did not"
-        f" create. Use it with {cli_command('ssh', name)}{more}.",
+        f"[colab] Error: Session '{shown(name)}' uses a runtime the CLI did not"
+        f" create. Use it with {cli_command('ssh', name)}{more}."
+        f"{hidden_note(name, *hidden)}",
         err=True,
     )
     raise typer.Exit(1)
@@ -75,9 +79,10 @@ def exit_attached_runtime(name: str, attached_name: str) -> NoReturn:
       typer.Exit: Always exits with code 1.
     """
     typer.echo(
-        f"[colab] Error: Session '{name}' uses the same runtime as attached"
-        f" session '{attached_name}'. Use {cli_command('ssh', attached_name)},"
-        f" or remove '{name}' with {cli_command('stop', name)}.",
+        f"[colab] Error: Session '{shown(name)}' uses the same runtime as"
+        f" attached session '{shown(attached_name)}'. Use"
+        f" {cli_command('ssh', attached_name)}, or remove '{shown(name)}' with"
+        f" {cli_command('stop', name)}.{hidden_note(name, attached_name)}",
         err=True,
     )
     raise typer.Exit(1)
@@ -86,9 +91,10 @@ def exit_attached_runtime(name: str, attached_name: str) -> NoReturn:
 def _exit_only_attached(sessions: Mapping[str, SessionState]) -> NoReturn:
     attached = [n for n, s in sessions.items() if s.attached]
     first, *others = sorted(attached or sessions)
-    also = f" (also attached: {', '.join(others)})" if others else ""
+    names = ", ".join(shown(other) for other in others)
+    also = f" (also attached: {names})" if others else ""
     remove = f", or remove it with {cli_command('stop', first)}"
-    exit_ssh_only(first, remove + also)
+    exit_ssh_only(first, remove + also, hidden=others)
 
 
 def _is_attached_session(store: StateStore, s: SessionState) -> bool:

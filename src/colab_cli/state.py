@@ -82,14 +82,41 @@ def make_private(path: str) -> None:
         os.chmod(path, _OWNER_ONLY_MODE)
 
 
+def shown(value: str, placeholder: str = "<name>") -> str:
+    """Returns a store value for a message, or `placeholder` if unprintable.
+
+    A hand-edited store file can hold names with escape sequences that would
+    rewrite the terminal; dropping those characters could name another
+    session.
+
+    Args:
+      value: A session name or endpoint read from the store.
+      placeholder: What to show instead of a `value` that is not printable.
+    """
+    return value if value.isprintable() else placeholder
+
+
+def hidden_note(*values: str) -> str:
+    """Returns the note for a message that hides any of `values`, or ""."""
+    if all(value.isprintable() for value in values):
+        return ""
+    return " A value in angle brackets has characters that cannot be shown."
+
+
 def cli_command(verb: str, name: str, option: str = "-s") -> str:
     """Returns a `colab VERB OPTION NAME` hint with the name shell-quoted.
+
+    A name that is not printable becomes `<name>`, or `<endpoint>` for
+    --attach, so the hint names no session; the message adds `hidden_note`.
 
     Args:
       verb: The `colab` subcommand, with any options that go before OPTION.
       name: The session name or endpoint that OPTION takes.
       option: The option that takes `name`.
     """
+    if not name.isprintable():
+        placeholder = "<endpoint>" if option == "--attach" else "<name>"
+        return f"`colab {verb} {option} {placeholder}`"
     return f"`colab {verb} {option} {shlex.quote(name)}`"
 
 
@@ -399,15 +426,16 @@ def attached_target(
             s.endpoint == endpoint or k in reserved or s.name in reserved
         ):
             raise AttachConflictError(
-                f"'{endpoint}' is in use by the CLI session '{k}'; "
-                f"connect to it with {cli_command('ssh', k)}."
+                f"'{shown(endpoint, '<endpoint>')}' is in use by the CLI session"
+                f" '{shown(k)}'; connect to it with"
+                f" {cli_command('ssh', k)}.{hidden_note(endpoint, k)}"
             )
     if not known:
         for k, s in sessions.items():
             if s.attached is True and endpoint in (k, s.name):
                 raise AttachConflictError(
-                    f"'{endpoint}' is already an attached session for another "
-                    f"runtime; forget it with {cli_command('stop', k)}, then "
-                    "attach again."
+                    f"'{shown(endpoint)}' is already an attached session for"
+                    f" another runtime; forget it with {cli_command('stop', k)},"
+                    f" then attach again.{hidden_note(endpoint, k)}"
                 )
     return key, name
