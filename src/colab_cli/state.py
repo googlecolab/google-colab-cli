@@ -13,8 +13,10 @@
 # limitations under the License.
 
 import contextlib
+import errno
 import json
 import os
+import stat
 from datetime import datetime
 from typing import Dict, Optional, Tuple, Iterator, IO
 
@@ -78,10 +80,52 @@ def make_private(path: str) -> None:
         os.chmod(path, _OWNER_ONLY_MODE)
 
 
+class StoreError(Exception):
+    """A session store problem that the CLI reports as an error message."""
+
+
+class StoreFileError(StoreError):
+    """A store file is unsafe to use, unreadable or damaged."""
+
+    def __init__(self, path: str, reason: str):
+        super().__init__(f"Refusing to use '{path}': {reason}. Fix or remove it.")
+
+
+def _check_store_file(path: str, fd: int | None = None) -> None:
+    """Fails on POSIX unless `path` is a non-symlink file of this user (0600)."""
+    if os.name != "posix":
+        return
+    info = os.fstat(fd) if fd is not None else os.lstat(path)
+    if stat.S_ISLNK(info.st_mode):
+        raise StoreFileError(path, "it is a symbolic link")
+    if info.st_uid != os.getuid():
+        raise StoreFileError(path, "it belongs to another user")
+    if stat.S_IMODE(info.st_mode) != _OWNER_ONLY_MODE:
+        try:
+            os.chmod(fd if fd is not None else path, _OWNER_ONLY_MODE)
+        except OSError as e:
+            raise StoreFileError(path, "it cannot be made private") from e
+
+
+def _store_opener(path: str, flags: int) -> int:
+    return private_opener(path, flags | getattr(os, "O_NOFOLLOW", 0))
+
+
+def _open_error(path: str, e: OSError) -> StoreFileError:
+    if e.errno == errno.ELOOP:
+        return StoreFileError(path, "it is a symbolic link")
+    return StoreFileError(path, e.strerror or "it cannot be opened")
+
+
 class _LockedFileStore:
+    _refuses_unsafe_files = True
+
     def __init__(self, path: str):
         self.path = path
         self.lock_path = "%s.lock" % self.path
+        for existing in (self.path, self.lock_path):
+            if self._refuses_unsafe_files and os.path.lexists(existing):
+                _check_store_file(existing)
         self._ensure_dir()
         # ReadWriteLock gives us shared (concurrent) readers and exclusive
         # writers -- the cross-platform equivalent of fcntl LOCK_SH/LOCK_EX.
@@ -91,7 +135,8 @@ class _LockedFileStore:
         # guard then raises RuntimeError when two threads contend for the write
         # lock. We want them to actually serialize via the underlying file lock.
         self._rwlock = filelock.ReadWriteLock(self.lock_path, is_singleton=False)
-        make_private(self.path)
+        if not self._refuses_unsafe_files:
+            make_private(self.path)
 
     def _ensure_dir(self):
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
@@ -103,23 +148,51 @@ class _LockedFileStore:
         f.flush()
         os.fsync(f.fileno())
 
+    def _open(self, mode: str) -> IO:
+        if not self._refuses_unsafe_files:
+            return open(self.path, mode, opener=private_opener)
+        try:
+            f = open(self.path, mode, opener=_store_opener)
+        except OSError as e:
+            raise _open_error(self.path, e) from e
+        try:
+            _check_store_file(self.path, f.fileno())
+        except StoreFileError:
+            f.close()
+            raise
+        return f
+
+    @contextlib.contextmanager
+    def _locked(self, lock) -> Iterator[None]:
+        if self._refuses_unsafe_files and os.path.lexists(self.lock_path):
+            _check_store_file(self.lock_path)
+        with contextlib.ExitStack() as stack:
+            try:
+                stack.enter_context(lock)
+            except OSError as e:
+                raise _open_error(self.lock_path, e) from e
+            yield
+
     @contextlib.contextmanager
     def _lock_shared(self) -> Iterator[Optional[IO]]:
-        if not os.path.exists(self.path):
+        exists = os.path.lexists if self._refuses_unsafe_files else os.path.exists
+        if not exists(self.path):
             yield None
             return
-        with self._rwlock.read_lock():
-            with open(self.path, "r") as f:
+        with self._locked(self._rwlock.read_lock()):
+            with self._open("r") as f:
                 yield f
 
     @contextlib.contextmanager
     def _lock_exclusive(self) -> Iterator[IO]:
-        with self._rwlock.write_lock():
-            with open(self.path, "a+", opener=private_opener) as f:
+        with self._locked(self._rwlock.write_lock()):
+            with self._open("a+") as f:
                 yield f
 
 
 class SettingsStore(_LockedFileStore):
+    _refuses_unsafe_files = False
+
     def __init__(self, path: Optional[str] = None):
         if not path:
             path = os.path.expanduser(
@@ -161,8 +234,8 @@ class StateStore(_LockedFileStore):
                 return {}
             data = json.loads(content)
             return {k: SessionState(**v) for k, v in data.items()}
-        except Exception:
-            return {}
+        except Exception as e:
+            raise StoreFileError(self.path, "it is damaged") from e
 
     def _save_raw(self, f, sessions: Dict[str, SessionState]):
         content = json.dumps(
