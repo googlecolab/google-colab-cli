@@ -31,9 +31,12 @@ below corresponds to a tag of the same name.
   be listed for the CLI's account, and `--attach` never creates, stops or
   unassigns a runtime. The listed proxy URL, token, variant and machine shape
   are saved as an attached session in `sessions.json` only once a connection
-  succeeds, so a failed handshake or missing key changes nothing. An `ssh`
-  command or `Host` block of your own that runs `colab ssh --proxy-mode
-  --attach` as its ProxyCommand keeps its own forwarding settings.
+  succeeds, so a failed handshake or missing key changes nothing. `-s`, `--gpu`,
+  `--tpu`, `--high-mem` and `--force` are refused with `--attach`, `--force` is
+  refused on attached sessions, `--rm` is ignored, and an endpoint or name a CLI
+  session uses is refused in favor of `colab ssh -s NAME`. An `ssh` command or
+  `Host` block of your own that runs `colab ssh --proxy-mode --attach` as its
+  ProxyCommand keeps its own forwarding settings.
 - **ssh:** `colab ssh [-s NAME] -- CMD` runs one command on an existing runtime and exits with its status. Output is byte-exact when piped (a PTY only when stdin and stdout are terminals), and it never creates a runtime. Its handshake is tagged `ssh-mode-cmd`.
 - **sessions:** Track sessions attached to runtimes the CLI did not create
   in `sessions.json`, refuse unassignment for attached endpoints, make
