@@ -294,7 +294,7 @@ def test_unlisted_endpoint_creates_nothing(
     result = runner.invoke(app, list(ATTACH_ARGV))
 
     assert result.exit_code == 1
-    assert "'att-ep' is not one of your runtimes" in result.output
+    assert "No runtime 'att-ep' found for" in result.output
     ws_connect.assert_not_called()
     assert _requested(real_state) == ["assignments"]
     assert _store_files(tmp_path) == []
@@ -444,11 +444,12 @@ def test_unlisted_endpoint_names_the_account(
     real_state, tmp_path, mocker, ws_connect, tokeninfo, account
 ):
     _listing(real_state, tmp_path, mocker, "other-ep")
-    credentials = MagicMock(token=None)
+    credentials = MagicMock(token=None, valid=False)
     credentials.refresh.side_effect = lambda _: setattr(
         credentials, "token", "cli-token"
     )
     real_state.client.session.credentials = credentials
+    real_state.client.colab_domain = "https://colab.example.test"
     urlopen = mocker.patch("urllib.request.urlopen")
     if isinstance(tokeninfo, Exception):
         urlopen.side_effect = tokeninfo
@@ -458,7 +459,12 @@ def test_unlisted_endpoint_names_the_account(
     result = runner.invoke(app, list(ATTACH_ARGV))
 
     assert result.exit_code == 1
-    expected = f"'att-ep' is not one of your runtimes on {account}."
+    assert result.output.replace("\n", "").isprintable(), result.output
+    expected = (
+        f"No runtime 'att-ep' found for {account} on colab.example.test. "
+        "Sandbox, local and custom GCE runtimes are not listed. Open the "
+        "runtime with that account on that site, or check the endpoint id."
+    )
     assert expected in result.output
     assert "cli-token" not in result.output
     assert "access_token=cli-token" in urlopen.call_args.args[0]
@@ -512,7 +518,7 @@ def test_attach_sends_only_the_listing_and_one_ssh_websocket(
     _listing(real_state, tmp_path, mocker, *(listed or []), records=others)
     if listed is None:
         use_guarded_client(real_state, mocker)
-    credentials = MagicMock(token="cli-token")
+    credentials = MagicMock(token="cli-token", valid=False)
     real_state.client.session.credentials = credentials
     tokeninfo = mocker.patch.object(ssh_attach, "token_info")
     tokeninfo.return_value = {"email": "me@example.com"}

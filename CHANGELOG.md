@@ -22,6 +22,11 @@ below corresponds to a tag of the same name.
   SSH session limit, `colab ssh` now says the limit is reached (N of N sessions
   in use on the runtime) and that the limit depends on the Colab plan. A 429
   without a usable limit keeps the previous message.
+- **sessions:** An empty `colab sessions` now says `No runtimes found for
+  <account> on <site>` and that sandbox, local and custom GCE runtimes are not
+  listed, instead of `No active sessions found on server.` The `--attach` error
+  for an unlisted endpoint says the same for that endpoint and adds a remedy.
+  Scripts that check for an empty listing should match `No runtimes found for`.
 
 ### Added
 

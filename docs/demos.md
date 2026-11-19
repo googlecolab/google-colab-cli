@@ -613,5 +613,7 @@ uv run colab --auth=adc sessions
 
 ```output
 [colab] Pruned 1 stale local session(s).
-[colab] No active sessions found on server.
+[colab] No runtimes found for the account you@example.com on colab.research.google.com. Sandbox, local and custom GCE runtimes are not listed.
 ```
+
+*The last line above was updated by hand for the current message; it is not part of the 2026-05-07 capture.*
