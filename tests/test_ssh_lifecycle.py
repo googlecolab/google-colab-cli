@@ -54,6 +54,7 @@ def _make_session(
     s.url = url
     s.token = token
     s.endpoint = endpoint
+    s.attached = False
     return s
 
 
