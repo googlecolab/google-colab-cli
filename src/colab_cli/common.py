@@ -339,6 +339,7 @@ class State:
 state = State()
 
 _SECRET_FIELD_PATTERN = r"(?:[\w-]*token|code|code_verifier|client_secret)"
+_SECRET_JSON_FIELD_PATTERN = rf"(?:{_SECRET_FIELD_PATTERN}|url)"
 # Each alternative has exactly one capturing group, the prefix to keep:
 # _RedactingFormatter keeps m.group(m.lastindex) and masks the rest.
 # Grouped value repeats are possessive (++) so long values use constant memory.
@@ -348,9 +349,10 @@ _SECRET_RE = re.compile(
     (\b(?:authorization|cookie|set-cookie|x-colab-runtime-proxy-token
         |x-goog-colab-token)(?:['"]?\s*:|['"]\s*,)\s*(?:b?['"])?
         (?:(?:bearer|basic)\s+)?)[^'"\r\n]+
-    # Quoted token key in JSON or a dict repr, also bytes or escaped JSON; the
-    # value runs through JSON escapes like \/ up to a quote, escaped or not.
-    |((?<![\w-])b?\\?['"]{_SECRET_FIELD_PATTERN}\\?['"]\s*:\s*b?\\?['"])
+    # Quoted token or url key in JSON or a dict repr, also bytes or escaped
+    # JSON; the value runs through JSON escapes like \/ up to a quote, escaped
+    # or not.
+    |((?<![\w-])b?\\?['"]{_SECRET_JSON_FIELD_PATTERN}\\?['"]\s*:\s*b?\\?['"])
         (?:[^'"\\]|\\[^'"])++
     # Token key in a URL query or form body, also percent- or JSON-escaped
     # (%3D, %253D, \u003d), at a word start or after %XX, %25XX or \uXXXX.

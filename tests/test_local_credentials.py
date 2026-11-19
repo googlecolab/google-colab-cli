@@ -130,6 +130,9 @@ def test_chmod_failure_is_not_fatal(home, monkeypatch, relative):
 SECRET = "sentinel-0123456789abcdef"
 QUERY = f"/api/contents/x?authuser=0&colab-runtime-proxy-token={SECRET}"
 BODY = json.dumps({"endpoint": "e1", "runtimeProxyInfo": {"token": SECRET}})
+LISTING = json.dumps(
+    {"assignments": [{"endpoint": "e1", "runtimeProxyInfo": {"url": SECRET}}]}
+)
 ESCAPED_JSON = json.dumps(json.dumps({"token": SECRET, "next": "e1"}))
 ESCAPED_VALUE = f'{{"token": "abc\\u003d{SECRET}", "next": "e1"}}'
 ESCAPED_INNER = json.dumps(f'{{"code": "4\\/{SECRET}", "next": "e1"}}')
@@ -223,6 +226,7 @@ _LOGGED_TEXT = {
 }
 _CASES = {
     "json-body": (lambda: _issue_request(BODY), '"endpoint": "e1"'),
+    "listing-url": (lambda: _issue_request(LISTING), '"endpoint": "e1"'),
     "authorization-header": (lambda: _issue_request("", AUTH), "'Accept'"),
     "query-http": (_urllib3_get, '"GET /api/contents/x?authuser=0&colab-'),
     "exception": (lambda: LOG.error("x", exc_info=ERROR), "Max retries"),
