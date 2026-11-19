@@ -270,12 +270,15 @@ class StateStore(_LockedFileStore):
             sessions = self._load_raw(f)
             return sessions.get(name)
 
-    def remove(self, name: str):
+    def remove(self, name: str, *, attached: Optional[bool] = None):
         if not os.path.lexists(self.path):
             return
         with self._lock_exclusive() as f:
             sessions = self._load_raw(f)
-            if name in sessions:
+            current = sessions.get(name)
+            if current is not None and (
+                attached is None or (current.attached is True) == attached
+            ):
                 del sessions[name]
                 self._save_raw(f, sessions)
 
