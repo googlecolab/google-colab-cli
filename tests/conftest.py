@@ -21,6 +21,7 @@ import pytest
 import typer
 
 from colab_cli.auth import AuthProvider
+from colab_cli.client import Prod
 from colab_cli.common import State
 from colab_cli.history import HistoryLogger
 from colab_cli.state import StateStore
@@ -53,7 +54,11 @@ def mock_common_state(mocker, tmp_path):
     mock_state.store.is_attached_endpoint.return_value = False
     mock_state.store.attached_name_for_endpoint.return_value = None
     mock_state.settings_store.path = str(tmp_path / "settings.json")
-    mock_state.client = MagicMock()
+    mock_state.client = MagicMock(colab_domain=Prod().domain)
+    mock_state.existing_client = mock_state.client
+    credentials = mock_state.client.session.credentials
+    credentials.valid = False
+    credentials.refresh.side_effect = OSError("offline")
     mock_state.history = MagicMock()
     mock_state.auth_provider = AuthProvider.OAUTH2
     mock_state.config_path = None

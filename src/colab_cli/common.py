@@ -171,6 +171,11 @@ class State:
             )
         return self._client
 
+    @property
+    def existing_client(self) -> Optional[Client]:
+        """The client if one was built, without signing in to build one."""
+        return self._client
+
     def refuse_attached_name(self, name: str) -> None:
         """Exits if ``name`` already refers to an attached session in the store.
 

@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
+import json
 import logging
 import time
 from datetime import datetime, timedelta, timezone
@@ -211,11 +213,62 @@ def test_cli_sessions_orphaned_assignment_marked(mock_client, mock_common_state)
     )
 
 
-def test_cli_sessions_no_assignments(mock_client, mock_common_state):
+@pytest.mark.parametrize(
+    ("tokeninfo", "account"),
+    [
+        ({"email": "me@example.com"}, "the account me@example.com"),
+        (OSError("offline"), "the account this CLI uses (see `colab whoami`)"),
+        (
+            {"email": "me@example.com\u202e\x07"},
+            "the account this CLI uses (see `colab whoami`)",
+        ),
+    ],
+    ids=["named", "unnamed", "unprintable"],
+)
+def test_cli_sessions_no_assignments(
+    mock_client, mock_common_state, mocker, tokeninfo, account
+):
+    mocker.patch("colab_cli.cli.auto_update.run_background_check")
     mock_common_state.sync_sessions.return_value = ({}, [])
+    mock_client.colab_domain = "https://colab.example.test"
+    credentials = MagicMock(token="cli-token", valid=True)
+    mock_client.session.credentials = credentials
+    urlopen = mocker.patch("urllib.request.urlopen")
+    if isinstance(tokeninfo, Exception):
+        urlopen.side_effect = tokeninfo
+    else:
+        urlopen.return_value = io.BytesIO(json.dumps(tokeninfo).encode())
+
     result = runner.invoke(app, ["sessions"])
+
     assert result.exit_code == 0
-    assert "No active sessions found on server." in result.output
+    assert result.output.replace("\n", "").isprintable(), result.output
+    assert (
+        f"No runtimes found for {account} on colab.example.test. "
+        "Sandbox, local and custom GCE runtimes are not listed."
+    ) in result.output
+    assert "check the endpoint id" not in result.output
+    assert "cli-token" not in result.output
+    urlopen.assert_called_once()
+    assert "access_token=cli-token" in urlopen.call_args.args[0]
+    credentials.refresh.assert_not_called()
+
+
+def test_cli_sessions_after_failed_sign_in(real_state, mocker):
+    real_state._client = None
+    creds = MagicMock(valid=False)
+    creds.refresh.side_effect = OSError("offline")
+    default = mocker.patch("google.auth.default", return_value=(creds, None))
+
+    result = runner.invoke(app, ["--auth=adc", "sessions"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("No valid default credentials found") == 1
+    default.assert_called_once()
+    assert (
+        "No runtimes found for the account this CLI uses (see `colab whoami`) "
+        "on colab.research.google.com."
+    ) in result.output
 
 
 def test_cli_status(mock_store, mock_common_state):

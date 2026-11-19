@@ -5,6 +5,11 @@ log:
 2026-12-02: `colab stop -s <target>` now falls back to `list_assignments()` and matches by server endpoint when `<target>` is not found in local state, allowing orphaned (`[?]`) assignments to be stopped directly (discussion #309).
 2026-12-01: Extracted `assign_runtime` in `session.py` (shared by `colab new` and `colab run`) to translate exhausted `HTTP 502/503/504` and `ReadTimeout` allocation failures into actionable CLI messages (including the browser Colab Terms of Service acceptance hint for first-time/newly entitled accounts, `colab sessions`, and `COLAB_CLI_REQUEST_TIMEOUT`) with exit code 1 instead of raw tracebacks (#273).
 2026-11-23: `colab stop -s <name>` now exits 1 when the named session does not exist (or has already vanished from the backend), delegating missing-session handling to `State.get_session` (#251).
+2026-11-18: An empty `colab sessions` now prints `No runtimes found for
+  <account> on <site>. Sandbox, local and custom GCE runtimes are not listed.`
+  instead of `No active sessions found on server.` (reusing
+  `State.existing_client` after a failed sign-in so it prints the sign-in
+  advice only once).
 2026-11-18: `sessions.json` and its lock are opened without following symlinks,
   must be regular files and must be the user's own (tightened to 0600, and
   refused if that fails), and a damaged `sessions.json` is refused rather than

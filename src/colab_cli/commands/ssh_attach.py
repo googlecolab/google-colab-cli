@@ -15,12 +15,13 @@
 """Resolves ``colab ssh --attach`` to a runtime opened elsewhere."""
 
 import re
+from urllib.parse import urlparse
 
 from google.auth.transport.requests import Request
 import typer
 
 from colab_cli.auth import token_info
-from colab_cli.client import Client
+from colab_cli.client import Client, Prod
 from colab_cli.state import SessionState, cli_command
 
 _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
@@ -75,16 +76,36 @@ def _fail(message: str, code: int = 1) -> typer.Exit:
 
 
 def _account(client: Client) -> str:
-    """Names the CLI's account for an error message, best effort."""
+    """Names the CLI's account for a user-facing message, best effort."""
     try:
         credentials = client.session.credentials
-        credentials.refresh(Request())
+        if not credentials.valid:
+            credentials.refresh(Request())
         email = token_info(credentials.token)["email"]
     except Exception:
         return _UNNAMED_ACCOUNT
     if not isinstance(email, str) or not email.isprintable():
         return _UNNAMED_ACCOUNT
     return f"the account {email}"
+
+
+def no_runtime_message(client: Client | None, endpoint: str | None = None) -> str:
+    """Returns the message for an empty listing, or one without ``endpoint``."""
+    what = f"runtime '{endpoint}'" if endpoint else "runtimes"
+    if client is None:
+        account, domain = _UNNAMED_ACCOUNT, Prod().domain
+    else:
+        account, domain = _account(client), client.colab_domain
+    message = (
+        f"No {what} found for {account} on {urlparse(domain).hostname}. "
+        "Sandbox, local and custom GCE runtimes are not listed."
+    )
+    if endpoint:
+        message += (
+            " Open the runtime with that account on that site, or check the "
+            "endpoint id."
+        )
+    return message
 
 
 def check_options(
@@ -164,10 +185,7 @@ def listed_session(endpoint: str) -> SessionState:
         raise _fail(f"could not list your runtimes ({kind}).") from None
     match = next((a for a in listed if a.endpoint == endpoint), None)
     if match is None:
-        raise _fail(
-            f"'{endpoint}' is not one of your runtimes on {_account(client)}. "
-            "Attach to a runtime opened with that account."
-        )
+        raise _fail(no_runtime_message(client, endpoint))
     info = match.runtime_proxy_info
     return SessionState(
         name=known.name if known else endpoint,

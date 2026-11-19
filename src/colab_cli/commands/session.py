@@ -31,6 +31,7 @@ from colab_cli.client import (
     resolve_assign_shape,
     shape_display_label,
 )
+from colab_cli.commands.ssh_attach import no_runtime_message
 from colab_cli.utils import get_status_code
 from colab_cli.state import SessionState
 from colab_cli.runtime import ColabRuntime
@@ -313,7 +314,7 @@ def sessions_command():
 
     sessions, assignments = state.sync_sessions()
     if not assignments:
-        typer.echo("[colab] No active sessions found on server.")
+        typer.echo(f"[colab] {no_runtime_message(state.existing_client)}")
         return
 
     # Build endpoint -> local-name lookup so we can lead with the friendly name.
