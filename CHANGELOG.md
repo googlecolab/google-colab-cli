@@ -35,7 +35,9 @@ below corresponds to a tag of the same name.
   succeeds, so a failed handshake or missing key changes nothing. `-s`, `--gpu`,
   `--tpu`, `--high-mem` and `--force` are refused with `--attach`, `--force` is
   refused on attached sessions, `--rm` is ignored, and an endpoint or name a CLI
-  session uses is refused in favor of `colab ssh -s NAME`. An `ssh` command or
+  session uses is refused in favor of `colab ssh -s NAME`. Handshake 401, 404,
+  429 and 502 failures on attached sessions give attach-specific advice without
+  suggesting `colab new`, `colab stop` or `--force`. An `ssh` command or
   `Host` block of your own that runs `colab ssh --proxy-mode --attach` as its
   ProxyCommand keeps its own forwarding settings.
 - **ssh:** `colab ssh [-s NAME] -- CMD` runs one command on an existing runtime and exits with its status. Output is byte-exact when piped (a PTY only when stdin and stdout are terminals), and it never creates a runtime. Its handshake is tagged `ssh-mode-cmd`.

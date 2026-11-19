@@ -65,6 +65,18 @@ def ws_connect(mocker):
     return mocker.patch.object(websocket.WebSocket, "connect")
 
 
+_IMPORTED_GLOBALS = {m: dict(vars(m)) for m in (ssh_module, ssh_attach)}
+
+
+@pytest.fixture(autouse=True)
+def fresh_cli_modules() -> None:
+    for module, imported in _IMPORTED_GLOBALS.items():
+        current = vars(module)
+        for name in set(current) - set(imported):
+            del current[name]
+        current.update(imported)
+
+
 def _listing(local_state, tmp_path, mocker, *endpoints, records=()):
     local_state._store = StateStore(str(tmp_path / "sessions.json"))
     for args in records:
@@ -527,6 +539,122 @@ def test_sync_never_stores_a_runtime_it_does_not_know(real_state, tmp_path, mock
 
     assert list(json.loads((tmp_path / "sessions.json").read_text())) == ["cli"]
     assert _store_files(tmp_path) == ["sessions.json"]
+
+
+ATTACHED_ADVICE = {
+    (401, b""): [
+        "Run `colab status` to refresh saved tokens",
+        "reconnect it in the notebook",
+    ],
+    (404, b""): ["a past runtime version", "SSH is not enabled", "disconnected"],
+    (429, b""): ["Already-active SSH session (HTTP 429)", "Disconnect it"],
+    (429, b'{"error":"already-active-session","limit":2}'): [
+        "2 of 2 SSH sessions in use",
+    ],
+    (502, b""): ["SSH server did not answer", "Try again"],
+}
+FORBIDDEN_ON_ATTACH = ("colab new", "colab stop", "--attach", "--force")
+ENTRY_POINTS = {
+    "attach": lambda: list(ATTACH_ARGV),
+    "shell-child": lambda: _child_argv("interactive"),
+    "command-child": lambda: _child_argv("cmd"),
+    "stored-name": lambda: ["ssh", "--proxy-mode", "-s", "att"],
+    "expired-name": lambda: ["ssh", "--proxy-mode", "-s", "att"],
+    "bare-sole-attached": lambda: ["ssh", "--proxy-mode"],
+    "cli": lambda: ["ssh", "--proxy-mode", "-s", "cli"],
+}
+
+
+@pytest.mark.parametrize(
+    ("status", "body"),
+    list(ATTACHED_ADVICE),
+    ids=["401", "404", "429", "429-limit", "502"],
+)
+@pytest.mark.parametrize("entry", sorted(ENTRY_POINTS))
+def test_handshake_advice_matches_the_session(
+    real_state, tmp_path, mocker, ws_connect, status, body, entry
+):
+    records = [ATT] if entry == "bare-sole-attached" else [CLI, ATT]
+    _listing(real_state, tmp_path, mocker, "att-ep", records=records)
+    if entry == "expired-name":
+        expired = fresh_session(*ATT)
+        expired.token_expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+        real_state.store.add(expired)
+    ws_connect.side_effect = websocket.WebSocketBadStatusException(
+        f"Handshake status {status}", status, resp_body=body
+    )
+    attached = entry != "cli"
+
+    result = runner.invoke(app, ENTRY_POINTS[entry]())
+
+    assert result.exit_code == 1
+    assert f"(HTTP {status})" in result.output
+    if attached:
+        for expected in ATTACHED_ADVICE[(status, body)]:
+            assert expected in result.output
+        for forbidden in FORBIDDEN_ON_ATTACH:
+            assert forbidden not in result.output
+    else:
+        expected_cli = "--force" if status == 429 else "colab new"
+        assert expected_cli in result.output
+
+
+def test_stored_token_401_then_status_refreshes_it(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
+    ws_connect.side_effect = _bad_status(401)
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "att"])
+
+    assert result.exit_code == 1
+    assert "Run `colab status`" in result.output
+    assert _query(ws_connect)["colab-runtime-proxy-token"] == ["t"]
+    assert runner.invoke(app, ["status"]).exit_code == 0
+    record = real_state.store.get("att")
+    assert record is not None and record.attached and record.token == "token-att-ep"
+
+
+def test_attached_session_gets_generic_advice_on_other_statuses(
+    real_state, tmp_path, mocker, ws_connect
+):
+    _listing(real_state, tmp_path, mocker, records=[ATT])
+    ws_connect.side_effect = _bad_status(403)
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "att"])
+
+    assert result.exit_code == 1
+    generic = ssh_module._explain_handshake_failure(403, b"")
+    assert result.output == f"[colab] {generic}\n"
+
+
+@pytest.mark.parametrize(
+    ("listed", "records", "failure"),
+    [
+        (["att-ep"], [], None),
+        (["other-ep"], [], None),
+        (None, [], None),
+        (["att-ep"], [], _bad_status(404)),
+        (["att-ep"], [("mine", "att-ep", False)], None),
+    ],
+    ids=["attached", "unlisted", "listing-error", "no-ssh", "cli-record"],
+)
+def test_attach_never_shows_or_logs_secrets(
+    real_state, tmp_path, mocker, ws_connect, listed, records, failure
+):
+    _listing(real_state, tmp_path, mocker, *(listed or []), records=records)
+    if listed is None:
+        use_guarded_client(real_state, mocker)
+    ws_connect.side_effect = failure
+
+    result = runner.invoke(app, list(ATTACH_ARGV))
+
+    secrets = ["wss://", "colab-runtime-proxy-token="]
+    for ep in listed or []:
+        secrets.extend([f"token-{ep}", f"https://{ep}"])
+    for text in (result.output, (tmp_path / "colab.log").read_text()):
+        for secret in secrets:
+            assert secret not in text
 
 
 @pytest.mark.parametrize(

@@ -587,7 +587,7 @@ def test_ssh_pubkey_passes_through_verbatim(mock_common_state, mocker):
 
     captured = {}
 
-    def fake_connect(url, pubkey):
+    def fake_connect(url, pubkey, session=None):
         captured["pubkey"] = pubkey
         captured["url"] = url
         return MagicMock()

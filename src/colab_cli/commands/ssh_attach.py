@@ -25,6 +25,48 @@ from colab_cli.state import SessionState, cli_command
 
 _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UNNAMED_ACCOUNT = "the account this CLI uses (see `colab whoami`)"
+_HANDSHAKE_ADVICE = {
+    401: (
+        "Authentication failed (HTTP 401): the runtime refused its proxy "
+        "token. Run `colab status` to refresh saved tokens from your runtime "
+        "list, then connect again. If it still fails, the runtime may have "
+        "restarted or been reassigned; reconnect it in the notebook, then "
+        "connect again."
+    ),
+    404: (
+        "Endpoint not found (HTTP 404): this runtime has no /colab/ssh "
+        "endpoint, so it cannot be attached. Either it is on a past runtime "
+        "version, SSH is not enabled for it, or the runtime disconnected. "
+        "Check the notebook's runtime, or use another runtime."
+    ),
+    429: (
+        "Already-active SSH session (HTTP 429): another `colab ssh` is "
+        "connected to this runtime. Disconnect it and retry."
+    ),
+    502: (
+        "Bad gateway (HTTP 502): the runtime's SSH server did not answer. "
+        "Try again in a moment."
+    ),
+}
+
+
+def handshake_advice(
+    status: int | None,
+    session: SessionState | None,
+    *,
+    limit: int | None = None,
+) -> str | None:
+    """Returns handshake failure advice for an attached session, or None."""
+    if session is None or session.attached is not True or status is None:
+        return None
+    if status == 429 and limit is not None:
+        return (
+            f"SSH session limit reached (HTTP 429): {limit} of {limit} SSH "
+            "sessions in use on this runtime. Close another `colab ssh` or "
+            "IDE connection to it and retry. The limit depends on your Colab "
+            "plan."
+        )
+    return _HANDSHAKE_ADVICE.get(status)
 
 
 def _fail(message: str, code: int = 1) -> typer.Exit:
