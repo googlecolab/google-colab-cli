@@ -51,6 +51,7 @@ below corresponds to a tag of the same name.
 
 ### Fixed
 
+- **security:** On POSIX systems, a `sessions.json` file or its lock that is a symbolic link, is not a regular file (such as a FIFO or a directory) or belongs to another user is refused with a one-line error instead of being followed or opened, one the user owns that cannot be made private (0600) is refused instead of being used as it is, and a `sessions.json` file that cannot be read or parsed is refused instead of being read as empty.
 - **ssh:** `colab --config FILE ssh` and `colab --auth adc ssh` now keep those options in the ProxyCommand that `colab ssh` starts, so it uses the same sessions file and auth provider instead of the defaults.
 - **security:** Create the debug log (`~/.config/colab-cli/colab.log`),
   `sessions.json`, `settings.json` and session history files readable only by

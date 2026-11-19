@@ -5,6 +5,11 @@ log:
 2026-12-02: `colab stop -s <target>` now falls back to `list_assignments()` and matches by server endpoint when `<target>` is not found in local state, allowing orphaned (`[?]`) assignments to be stopped directly (discussion #309).
 2026-12-01: Extracted `assign_runtime` in `session.py` (shared by `colab new` and `colab run`) to translate exhausted `HTTP 502/503/504` and `ReadTimeout` allocation failures into actionable CLI messages (including the browser Colab Terms of Service acceptance hint for first-time/newly entitled accounts, `colab sessions`, and `COLAB_CLI_REQUEST_TIMEOUT`) with exit code 1 instead of raw tracebacks (#273).
 2026-11-23: `colab stop -s <name>` now exits 1 when the named session does not exist (or has already vanished from the backend), delegating missing-session handling to `State.get_session` (#251).
+2026-11-18: `sessions.json` and its lock are opened without following symlinks,
+  must be regular files and must be the user's own (tightened to 0600, and
+  refused if that fails), and a damaged `sessions.json` is refused rather than
+  read as empty; `settings.json`, which holds no tokens, keeps its earlier
+  handling.
 2026-11-18: `SessionState.attached` marks sessions attached to a runtime the
   CLI did not create in `sessions.json`; `Client.unassign` refuses attached
   endpoints, `colab stop` (including `--all` and `-s <endpoint>`) and
@@ -181,6 +186,13 @@ The runtime proxy token (`runtimeProxyInfo.token`) authenticates every request t
   (`settings.json`) both derive from `_LockedFileStore`, which guards
   concurrent access across independent `colab` invocations. `State.store` and
   `setup_logging` derive the default config directory from `SettingsStore.path`.
+- **Unsafe files**: On POSIX, `StateStore` checks `sessions.json` and its lock
+  when built and on each open (`O_NOFOLLOW` and `O_NONBLOCK`); a symbolic link,
+  non-regular file or file owned by another user raises `StoreFileError`, and
+  a user-owned file is tightened to 0600 (or raises `StoreFileError` if that
+  fails). A `sessions.json` file that cannot be read or parsed also raises
+  `StoreFileError` so the attached-endpoint guard fails closed. `SettingsStore`
+  skips these checks.
 - **Attached sessions**: `SessionState.attached` (default `False`) marks
   sessions in `sessions.json` attached to a runtime the CLI did not create;
   token refresh and session sync preserve the flag.

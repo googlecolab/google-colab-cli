@@ -30,6 +30,7 @@ from colab_cli.state import (
     StateStore,
     StoreFileError,
     UpdateNotice,
+    cli_command,
 )
 
 OWNER_ONLY = 0o600
@@ -561,3 +562,80 @@ def test_unfixable_store_file_mode_is_refused(tmp_path, mocker):
 
     with pytest.raises(StoreFileError, match="cannot be made private"):
         StateStore(str(path)).list()
+
+
+def test_cli_command_quotes_name():
+    quoted = cli_command("stop", "my run")
+
+    assert quoted == "`colab stop -s 'my run'`"
+    assert cli_command("ssh", "plain") == "`colab ssh -s plain`"
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.parametrize(
+    "read_op",
+    [lambda s: s.list(), lambda s: s.is_attached_endpoint("e"), lambda s: s.get("x")],
+    ids=["list", "attached-guard", "get"],
+)
+@pytest.mark.parametrize(
+    "damage",
+    [lambda p: p.write_text("not json"), lambda p: p.chmod(0)],
+    ids=["corrupt", "mode-0"],
+)
+def test_damaged_sessions_file_is_refused(tmp_path, damage, read_op):
+    sessions = tmp_path / "sessions.json"
+    store = _seed_store(sessions)
+    damage(sessions)
+
+    with pytest.raises(StoreFileError):
+        read_op(store)
+
+
+@pytest.mark.parametrize(
+    "op", [lambda s: s.list(), lambda s: s.remove("s")], ids=["read", "remove"]
+)
+def test_dangling_symlink_at_store_path_is_refused(tmp_path, op):
+    sessions = tmp_path / "sessions.json"
+    store = _seed_store(sessions)
+    sessions.unlink()
+    sessions.symlink_to(tmp_path / "gone.json")
+
+    with pytest.raises(StoreFileError, match="symbolic link"):
+        op(store)
+
+    assert not (tmp_path / "gone.json").exists()
+
+
+def test_directory_at_store_path_is_refused_untouched(tmp_path):
+    dir_path = tmp_path / "dir.json"
+    dir_path.mkdir()
+    dir_path.chmod(0o755)
+
+    with pytest.raises(StoreFileError, match="not a regular file"):
+        StateStore(str(dir_path)).list()
+
+    assert stat.S_IMODE(dir_path.stat().st_mode) == 0o755
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+def test_fifo_at_store_path_on_read_is_refused(tmp_path):
+    sessions = tmp_path / "sessions.json"
+    store = _seed_store(sessions)
+    sessions.unlink()
+    os.mkfifo(sessions)
+
+    with pytest.raises(StoreFileError, match="not a regular file"):
+        store.list()
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs a FIFO")
+@pytest.mark.parametrize("suffix", ["", ".lock"], ids=["data", "lock"])
+def test_fifo_at_store_or_lock_path_on_write_is_refused(tmp_path, suffix):
+    sessions = tmp_path / "sessions.json"
+    store = _seed_store(sessions)
+    fifo = tmp_path / f"sessions.json{suffix}"
+    fifo.unlink()
+    os.mkfifo(fifo)
+
+    with pytest.raises(StoreFileError, match="not a regular file"):
+        store.add(SessionState(name="t", token="t", url="u", endpoint="e"))

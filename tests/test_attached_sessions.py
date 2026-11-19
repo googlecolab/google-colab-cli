@@ -33,6 +33,7 @@ from colab_cli.cli import app
 from colab_cli.client import (
     Accelerator,
     AssignmentVariant,
+    AttachedRuntimeError,
     PostAssignmentResponse,
     RuntimeProxyInfo,
 )
@@ -40,6 +41,7 @@ from colab_cli.commands import automation as automation_cmd
 from colab_cli.commands import execution as execution_cmd
 from colab_cli.commands import run as run_cmd
 from colab_cli.commands import session as session_cmd
+from colab_cli.state import StateStore, StoreFileError
 
 runner = CliRunner()
 
@@ -314,3 +316,61 @@ def test_bare_listing_shows_attached(real_state, mocker, command):
 
     assert result.exit_code == 0, result.output
     assert result.output.startswith("[att] att-ep |")
+
+
+def test_unsafe_store_file_is_a_one_line_error(real_state, tmp_path):
+    (tmp_path / "real.json").write_text("{}")
+    (tmp_path / "link.json").symlink_to(tmp_path / "real.json")
+
+    result = runner.invoke(app, ["--config", str(tmp_path / "link.json"), "sessions"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert result.output.startswith("[colab] Error: Refusing to use")
+    assert result.output.count("\n") == 1
+
+
+def test_attached_runtime_error_is_a_one_line_error(real_state, mocker):
+    refusal = AttachedRuntimeError("Refusing to unassign 'att-ep'")
+    mocker.patch.object(real_state, "sync_sessions", side_effect=refusal)
+
+    result = runner.invoke(app, ["status"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert result.output == "[colab] Error: Refusing to unassign 'att-ep'\n"
+
+
+def test_attached_record_written_after_the_client_is_guarded(
+    real_state, tmp_path, mocker
+):
+    _seed_store(real_state, mocker, (CLI,), ("cli-ep", "att-ep"))
+    client = real_state.client
+    assert real_state.store.is_attached_endpoint("att-ep") is False
+
+    StateStore(str(tmp_path / "sessions.json")).add(fresh_session(*ATT))
+
+    with pytest.raises(AttachedRuntimeError):
+        client.unassign("att-ep")
+    assert unassigned_endpoints(real_state) == set()
+
+
+def test_damaged_sessions_file_blocks_unassign_and_stop(real_state, tmp_path, mocker):
+    _seed_store(real_state, mocker, (CLI, SHARED, ATT), BOTH_ASSIGNED)
+    sessions_file = tmp_path / "sessions.json"
+    sessions_file.write_text("not json")
+    before = sessions_file.read_bytes()
+
+    with pytest.raises(StoreFileError, match="damaged"):
+        real_state.client.unassign("cli-ep")
+    with pytest.raises(StoreFileError, match="damaged"):
+        real_state.get_session("cli2")
+    status_res = runner.invoke(app, ["status"])
+    stop_res = runner.invoke(app, ["stop", "-s", "cli2"])
+
+    assert status_res.exit_code == 1
+    assert stop_res.exit_code == 1
+    assert stop_res.output.startswith("[colab] Error: Refusing to use")
+    assert real_state.client.session.requests == []
+    session_cmd.ColabRuntime.assert_not_called()
+    assert sessions_file.read_bytes() == before
