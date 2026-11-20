@@ -114,8 +114,13 @@ class ColabREPL:
     def execute(self, code: str):
         if self.session_name:
             from colab_cli.common import state, update_matching_state
+            from colab_cli.state import StoreError
 
-            s = state.store.get(self.session_name)
+            try:
+                s = state.store.get(self.session_name)
+            except StoreError as e:
+                logger.warning("Could not read session state: %s", e)
+                s = None
             if s:
                 s.last_execution = (
                     "REPL",

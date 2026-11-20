@@ -43,6 +43,7 @@ from colab_cli.commands import automation as automation_cmd
 from colab_cli.commands import execution as execution_cmd
 from colab_cli.commands import run as run_cmd
 from colab_cli.commands import session as session_cmd
+from colab_cli.repl import ColabREPL
 from colab_cli.state import StateStore, StoreFileError
 
 runner = CliRunner()
@@ -642,3 +643,17 @@ def test_restart_kernel_warns_on_store_error(real_state, tmp_path, mocker, caplo
 
     assert result.exit_code == 0, result.output
     assert "Could not save session state:" in caplog.text
+
+
+def test_repl_execute_runs_when_sessions_file_damaged(real_state, tmp_path, caplog):
+    (tmp_path / "sessions.json").write_text("not json")
+    runtime = MagicMock()
+    runtime.execute_code.return_value = [{"text": "2\n"}]
+    repl_inst = ColabREPL(runtime, session_name="cli")
+
+    with caplog.at_level("WARNING", logger="colab_cli.repl"):
+        repl_inst.execute("print(2)")
+
+    runtime.execute_code.assert_called_once()
+    assert "Could not read session state:" in caplog.text
+    assert "Could not save session state:" not in caplog.text

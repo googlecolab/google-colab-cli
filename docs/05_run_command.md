@@ -108,5 +108,6 @@ If `--keep` is set, the session remains visible in `colab sessions` and `colab s
 - Write a tiny script that prints its argv and exits 0.
 - Run `colab run /tmp/script.py hello world`.
 - Assert stdout contains `argv=['script.py', 'hello', 'world']`.
-- Assert `colab sessions` returns "No runtimes found for" afterward (cleanup happened).
+- Assert `colab sessions` returns "No runtimes found for" afterward (cleanup
+  happened).
 - Repeat with `--keep`: assert the session shows up in `colab sessions`, then call `colab stop` to clean up.
