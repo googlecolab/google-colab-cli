@@ -308,16 +308,13 @@ def run_command(
     exit_code = 0
     cleanup_reason = "run_completed"
 
-    def save_run_state(name: str, s: SessionState) -> None:
-        update_matching_state(name, s, log=logger)
-
     def on_started(kid):
         s.kernel_id = kid
-        save_run_state(name, s)
+        update_matching_state(name, s, log=logger)
 
     def on_sess_started(sid):
         s.session_id = sid
-        save_run_state(name, s)
+        update_matching_state(name, s, log=logger)
 
     runtime = ColabRuntime(
         s.url,
@@ -352,7 +349,7 @@ def run_command(
             None,
             datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        save_run_state(name, s)
+        update_matching_state(name, s, log=logger)
 
         try:
             outputs = runtime.execute_code(
@@ -375,7 +372,7 @@ def run_command(
             )
     finally:
         s.running = None
-        save_run_state(name, s)
+        update_matching_state(name, s, log=logger)
         # Best-effort runtime close (keeps remote kernel alive for --keep).
         try:
             runtime.stop()
