@@ -106,7 +106,7 @@ def test_bare_ssh_session_resolution(
 
     if expect_ok:
         assert result.exit_code == 0
-        interactive.assert_called_once_with(sess, None)
+        interactive.assert_called_once_with(sess, None, session_key="only")
     else:
         assert result.exit_code != 0
         interactive.assert_not_called()
@@ -240,6 +240,7 @@ def test_proxy_mode_rm_teardown(mock_common_state, mocker, rm, expect_stop):
 
     def after_new(*a, **k):
         mock_common_state.store.get.return_value = created
+        mock_common_state.resolve_session.return_value = "colab-ephem"
 
     mocker.patch("colab_cli.commands.session.new", side_effect=after_new)
     stop = mocker.patch("colab_cli.commands.session.stop_session", autospec=True)
@@ -271,6 +272,7 @@ def test_interactive_rm_teardown(mock_common_state, mocker, has_existing, expect
     else:
         sess = _make_session("auto-rm")
         mock_common_state.store.list.return_value = {}
+        mock_common_state.resolve_session.return_value = "auto-rm"
     mock_common_state.store.get.return_value = sess
 
     mocker.patch("colab_cli.commands.session.new")

@@ -92,6 +92,7 @@ def test_interactive_rm_stops_even_if_shell_raises(mock_common_state, mocker):
     sess = _make_session("auto-rm")
     mock_common_state.store.list.return_value = {}  # empty -> auto-create
     mock_common_state.store.get.return_value = sess
+    mock_common_state.resolve_session.return_value = "auto-rm"
     mocker.patch("colab_cli.commands.session.new")
     stop = mocker.patch("colab_cli.commands.session.stop_session", autospec=True)
     mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
@@ -141,11 +142,11 @@ def test_proxy_select_routes_create_output_to_stderr(mocker, capsys):
     --proxy-mode stdout IS the ssh byte stream."""
     sess = _make_session("newname")
     mocker.patch.object(ssh_module, "_session_exists", return_value=False)
-    mocker.patch.object(ssh_module, "_resolve_session", return_value=sess)
+    mocker.patch.object(ssh_module, "_resolve_session", return_value=("newname", sess))
     mocker.patch("colab_cli.commands.session.new")
 
-    s, created = ssh_module._select_proxy_session("newname", "T4", None)
-    assert created is True and s is sess
+    key, s, created = ssh_module._select_proxy_session("newname", "T4", None)
+    assert created is True and key == "newname" and s is sess
 
     captured = capsys.readouterr()
     assert "Creating runtime" in captured.err
@@ -272,3 +273,29 @@ def test_proxy_mode_rm_stops_reused_session(mock_common_state, mocker):
     result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "colab", "--rm"])
     assert result.exit_code == 0
     stop.assert_called_once_with("colab")
+
+
+def test_proxy_mode_rm_stops_by_store_key_when_key_differs_from_name(
+    real_state, tmp_path, mocker
+):
+    from session_fakes import (
+        AssignmentsSession,
+        fresh_session,
+        unassigned_endpoints,
+        use_guarded_client,
+    )
+
+    use_guarded_client(real_state, mocker, AssignmentsSession("ep1"))
+    real_state.store.add(fresh_session("inner-name", "ep1", False))
+    sessions_file = tmp_path / "sessions.json"
+    sessions_file.write_text(
+        sessions_file.read_text().replace('"inner-name": {', '"alias-key": {', 1)
+    )
+    mocker.patch("signal.signal")
+    _patch_proxy(mocker)
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "--rm", "-s", "alias-key"])
+
+    assert result.exit_code == 0, result.output
+    assert unassigned_endpoints(real_state) == {"ep1"}
+    assert real_state.store.get("alias-key") is None

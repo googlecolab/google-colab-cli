@@ -512,6 +512,7 @@ def test_proxy_command_child_reads_the_parent_config(
     session["token_expires_at"] = "2099-01-01T00:00:00+00:00"
     alt.write_text(json.dumps({session["name"]: session}))
     monkeypatch.setattr("colab_cli.cli.state", mock_common_state)
+    mock_common_state.resolve_session.return_value = "wire-test"
     mock_common_state.store.get.return_value = _session_for(server.port)
     mocker.patch("colab_cli.cli.auto_update.run_background_check")
     mocker.patch.object(ssh.sys, "platform", "linux")
