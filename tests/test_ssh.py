@@ -489,7 +489,8 @@ def test_resolve_session(mock_common_state, found):
     mock_common_state.resolve_session.return_value = "x"
     mock_common_state.store.get.return_value = sess if found else None
     if found:
-        assert ssh_module._resolve_session("x") is sess
+        key, resolved_sess = ssh_module._resolve_session("x")
+        assert key == "x" and resolved_sess is sess
         mock_common_state.store.get.assert_called_with("x")
     else:
         with pytest.raises(typer.Exit) as exc_info:
@@ -567,7 +568,7 @@ def test_ssh_interactive_mode_calls_ssh_subprocess(mock_common_state, mocker):
 
     result = runner.invoke(app, ["ssh", "-s", "s1"])
     assert result.exit_code == 0
-    interactive.assert_called_once_with(sess, None)
+    interactive.assert_called_once_with(sess, None, session_key="s1")
     bridge.assert_not_called()
 
 

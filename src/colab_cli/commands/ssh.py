@@ -162,14 +162,14 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
     raise typer.Exit(code=2)
 
 
-def _resolve_session(name: Optional[str]) -> SessionState:
+def _resolve_session(name: Optional[str]) -> tuple[str, SessionState]:
     """Resolves the named session, or exits with an actionable message.
 
     Args:
       name: The session name, or None to use the single active session.
 
     Returns:
-      The resolved ``SessionState``.
+      A ``(store_key, session_state)`` pair.
 
     Raises:
       typer.Exit: If the session cannot be resolved (exit code 2).
@@ -190,7 +190,7 @@ def _resolve_session(name: Optional[str]) -> SessionState:
             err=True,
         )
         raise typer.Exit(code=2)
-    return s
+    return resolved, s
 
 
 def _session_exists(name: str) -> bool:
@@ -218,8 +218,8 @@ def _auto_create_session(
     name: Optional[str] = None,
     *,
     high_mem: bool = False,
-) -> SessionState:
-    """Creates a runtime via ``colab new`` and returns its session.
+) -> tuple[str, SessionState]:
+    """Creates a runtime via ``colab new`` and returns its store key and state.
 
     Reuses ``colab new``'s creation path verbatim so the two commands cannot drift.
 
@@ -229,7 +229,7 @@ def _auto_create_session(
       name: Session name to pin; a random one is generated when omitted.
 
     Returns:
-      The newly created ``SessionState``.
+      A ``(store_key, session_state)`` pair for the new session.
     """
     from colab_cli.commands import session as session_cmd
 
@@ -501,7 +501,13 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     return 0
 
 
-def _proxy_command(session: SessionState, identity: Optional[str], mode: str) -> str:
+def _proxy_command(
+    session: SessionState,
+    identity: Optional[str],
+    mode: str,
+    *,
+    session_key: Optional[str] = None,
+) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
     Re-invoked by the interactive shell in ``--proxy-mode``. It passes
@@ -528,7 +534,7 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
     if session.attached is True:
         argv.extend(["ssh", "--proxy-mode", "--attach", session.endpoint])
     else:
-        argv.extend(["ssh", "--proxy-mode", "-s", session.name])
+        argv.extend(["ssh", "--proxy-mode", "-s", session_key or session.name])
     if identity:
         argv += ["--identity", path_arg(identity)]
     argv += ["--colab-internal-mode", mode]
@@ -570,7 +576,11 @@ _ATTACHED_SSH_OPTIONS = (
 
 
 def _ssh_base_args(
-    session: SessionState, identity: Optional[str], mode: str
+    session: SessionState,
+    identity: Optional[str],
+    mode: str,
+    *,
+    session_key: Optional[str] = None,
 ) -> list[str]:
     """Builds the shared ``ssh`` invocation (ProxyCommand + hardening).
 
@@ -582,7 +592,7 @@ def _ssh_base_args(
     args = [
         "ssh",
         "-o",
-        f"ProxyCommand={_proxy_command(session, identity, mode)}",
+        f"ProxyCommand={_proxy_command(session, identity, mode, session_key=session_key)}",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
@@ -603,7 +613,12 @@ def _ssh_base_args(
     return args
 
 
-def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
+def _run_interactive_ssh(
+    session: SessionState,
+    identity: Optional[str],
+    *,
+    session_key: Optional[str] = None,
+) -> int:
     """Spawns an interactive ``ssh`` that uses this CLI as its ProxyCommand.
 
     The subprocess connects to the abstract host ``colab-runtime``; its
@@ -618,11 +633,13 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
     Args:
       session: The session to connect to.
       identity: Optional private key path forwarded to ``ssh``.
+      session_key: Store key to pass to the ProxyCommand when it differs from
+        ``session.name``.
 
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
-    ssh_args = _ssh_base_args(session, identity, "interactive")
+    ssh_args = _ssh_base_args(session, identity, "interactive", session_key=session_key)
     ssh_args.append("-t")
     ssh_args.append(_SSH_HOST)
     ssh_args.append(
@@ -632,7 +649,11 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
 
 
 def _run_remote_command(
-    session: SessionState, identity: Optional[str], cmd: list[str]
+    session: SessionState,
+    identity: Optional[str],
+    cmd: list[str],
+    *,
+    session_key: Optional[str] = None,
 ) -> int:
     """Runs CMD in ``/content`` over ``ssh`` and returns ssh's exit code.
 
@@ -643,11 +664,13 @@ def _run_remote_command(
       session: The session to connect to.
       identity: Optional private key path forwarded to ``ssh``.
       cmd: The command and its arguments.
+      session_key: Store key to pass to the ProxyCommand when it differs from
+        ``session.name``.
 
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
-    ssh_args = _ssh_base_args(session, identity, _CMD_SSH_MODE)
+    ssh_args = _ssh_base_args(session, identity, _CMD_SSH_MODE, session_key=session_key)
     tty = execution.is_stdin_tty() and execution.is_stdout_tty()
     ssh_args.append("-t" if tty else "-T")
     ssh_args.append(_SSH_HOST)
@@ -662,7 +685,7 @@ def _select_proxy_session(
     tpu: Optional[str],
     *,
     high_mem: bool = False,
-) -> tuple[SessionState, bool]:
+) -> tuple[str, SessionState, bool]:
     """Resolves (or creates) the session for ``--proxy-mode``.
 
     With ``-s NAME`` and no such session, creates it -- routing creation
@@ -676,12 +699,14 @@ def _select_proxy_session(
       tpu: TPU accelerator for an auto-created runtime.
 
     Returns:
-      A ``(session_state, created)`` pair.
+      A ``(store_key, session_state, created)`` tuple.
     """
     if session and not _session_exists(session):
         with contextlib.redirect_stdout(sys.stderr):
-            return _auto_create_session(gpu, tpu, name=session, high_mem=high_mem), True
-    return _resolve_session(session), False
+            key, s = _auto_create_session(gpu, tpu, name=session, high_mem=high_mem)
+            return key, s, True
+    key, s = _resolve_session(session)
+    return key, s, False
 
 
 def _select_interactive_session(
@@ -690,7 +715,7 @@ def _select_interactive_session(
     tpu: Optional[str],
     *,
     high_mem: bool = False,
-) -> tuple[SessionState, bool]:
+) -> tuple[str, SessionState, bool]:
     """Resolves (or auto-creates) the session for an interactive shell.
 
     Bare ``colab ssh`` with an empty store auto-creates a runtime (like
@@ -702,11 +727,13 @@ def _select_interactive_session(
       tpu: TPU accelerator for an auto-created runtime.
 
     Returns:
-      A ``(session_state, created)`` pair.
+      A ``(store_key, session_state, created)`` tuple.
     """
     if not session and not _has_local_sessions():
-        return _auto_create_session(gpu, tpu, high_mem=high_mem), True
-    return _resolve_session(session), False
+        key, s = _auto_create_session(gpu, tpu, high_mem=high_mem)
+        return key, s, True
+    key, s = _resolve_session(session)
+    return key, s, False
 
 
 def _warn_accelerator_ignored(
@@ -758,6 +785,8 @@ def _run_proxy_bridge(
     rm: bool,
     mode: str = _DEFAULT_SSH_MODE,
     on_connect: Callable[[], None] | None = None,
+    *,
+    session_key: Optional[str] = None,
 ) -> int:
     """Runs the ``--proxy-mode`` WebSocket-stdio bridge, honoring ``--rm``.
 
@@ -769,6 +798,8 @@ def _run_proxy_bridge(
       mode: The ssh mode to tag the WebSocket with.
       on_connect: Called once the handshake succeeds; if it raises, the
         WebSocket is closed and nothing is bridged.
+      session_key: Store key to stop under ``--rm`` when it differs from
+        ``s.name``.
 
     Returns:
       The bridge exit code.
@@ -782,7 +813,7 @@ def _run_proxy_bridge(
         if rm and not done["stopped"]:
             done["stopped"] = True
             with contextlib.redirect_stdout(sys.stderr):
-                _stop_session(s.name)
+                _stop_session(session_key or s.name)
 
     if rm:
         _install_rm_signal_handlers(_do_rm)
@@ -799,7 +830,12 @@ def _run_proxy_bridge(
 
 
 def _run_interactive_shell(
-    s: SessionState, identity: Optional[str], created: bool, rm: bool
+    s: SessionState,
+    identity: Optional[str],
+    created: bool,
+    rm: bool,
+    *,
+    session_key: Optional[str] = None,
 ) -> int:
     """Runs the interactive ssh shell, honoring ``--rm`` on exit.
 
@@ -808,6 +844,8 @@ def _run_interactive_shell(
       identity: Optional private key path forwarded to ssh.
       created: Whether this command auto-created the runtime.
       rm: If True, stop an auto-created runtime on exit.
+      session_key: Store key to forward to the ProxyCommand and stop on exit
+        when it differs from ``s.name``.
 
     Returns:
       The exit code of the ssh subprocess.
@@ -819,10 +857,10 @@ def _run_interactive_shell(
             err=True,
         )
     try:
-        return _run_interactive_ssh(s, identity)
+        return _run_interactive_ssh(s, identity, session_key=session_key)
     finally:
         if created and rm:
-            _stop_session(s.name)
+            _stop_session(session_key or s.name)
 
 
 def _run_attach(
@@ -1009,32 +1047,38 @@ def ssh(
             ssh_attach.refuse_force_on_attached(stored)
     if cmd:
         with contextlib.redirect_stdout(sys.stderr):
-            s = _resolve_session(session)
+            key, s = _resolve_session(session)
         if force:
             ssh_attach.refuse_force_on_attached(s)
             _killStaleSshd(s)
         _warn_accelerator_ignored(gpu, tpu, False, high_mem=high_mem)
         if rm:
             typer.echo("[colab] --rm ignored with -- CMD.", err=True)
-        raise typer.Exit(code=_run_remote_command(s, identity, cmd))
+        raise typer.Exit(code=_run_remote_command(s, identity, cmd, session_key=key))
     if proxy_mode and ssh_mode == _CMD_SSH_MODE:
         with contextlib.redirect_stdout(sys.stderr):
-            s = _resolve_session(session)
-        raise typer.Exit(code=_run_proxy_bridge(s, identity, rm, ssh_mode))
+            key, s = _resolve_session(session)
+        raise typer.Exit(
+            code=_run_proxy_bridge(s, identity, rm, ssh_mode, session_key=key)
+        )
     if proxy_mode:
-        s, created = _select_proxy_session(session, gpu, tpu, high_mem=high_mem)
+        key, s, created = _select_proxy_session(session, gpu, tpu, high_mem=high_mem)
         if force:
             ssh_attach.refuse_force_on_attached(s)
             _killStaleSshd(s)
         _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
-        raise typer.Exit(code=_run_proxy_bridge(s, identity, rm, ssh_mode))
+        raise typer.Exit(
+            code=_run_proxy_bridge(s, identity, rm, ssh_mode, session_key=key)
+        )
 
-    s, created = _select_interactive_session(session, gpu, tpu, high_mem=high_mem)
+    key, s, created = _select_interactive_session(session, gpu, tpu, high_mem=high_mem)
     if force:
         ssh_attach.refuse_force_on_attached(s)
         _killStaleSshd(s)
     _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
-    raise typer.Exit(code=_run_interactive_shell(s, identity, created, rm))
+    raise typer.Exit(
+        code=_run_interactive_shell(s, identity, created, rm, session_key=key)
+    )
 
 
 def register(app: typer.Typer):
