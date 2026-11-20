@@ -420,14 +420,6 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> bool:
     except Exception:
         pass
 
-    if s.attached is True:
-        typer.echo(
-            f"[colab] Session '{shown(name)}' is attached; its runtime keeps"
-            f" running.{hidden_note(name)}",
-            err=True,
-        )
-        return True
-
     try:
         if state.store.is_attached_endpoint(s.endpoint) is True:
             state.store.remove(name, attached=False)
