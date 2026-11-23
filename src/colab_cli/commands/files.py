@@ -88,7 +88,10 @@ def upload(
     if not os.path.isfile(local_path):
         typer.echo(f"[colab] Local file '{local_path}' not found.")
         raise typer.Exit(1)
-    contents = ContentsClient(s)
+    contents = ContentsClient(
+        s,
+        refresh_session=lambda: state.get_session(name, ignore_missing_session=True),
+    )
     try:
         contents.upload(local_path, remote_path)
         state.history.log_event(
@@ -144,7 +147,10 @@ def edit(
     name = state.resolve_session(session)
     s = state.get_session(name)
 
-    contents = ContentsClient(s)
+    contents = ContentsClient(
+        s,
+        refresh_session=lambda: state.get_session(name, ignore_missing_session=True),
+    )
 
     def get_file_hash(path):
         if not os.path.exists(path):
