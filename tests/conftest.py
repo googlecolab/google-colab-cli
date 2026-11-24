@@ -58,7 +58,7 @@ def mock_common_state(mocker, tmp_path):
     mock_state.config_path = None
 
     # Token refresh is covered in test_common.py; elsewhere just read the store.
-    def get_session(name, ignore_missing_session=False, allow_attached=False):
+    def get_session(name, *, ignore_missing_session=False, allow_attached=False):
         s = mock_state.store.get(name)
         if not s and not ignore_missing_session:
             typer.echo(f"[colab] Session '{name}' not found.")
@@ -101,7 +101,7 @@ def real_state(tmp_path, monkeypatch, mocker):
         settings_store=local_state._settings_store,
         is_attached=local_state._store.is_attached_endpoint,
     )
-    local_state._history = MagicMock(spec=HistoryLogger)
+    local_state._history = create_autospec(HistoryLogger, instance=True)
     mocker.patch("colab_cli.common.state", local_state)
     mocker.patch("colab_cli.cli.state", local_state)
     return local_state
