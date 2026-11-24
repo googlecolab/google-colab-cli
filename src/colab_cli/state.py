@@ -18,8 +18,9 @@ import json
 import os
 import shlex
 import stat
+from collections.abc import Iterator, Mapping
 from datetime import datetime
-from typing import Dict, Optional, Tuple, Iterator, IO
+from typing import Dict, IO, Optional, Tuple
 
 import filelock
 from pydantic import BaseModel, ConfigDict, Field
@@ -332,3 +333,51 @@ class StateStore(_LockedFileStore):
           matches ``endpoint``, False otherwise.
         """
         return self.attached_name_for_endpoint(endpoint) is not None
+
+    def check_attach(self, endpoint: str) -> str:
+        """Validates ``endpoint`` against the store and returns its name."""
+        return attached_target(self.list(), endpoint)[1]
+
+    def save_attached(self, record: SessionState) -> SessionState:
+        """Re-checks clashes and saves ``record`` under the store lock."""
+        with self._lock_exclusive() as f:
+            sessions = self._load_raw(f)
+            key, name = attached_target(sessions, record.endpoint)
+            saved = record.model_copy(update={"name": name, "attached": True})
+            sessions[key] = saved
+            self._save_raw(f, sessions)
+        return saved
+
+
+class AttachConflictError(StoreError):
+    """An attached record would clash with a stored session."""
+
+
+def attached_target(
+    sessions: Mapping[str, SessionState], endpoint: str
+) -> Tuple[str, str]:
+    """Returns ``(store_key, record_name)`` to save ``endpoint`` under."""
+    known = [
+        (k, s.name)
+        for k, s in sessions.items()
+        if s.attached is True and s.endpoint == endpoint
+    ]
+    key, name = known[0] if known else (endpoint, endpoint)
+    reserved = {endpoint, key, name}
+    for k, s in sessions.items():
+        if s.attached is not True and (
+            s.endpoint == endpoint or k in reserved or s.name in reserved
+        ):
+            raise AttachConflictError(
+                f"'{endpoint}' is in use by the CLI session '{k}'; "
+                f"connect to it with {cli_command('ssh', k)}."
+            )
+    if not known:
+        for k, s in sessions.items():
+            if s.attached is True and endpoint in (k, s.name):
+                raise AttachConflictError(
+                    f"'{endpoint}' is already an attached session for another "
+                    f"runtime; forget it with {cli_command('stop', k)}, then "
+                    "attach again."
+                )
+    return key, name
