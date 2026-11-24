@@ -14,7 +14,6 @@
 
 import importlib.util
 import json
-import os
 import subprocess
 import sys
 from pathlib import Path
@@ -35,12 +34,15 @@ runner = CliRunner()
 
 
 def _git(cwd: Path, *args: str) -> str:
-    cmd = ["git", f"--git-dir={cwd}", *args] if cwd.suffix == ".git" else ["git", *args]
-    env = {k: v for k, v in os.environ.items() if k not in _MOD._GIT_REPO_ENV_VARS}
+    cmd = (
+        ["git", f"--git-dir={cwd}", *args]
+        if cwd.suffix == ".git"
+        else ["git", "-C", str(cwd), *args]
+    )
     return subprocess.check_output(
         cmd,
         cwd=cwd,
-        env=env,
+        env=_MOD._isolated_git_env(),
         encoding="utf-8",
         stderr=subprocess.PIPE,
     ).strip()
@@ -48,11 +50,15 @@ def _git(cwd: Path, *args: str) -> str:
 
 @pytest.fixture
 def git_repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
-    """Create a bare ``origin`` repo and two working clones isolated from host gitconfig."""
+    """Create a bare ``origin`` repo and two working clones without calling ``git config``."""
     empty_gitconfig = tmp_path / "gitconfig"
     empty_gitconfig.write_text("", encoding="utf-8")
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(empty_gitconfig))
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_AUTHOR_NAME", "Notices Test")
+    monkeypatch.setenv("GIT_AUTHOR_EMAIL", "notices-test@invalid")
+    monkeypatch.setenv("GIT_COMMITTER_NAME", "Notices Test")
+    monkeypatch.setenv("GIT_COMMITTER_EMAIL", "notices-test@invalid")
 
     origin = tmp_path / "origin.git"
     clone_a = tmp_path / "clone_a"
@@ -60,17 +66,12 @@ def git_repos(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
 
     _git(tmp_path, "init", "--bare", str(origin))
     _git(tmp_path, "clone", str(origin), str(clone_a))
-    for repo in (clone_a,):
-        _git(repo, "config", "user.name", "Test User")
-        _git(repo, "config", "user.email", "test@example.com")
     (clone_a / "README.md").write_text("hello\n", encoding="utf-8")
     _git(clone_a, "add", "README.md")
     _git(clone_a, "commit", "-m", "initial")
     _git(clone_a, "push", "-u", "origin", "HEAD")
 
     _git(tmp_path, "clone", str(origin), str(clone_b))
-    _git(clone_b, "config", "user.name", "Other User")
-    _git(clone_b, "config", "user.email", "other@example.com")
 
     return origin, clone_a, clone_b
 
@@ -306,10 +307,31 @@ def test_run_git_sends_utf8_lf_bytes_for_windows_mktree_compat(mocker, tmp_path)
     assert captured["kwargs"]["input"] == b"100644 blob abc\tnotices.json\n"
 
 
-def test_add_ignores_inherited_git_dir_and_index_env(git_repos, monkeypatch, tmp_path):
+def test_add_ignores_inherited_git_dir_and_config_env(git_repos, monkeypatch, tmp_path):
     origin, clone_a, _ = git_repos
+    canary_config = tmp_path / "host_git_config"
+    canary_bytes = b"[core]\n\trepositoryformatversion = 0\n"
+    canary_config.write_bytes(canary_bytes)
+
     monkeypatch.setenv("GIT_DIR", str(tmp_path / "bogus.git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path / "bogus_tree"))
     monkeypatch.setenv("GIT_INDEX_FILE", str(tmp_path / "bogus.index"))
+    monkeypatch.setenv("GIT_CONFIG", str(canary_config))
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "core.bare")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", "true")
+
+    env = _MOD._isolated_git_env()
+    for blocked in (
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_KEY_0",
+        "GIT_CONFIG_VALUE_0",
+    ):
+        assert blocked not in env
 
     res = runner.invoke(
         app,
@@ -325,7 +347,6 @@ def test_add_ignores_inherited_git_dir_and_index_env(git_repos, monkeypatch, tmp
         ],
     )
     assert res.exit_code == 0, res.output
-    monkeypatch.delenv("GIT_DIR")
-    monkeypatch.delenv("GIT_INDEX_FILE")
+    assert canary_config.read_bytes() == canary_bytes
     remote_json = json.loads(_git(origin, "show", f"refs/tags/{TAG_NAME}:notices.json"))
     assert remote_json[0]["message"] == "Isolated from outer GIT_DIR — UTF-8 check."

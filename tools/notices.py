@@ -51,15 +51,34 @@ _GIT_REPO_ENV_VARS = frozenset(
     {
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_COMMON_DIR",
+        "GIT_CONFIG",
+        "GIT_CONFIG_COUNT",
+        "GIT_CONFIG_PARAMETERS",
         "GIT_DIR",
+        "GIT_GRAFT_FILE",
+        "GIT_IMPLICIT_WORK_TREE",
         "GIT_INDEX_FILE",
         "GIT_NAMESPACE",
+        "GIT_NO_REPLACE_OBJECTS",
         "GIT_OBJECT_DIRECTORY",
         "GIT_PREFIX",
+        "GIT_REPLACE_REF_BASE",
+        "GIT_SHALLOW_FILE",
         "GIT_SUPER_PREFIX",
         "GIT_WORK_TREE",
     }
 )
+
+
+def _isolated_git_env() -> dict[str, str]:
+    """Return process env stripped of repository-local and config-override git vars."""
+    return {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _GIT_REPO_ENV_VARS
+        and not k.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"))
+    }
+
 
 app = typer.Typer(
     help="Manage standalone Colab CLI update notices on the movable 'notices' git tag.",
@@ -81,11 +100,10 @@ def _run_git(
     check: bool = True,
 ) -> subprocess.CompletedProcess[str]:
     """Run ``git`` in ``repo`` using UTF-8 bytes so Windows never rewrites LF to CRLF."""
-    env = {k: v for k, v in os.environ.items() if k not in _GIT_REPO_ENV_VARS}
     raw = subprocess.run(
-        ["git", *args],
+        ["git", "-C", str(repo), *args],
         cwd=repo,
-        env=env,
+        env=_isolated_git_env(),
         input=stdin_text.encode("utf-8") if stdin_text is not None else None,
         capture_output=True,
         check=check,
