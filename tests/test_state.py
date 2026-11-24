@@ -426,6 +426,25 @@ def test_is_attached_endpoint(tmp_path):
     assert store.attached_name_for_endpoint("missing") is None
 
 
+def test_attached_name_for_endpoint_uses_store_key_when_name_differs(tmp_path):
+    path = tmp_path / "sessions.json"
+    path.write_text(
+        json.dumps(
+            {
+                "alias": {
+                    "name": "inner",
+                    "token": "t",
+                    "url": "u",
+                    "endpoint": "att-ep",
+                    "attached": True,
+                }
+            }
+        )
+    )
+
+    assert StateStore(str(path)).attached_name_for_endpoint("att-ep") == "alias"
+
+
 def test_default_store_paths_share_config_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("USERPROFILE", str(tmp_path))
