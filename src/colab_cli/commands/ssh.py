@@ -172,7 +172,7 @@ def _resolve_session(name: Optional[str]) -> SessionState:
     record = state.store.get(resolved)
     if record is not None and record.attached is not True:
         attached_name = state.store.attached_name_for_endpoint(record.endpoint)
-        if isinstance(attached_name, str):
+        if attached_name is not None:
             exit_attached_runtime(resolved, attached_name)
     s = state.get_session(resolved, ignore_missing_session=True, allow_attached=True)
     if not s:
