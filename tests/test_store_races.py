@@ -12,14 +12,21 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from concurrent.futures import ThreadPoolExecutor
+import contextlib
+import json
+import threading
+from unittest.mock import DEFAULT
+
 import pytest
 import session_fakes as fakes
 import websocket
 from typer.testing import CliRunner
 
+from colab_cli import state as state_module
 from colab_cli.cli import app
 from colab_cli.commands import ssh as ssh_module
-from colab_cli.state import StateStore
+from colab_cli.state import AttachConflictError, StateStore, cli_command
 
 runner = CliRunner()
 JOB = ("job", "job-ep", False)
@@ -72,3 +79,112 @@ def test_rm_reads_store_once_and_keeps_attached(
     assert fakes.unassigned_endpoints(real_state) == unassigned
     saved = StateStore(store.path).get(concurrent[0])
     assert saved is not None and saved.attached and saved.endpoint == concurrent[1]
+
+
+@pytest.mark.parametrize(
+    "install",
+    [
+        lambda _s, m, w: (w(), m.patch.object(websocket.WebSocket, "connect")),
+        lambda s, m, w: (
+            m.patch.object(
+                s.client.session,
+                "request",
+                wraps=s.client.session.request,
+                side_effect=lambda *a, **k: w() or DEFAULT,
+            ),
+            m.patch.object(websocket.WebSocket, "connect"),
+        ),
+        lambda _s, m, w: m.patch.object(websocket.WebSocket, "connect", side_effect=w),
+    ],
+    ids=["pre-listing", "listing", "handshake"],
+)
+@pytest.mark.parametrize(
+    "record",
+    [("att-ep", "m", False), ("mine", "att-ep", False), ("att-ep", "o", True)],
+    ids=["cli-name", "cli-endpoint", "attached-name"],
+)
+def test_attach_refuses_clash_under_lock(real_state, tmp_path, mocker, record, install):
+    store = _store_for(real_state, tmp_path, mocker, "att-ep")
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
+    bridge = mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
+    written = []
+
+    def write(*_args, **_kwargs):
+        if not written:
+            StateStore(store.path).add(fakes.fresh_session(*record))
+            written.append((tmp_path / "sessions.json").read_bytes())
+
+    install(real_state, mocker, write)
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "--attach", "att-ep"])
+
+    assert result.exit_code == 1, result.output
+    assert cli_command("stop" if record[2] else "ssh", record[0]) in result.output
+    assert (tmp_path / "sessions.json").read_bytes() == written[0]
+    bridge.assert_not_called()
+
+
+def _write_keyed(tmp_path, rows):
+    p = tmp_path / "sessions.json"
+    recs = {k: fakes.fresh_session(*r).model_dump(mode="json") for k, *r in rows}
+    p.write_text(json.dumps(recs))
+    return StateStore(str(p)), p
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ([("s", "s", "x", 1), ("k1", "s", "a", 1)], {"s": "x", "k1": "a"}),
+        ([("k1", "s", "a", 1)], {"k1": "a"}),
+        ([("x", "s", "1", 1), ("y", "s", "2", 1)], {"x": "1", "y": "2", "a": "a"}),
+    ],
+    ids=["known-key-differs", "refresh-own-key", "two-keys-share-name"],
+)
+def test_save_attached_preserves_file_keys(tmp_path, rows, expected):
+    store, path = _write_keyed(tmp_path, rows)
+    updated = fakes.fresh_session("a", "a", True).model_copy(update={"token": "t2"})
+    store.save_attached(updated)
+
+    saved = json.loads(path.read_text())
+    assert {k: r["endpoint"] for k, r in saved.items()} == expected
+    assert saved[next(k for k, ep in expected.items() if ep == "a")]["token"] == "t2"
+
+
+@pytest.mark.parametrize(
+    ("rows", "verb", "ref"),
+    [
+        ([("a-ep", "other", "o-ep", 0)], "ssh", "a-ep"),
+        ([("other", "a-ep", "o-ep", 0)], "ssh", "other"),
+        ([("k", "n", "a-ep", 0)], "ssh", "k"),
+        ([("a-ep", "a-ep", "o", 0), ("att", "att", "a-ep", 1)], "ssh", "a-ep"),
+        ([("a-ep", "zzz", "x-ep", 1)], "stop", "a-ep"),
+        ([("k1", "a-ep", "x-ep", 1)], "stop", "k1"),
+    ],
+    ids=["cli-key", "cli-name", "cli-ep", "cli-while-known", "att-key", "att-name"],
+)
+def test_save_attached_refuses_clashes_without_overwriting(tmp_path, rows, verb, ref):
+    store, path = _write_keyed(tmp_path, rows)
+    before = path.read_bytes()
+    with pytest.raises(AttachConflictError) as exc:
+        store.save_attached(fakes.fresh_session("a-ep", "a-ep", True))
+
+    assert cli_command(verb, ref) in str(exc.value)
+    assert path.read_bytes() == before
+
+
+def test_concurrent_attached_saves_serialize_under_lock(tmp_path, mocker):
+    path, barrier = str(tmp_path / "sessions.json"), threading.Barrier(2, timeout=0.2)
+    real_target = state_module.attached_target
+
+    def meet(*args):
+        with contextlib.suppress(threading.BrokenBarrierError):
+            barrier.wait()
+        return real_target(*args)
+
+    def save(ep):
+        StateStore(path).save_attached(fakes.fresh_session(ep, ep, True))
+
+    mocker.patch.object(state_module, "attached_target", meet)
+    with ThreadPoolExecutor(2) as pool:
+        list(pool.map(save, ("a", "b"), timeout=5))
+    assert barrier.broken
+    assert sorted(json.loads((tmp_path / "sessions.json").read_text())) == ["a", "b"]

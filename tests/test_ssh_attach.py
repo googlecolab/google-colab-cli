@@ -199,7 +199,7 @@ def test_on_connect_error_closes_websocket_without_bridging(
     bridge = mocker.patch.object(ssh_module, "_bridge_proxy_mode")
     mocker.patch.object(
         real_state.store,
-        "add",
+        "save_attached",
         side_effect=StoreFileError("sessions.json", "it is damaged"),
     )
 

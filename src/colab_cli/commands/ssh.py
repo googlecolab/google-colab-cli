@@ -852,7 +852,7 @@ def _run_attach(
 
     with contextlib.redirect_stdout(sys.stderr):
         s = ssh_attach.listed_session(attach)
-    save = functools.partial(state.store.add, s)
+    save = functools.partial(state.store.save_attached, s)
     return _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
 
 

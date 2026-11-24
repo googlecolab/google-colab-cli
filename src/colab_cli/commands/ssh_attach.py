@@ -23,7 +23,7 @@ import typer
 
 from colab_cli.auth import token_info
 from colab_cli.client import Client, Prod
-from colab_cli.state import SessionState, cli_command
+from colab_cli.state import SessionState
 
 _ENDPOINT_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 _UNNAMED_ACCOUNT = "the account this CLI uses (see `colab whoami`)"
@@ -168,18 +168,7 @@ def listed_session(endpoint: str) -> SessionState:
 
     if not _ENDPOINT_RE.fullmatch(endpoint):
         raise _fail(f"invalid endpoint {endpoint!r}.", code=2)
-    records = state.store.list().values()
-    cli = [s for s in records if s.attached is not True]
-    owned = next((s for s in cli if endpoint in (s.endpoint, s.name)), None)
-    if owned is not None:
-        raise _fail(
-            f"'{endpoint}' is in use by the CLI session '{owned.name}'; "
-            f"connect to it with {cli_command('ssh', owned.name)}."
-        )
-    known = next(
-        (s for s in records if s.endpoint == endpoint and s.attached is True),
-        None,
-    )
+    name = state.store.check_attach(endpoint)
     client = state.client
     try:
         listed = client.list_assignments()
@@ -191,7 +180,7 @@ def listed_session(endpoint: str) -> SessionState:
         raise _fail(no_runtime_message(client, endpoint))
     info = match.runtime_proxy_info
     return SessionState(
-        name=known.name if known else endpoint,
+        name=name,
         endpoint=endpoint,
         token=info.token,
         url=info.url,
