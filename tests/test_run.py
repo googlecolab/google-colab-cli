@@ -822,6 +822,43 @@ def test_run_with_timeout_flag(
     assert body_call.kwargs.get("timeout") == 3600.0
 
 
+def test_teardown_preserves_concurrent_attached_record(
+    mock_common_state,
+    mock_client,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+    tmp_path,
+):
+    store = StateStore(str(tmp_path / "sessions.json"))
+    mock_common_state.store = store
+    mock_common_state.get_session.side_effect = lambda name, **_: store.get(name)
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+
+    def attach_same_name_during_unassign(endpoint):
+        store.add(
+            SessionState(
+                name="job1",
+                token="t2",
+                url="http://u2",
+                endpoint="ep-attached",
+                attached=True,
+            )
+        )
+
+    mock_client.unassign.side_effect = attach_same_name_during_unassign
+
+    result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_client.unassign.assert_called_once_with("ep-123")
+    preserved = store.get("job1")
+    assert preserved is not None
+    assert preserved.attached is True
+    assert preserved.endpoint == "ep-attached"
+
+
 def test_teardown_skips_kernel_and_keeps_attached_record(
     mock_common_state,
     mock_client,
