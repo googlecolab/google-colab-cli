@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
 import tempfile
 import shutil
 import unittest
@@ -46,6 +47,39 @@ class TestHistory(unittest.TestCase):
         self.assertIn("s1", sessions)
         self.assertIn("s2", sessions)
         self.assertEqual(len(sessions), 2)
+
+    def test_normal_session_name_maps_one_to_one(self):
+        self.logger.log_event("my_session-1.2", "event", {"ok": True})
+        expected = os.path.join(self.test_dir, "my_session-1.2.jsonl")
+        self.assertTrue(os.path.exists(expected))
+        self.assertEqual(len(self.logger.get_history("my_session-1.2")), 1)
+
+    def test_windows_illegal_and_reserved_session_names(self):
+        names = [
+            'a:b<c>d"e/f\\g|h?i*j',
+            "CON",
+            "nul",
+            "AUX.log",
+            "COM1",
+            "LPT9",
+        ]
+        for idx, name in enumerate(names):
+            self.logger.log_event(name, "execution", {"idx": idx})
+            log_path = self.logger._get_log_path(name)
+            self.assertEqual(
+                os.path.dirname(os.path.abspath(log_path)),
+                os.path.abspath(self.test_dir),
+            )
+            history = self.logger.get_history(name)
+            self.assertEqual(len(history), 1)
+            self.assertEqual(history[0]["idx"], idx)
+
+    def test_log_dir_path_is_normalized(self):
+        nested = f"{self.test_dir}/sub/dir"
+        logger = HistoryLogger(log_dir=nested)
+        self.assertEqual(logger.log_dir, os.path.normpath(nested))
+        if os.name == "nt":
+            self.assertNotIn("/", logger.log_dir)
 
 
 if __name__ == "__main__":

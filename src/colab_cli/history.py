@@ -15,20 +15,43 @@
 import datetime
 import json
 import os
+import re
 from typing import Any, Dict, List
 
 from colab_cli.state import make_private, private_opener
 
+_WINDOWS_ILLEGAL_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+
+
+def _sanitize_session_filename(session_name: str) -> str:
+    sanitized = _WINDOWS_ILLEGAL_CHARS_RE.sub("_", session_name)
+    stem = sanitized.split(".", 1)[0].rstrip(" ").upper()
+    if not sanitized or stem in _WINDOWS_RESERVED_NAMES:
+        sanitized = f"_{sanitized}"
+    return sanitized
+
 
 class HistoryLogger:
     def __init__(self, log_dir: str = "~/.config/colab-cli/history"):
-        self.log_dir = os.path.expanduser(log_dir)
+        self.log_dir = os.path.normpath(os.path.expanduser(log_dir))
         os.makedirs(self.log_dir, exist_ok=True)
-        for session_name in self.list_sessions():
-            make_private(self._get_log_path(session_name))
+        for fname in os.listdir(self.log_dir):
+            if fname.endswith(".jsonl"):
+                make_private(os.path.join(self.log_dir, fname))
 
     def _get_log_path(self, session_name: str) -> str:
-        return os.path.join(self.log_dir, f"{session_name}.jsonl")
+        filename = _sanitize_session_filename(session_name)
+        return os.path.join(self.log_dir, f"{filename}.jsonl")
 
     def log_event(self, session_name: str, event_type: str, data: Dict[str, Any]):
         """

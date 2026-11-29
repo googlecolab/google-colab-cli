@@ -45,7 +45,9 @@ def _apply_proxy_info(s: SessionState, info: RuntimeProxyInfo):
 
 class State:
     def __init__(self):
-        self.client_oauth_config = os.path.expanduser("~/.colab-cli-oauth-config.json")
+        self.client_oauth_config = os.path.join(
+            os.path.expanduser("~"), ".colab-cli-oauth-config.json"
+        )
         self.config_path = None
         self.logtostderr = False
         self.auth_provider = AuthProvider.OAUTH2
@@ -248,14 +250,14 @@ def setup_logging(log_to_stderr: bool):
     # Its DEBUG output includes stdin replies to the kernel, such as passwords.
     logging.getLogger("jupyter_kernel_client").setLevel(logging.INFO)
 
-    log_dir = os.path.expanduser("~/.config/colab-cli")
+    log_dir = os.path.join(os.path.expanduser("~"), ".config", "colab-cli")
     os.makedirs(log_dir, exist_ok=True)
     log_path = os.path.join(log_dir, "colab.log")
     # FileHandler can't set permissions, so create the file owner-only first.
     with contextlib.suppress(OSError):
-        open(log_path, "a", opener=private_opener).close()
+        open(log_path, "a", encoding="utf-8", opener=private_opener).close()
     make_private(log_path)
-    file_handler = logging.FileHandler(log_path)
+    file_handler = logging.FileHandler(log_path, encoding="utf-8")
     file_handler.setFormatter(_RedactingFormatter(log_format))
     logger.addHandler(file_handler)
 

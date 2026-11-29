@@ -63,6 +63,13 @@ def test_get_credentials_adc_default_error_prints_gcloud_and_exits(mocker, capsy
     assert "https://www.googleapis.com/auth/cloud-platform" in err
     assert "https://www.googleapis.com/auth/userinfo.email" in err
     assert "https://www.googleapis.com/auth/colaboratory" in err
+    assert "\\\n" not in err
+    assert (
+        "gcloud auth application-default login --scopes=openid,"
+        "https://www.googleapis.com/auth/cloud-platform,"
+        "https://www.googleapis.com/auth/userinfo.email,"
+        "https://www.googleapis.com/auth/colaboratory"
+    ) in err
 
 
 def test_get_credentials_adc_does_not_invoke_other_providers(mocker):

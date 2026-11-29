@@ -29,8 +29,9 @@ def temp_config():
     with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as f:
         path = f.name
     yield path
-    if os.path.exists(path):
-        os.remove(path)
+    for candidate in (path, f"{path}.lock"):
+        if os.path.exists(candidate):
+            os.remove(candidate)
 
 
 def test_state_store_add_get(temp_config):
@@ -82,7 +83,7 @@ def test_state_store_list(temp_config):
 
 
 def test_state_store_invalid_json(temp_config):
-    with open(temp_config, "w") as f:
+    with open(temp_config, "w", encoding="utf-8") as f:
         f.write("invalid json")
 
     store = StateStore(temp_config)
@@ -90,7 +91,7 @@ def test_state_store_invalid_json(temp_config):
 
 
 def test_state_store_loads_session_without_token_expiry(temp_config):
-    with open(temp_config, "w") as f:
+    with open(temp_config, "w", encoding="utf-8") as f:
         f.write('{"s": {"name": "s", "token": "t", "url": "u", "endpoint": "e"}}')
 
     assert StateStore(temp_config).get("s").token_expires_at is None
@@ -356,3 +357,84 @@ def test_state_store_multiprocess_concurrency(temp_config):
     assert p1.exitcode == 0
     assert p2.exitcode == 0
     assert len(StateStore(temp_config).list()) == 80
+
+
+def test_state_store_utf8_round_trip(tmp_path):
+    path = tmp_path / "sessions.json"
+    store = StateStore(str(path))
+    session = SessionState(
+        name="séssion-\u2192-日本語",
+        token="tok",
+        url="https://example.com",
+        endpoint="ep1",
+        running="skript_\u2192_日本語.py",
+    )
+    store.add(session)
+
+    loaded = StateStore(str(path)).get("séssion-\u2192-日本語")
+    assert loaded is not None
+    assert loaded.running == "skript_\u2192_日本語.py"
+
+    raw_utf8 = (
+        '{"日本語": {"name": "日本語", "token": "t", "url": "u", '
+        '"endpoint": "e", "running": "script_\u2192.py"}}'
+    )
+    path.write_text(raw_utf8, encoding="utf-8")
+    loaded_raw = StateStore(str(path)).get("日本語")
+    assert loaded_raw is not None
+    assert loaded_raw.running == "script_\u2192.py"
+
+
+def test_settings_store_utf8_round_trip(tmp_path):
+    path = tmp_path / "settings.json"
+    store = SettingsStore(str(path))
+    store.save(
+        Settings(
+            update_url="https://example.com/café-\u2192-日本語",
+            latest_version="1.0.0-\u2192",
+        )
+    )
+
+    loaded = SettingsStore(str(path)).load()
+    assert loaded.update_url == "https://example.com/café-\u2192-日本語"
+    assert loaded.latest_version == "1.0.0-\u2192"
+
+
+def test_stores_accept_bare_filename_in_cwd(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    state_store = StateStore("sessions.json")
+    state_store.add(SessionState(name="s1", token="t", url="u", endpoint="e"))
+    assert StateStore("sessions.json").get("s1") is not None
+
+    settings_store = SettingsStore("settings.json")
+    settings_store.save(Settings(use_public_api=True))
+    assert SettingsStore("settings.json").load().use_public_api is True
+
+
+def test_default_store_paths_normalized(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    state_store = StateStore()
+    settings_store = SettingsStore()
+    if os.name == "nt":
+        assert "/" not in state_store.path
+        assert "/" not in settings_store.path
+    state_store.add(SessionState(name="s1", token="t", url="u", endpoint="e"))
+    assert StateStore().get("s1") is not None
+    settings_store.save(Settings(use_public_api=True))
+    assert SettingsStore().load().use_public_api is True
+
+
+def test_stores_create_missing_nested_parent_dirs(tmp_path):
+    state_path = tmp_path / "nested" / "a" / "sessions.json"
+    settings_path = tmp_path / "nested" / "b" / "settings.json"
+
+    StateStore(str(state_path)).add(
+        SessionState(name="s1", token="t", url="u", endpoint="e")
+    )
+    SettingsStore(str(settings_path)).save(Settings(use_public_api=True))
+
+    assert StateStore(str(state_path)).get("s1") is not None
+    assert SettingsStore(str(settings_path)).load().use_public_api is True

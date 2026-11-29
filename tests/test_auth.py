@@ -951,3 +951,188 @@ def test_clear_oauth_token_removes_legacy_before_keyring_error(
         clear_oauth_token()
 
     assert not legacy.exists()
+
+
+def test_win32_large_token_compressed_round_trip(mock_deps, mocker):
+    mocker.patch("colab_cli.auth.sys.platform", "win32")
+    mock_deps["exists"].side_effect = lambda path: path == "dummy_config.json"
+
+    large_payload = {
+        "token": "ya29." + "AbCdEf0123456789_-" * 90,
+        "refresh_token": "1//0g" + "ZyXwVu9876543210" * 10,
+        "token_uri": "https://oauth2.googleapis.com/token",
+        "client_id": "764086051850-example.apps.googleusercontent.com",
+        "client_secret": "secret-value",
+        "scopes": PUBLIC_SCOPES,
+    }
+    large_json = json.dumps(large_payload)
+    assert len(large_json.encode("utf-16-le")) > 2560
+
+    stored = {}
+
+    def fake_set(service, username, value):
+        stored[(service, username)] = value
+
+    def fake_get(service, username):
+        return stored.get((service, username))
+
+    mock_deps["keyring"].set_password.side_effect = fake_set
+    mock_deps["keyring"].get_password.side_effect = fake_get
+
+    mock_flow, mock_creds_new = _setup_remote_flow(mock_deps, mocker)
+    mock_creds_new.to_json.return_value = large_json
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    persisted = stored[(KEYRING_SERVICE_NAME, KEYRING_USERNAME)]
+    assert persisted.startswith("zlib:")
+    assert len(persisted.encode("utf-16-le")) <= 2560
+
+    mock_creds_loaded = MagicMock()
+    mock_creds_loaded.valid = True
+    mock_deps["creds_cls"].from_authorized_user_info.return_value = mock_creds_loaded
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    mock_deps["creds_cls"].from_authorized_user_info.assert_called_once_with(
+        large_payload
+    )
+
+
+def test_win32_small_token_not_compressed(mock_deps, mocker):
+    mocker.patch("colab_cli.auth.sys.platform", "win32")
+    mock_deps["exists"].side_effect = lambda path: path == "dummy_config.json"
+    _setup_remote_flow(mock_deps, mocker)
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    mock_deps["keyring"].set_password.assert_called_once_with(
+        KEYRING_SERVICE_NAME, KEYRING_USERNAME, '{"token":"new"}'
+    )
+
+
+def test_non_win32_large_token_not_compressed_but_zlib_readable(mock_deps, mocker):
+    import base64
+    import zlib
+
+    mocker.patch("colab_cli.auth.sys.platform", "linux")
+    mock_deps["exists"].side_effect = lambda path: path == "dummy_config.json"
+    large_json = json.dumps({"token": "x" * 2000})
+
+    _, mock_creds_new = _setup_remote_flow(mock_deps, mocker)
+    mock_creds_new.to_json.return_value = large_json
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    mock_deps["keyring"].set_password.assert_called_once_with(
+        KEYRING_SERVICE_NAME, KEYRING_USERNAME, large_json
+    )
+
+    compressed = "zlib:" + base64.b64encode(
+        zlib.compress(b'{"token": "from-win"}')
+    ).decode("ascii")
+    mock_deps["keyring"].get_password.return_value = compressed
+    mock_creds = MagicMock()
+    mock_creds.valid = True
+    mock_deps["creds_cls"].from_authorized_user_info.return_value = mock_creds
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    mock_deps["creds_cls"].from_authorized_user_info.assert_called_once_with(
+        {"token": "from-win"}
+    )
+
+
+def test_win32_plain_json_passthrough_on_read(mock_deps, mocker):
+    mocker.patch("colab_cli.auth.sys.platform", "win32")
+    mock_deps["exists"].side_effect = lambda path: path == "dummy_config.json"
+    mock_deps["keyring"].get_password.return_value = '{"token": "plain-legacy"}'
+
+    mock_creds = MagicMock()
+    mock_creds.valid = True
+    mock_deps["creds_cls"].from_authorized_user_info.return_value = mock_creds
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    mock_deps["creds_cls"].from_authorized_user_info.assert_called_once_with(
+        {"token": "plain-legacy"}
+    )
+
+
+def test_win32_keyring_save_failure_mentions_credential_manager(
+    mock_deps, mocker, capsys
+):
+    mocker.patch("colab_cli.auth.sys.platform", "win32")
+    mock_deps["exists"].side_effect = lambda path: path == "dummy_config.json"
+    mock_deps["keyring"].set_password.side_effect = KeyringError("CredWrite failed")
+    _setup_remote_flow(mock_deps, mocker)
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    err = capsys.readouterr().err
+    assert "Windows Credential Manager" in err
+    assert "--auth=adc" in err
+
+
+def test_oauth_config_utf8_file_read(tmp_path, mocker, monkeypatch):
+    monkeypatch.setattr("colab_cli.auth.LEGACY_TOKEN_PATH", str(tmp_path / "none.json"))
+    config_path = tmp_path / "oauth.json"
+    expected_client_id = "id-\u0101-\u2192-日本語"
+    config_path.write_text(
+        json.dumps(
+            {"installed": {"client_id": expected_client_id}}, ensure_ascii=False
+        ),
+        encoding="utf-8",
+    )
+    m_keyring = mocker.patch("colab_cli.auth.keyring", create=True)
+    m_keyring.get_password.return_value = None
+    mock_flow = MagicMock()
+    mock_creds = MagicMock()
+    mock_creds.to_json.return_value = '{"token": "new"}'
+    mock_flow.authorization_url.return_value = ("https://auth.example/url", "state")
+    mock_flow.credentials = mock_creds
+    m_flow_cls = mocker.patch(
+        "colab_cli.auth.InstalledAppFlow",
+    )
+    m_flow_cls.from_client_config.return_value = mock_flow
+    mocker.patch("colab_cli.auth.input", create=True, return_value="code")
+    m_session = mocker.patch("colab_cli.auth.requests.AuthorizedSession")
+
+    res = get_credentials(str(config_path), provider=AuthProvider.OAUTH2)
+    assert res == m_session.return_value
+    loaded_config = m_flow_cls.from_client_config.call_args.args[0]
+    assert loaded_config["installed"]["client_id"] == expected_client_id
+
+
+def test_win32_oversized_incompressible_token_warns_with_size_limit(
+    mock_deps, mocker, capsys
+):
+    import os
+
+    mocker.patch("colab_cli.auth.sys.platform", "win32")
+    mock_deps["exists"].side_effect = lambda path: path == "dummy_config.json"
+    mock_deps["keyring"].set_password.side_effect = KeyringError("CredWrite failed")
+    _, mock_creds_new = _setup_remote_flow(mock_deps, mocker)
+    mock_creds_new.to_json.return_value = json.dumps({"token": os.urandom(3000).hex()})
+
+    with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
+        get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+
+    err = capsys.readouterr().err
+    assert "Windows Credential Manager" in err
+    assert "2560-byte" in err
+    assert "--auth=adc" in err
+
+
+def test_legacy_token_path_normalized():
+    import os
+
+    if os.name == "nt":
+        assert "/" not in LEGACY_TOKEN_PATH

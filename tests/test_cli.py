@@ -12,6 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
+import os
+import subprocess
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, call, patch
@@ -467,8 +471,7 @@ def test_cli_help():
 
 def _extract_command_names(help_output: str) -> list[str]:
     """Parse the command list out of a Typer/Click help output rendered
-    inside the `╭─ Commands ─...` rich box. Returns names in the order they
-    appear.
+    inside the Commands rich box. Returns names in the order they appear.
     """
     lines = click.unstyle(help_output).splitlines()
     in_commands = False
@@ -479,14 +482,12 @@ def _extract_command_names(help_output: str) -> list[str]:
             continue
         if in_commands:
             stripped = line.strip()
-            if stripped.startswith("╰") or stripped.startswith("`"):
+            if stripped.startswith(("╰", "└", "`")):
                 break
-            # Lines look like:  "│ help        Show help for a command. │"
-            # Strip the rich box characters.
-            inner = stripped.strip("│").strip()
-            if not inner:
+            body = stripped.strip("│|")
+            if not body.strip() or body.startswith("  "):
                 continue
-            tok = inner.split()[0]
+            tok = body.strip().split()[0]
             names.append(tok)
     return names
 
@@ -641,8 +642,8 @@ def test_cli_edit_with_changes(
 
     # Simulate editor modifying the file
     def mock_edit_side_effect(filename, **kwargs):
-        time.sleep(0.01)  # Ensure mtime differs if checking by mtime
-        with open(filename, "a") as f:
+        time.sleep(0.01)
+        with open(filename, "a", encoding="utf-8") as f:
             f.write("new content")
 
     mock_edit.side_effect = mock_edit_side_effect
@@ -881,3 +882,79 @@ def test_cli_logout_adc_prints_gcloud_hint(mock_common_state, mocker):
     assert mock_common_state.auth_provider == AuthProvider.ADC
     m_clear.assert_not_called()
     assert "gcloud auth application-default revoke" in res.output
+
+
+def test_cli_skill_utf8_stdout_under_pythonutf8_0():
+    env = {**os.environ, "PYTHONUTF8": "0"}
+    proc = subprocess.run(
+        [sys.executable, "-m", "colab_cli.cli", "skill"],
+        capture_output=True,
+        env=env,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr.decode("utf-8", errors="replace")
+    decoded = proc.stdout.decode("utf-8")
+    assert "\u2192" in decoded
+
+
+def test_configure_windows_stdio_behavior(mocker):
+    from colab_cli import cli
+
+    out_buf = io.BytesIO()
+    err_buf = io.BytesIO()
+    fake_out = io.TextIOWrapper(out_buf, encoding="cp1252", errors="strict")
+    fake_err = io.TextIOWrapper(err_buf, encoding="cp1252", errors="strict")
+
+    mocker.patch("colab_cli.cli.sys.platform", "win32")
+    mocker.patch("colab_cli.cli.sys.stdout", fake_out)
+    mocker.patch("colab_cli.cli.sys.stderr", fake_err)
+
+    cli._configure_windows_stdio()
+
+    assert fake_out.encoding.lower() == "utf-8"
+    assert fake_out.errors == "replace"
+    assert fake_out.buffer is out_buf
+    assert fake_err.encoding.lower() == "utf-8"
+    assert fake_err.errors == "replace"
+    assert fake_err.buffer is err_buf
+
+
+def test_configure_windows_stdio_handles_custom_and_failing_streams(mocker):
+    from colab_cli import cli
+
+    fake_out = io.StringIO()
+    failing_err = MagicMock(spec=io.TextIOWrapper)
+    failing_err.reconfigure.side_effect = OSError("not reconfigurable")
+
+    mocker.patch("colab_cli.cli.sys.platform", "win32")
+    mocker.patch("colab_cli.cli.sys.stdout", fake_out)
+    mocker.patch("colab_cli.cli.sys.stderr", failing_err)
+
+    cli._configure_windows_stdio()
+    failing_err.reconfigure.assert_called_once_with(encoding="utf-8", errors="replace")
+
+
+def test_configure_windows_stdio_noop_on_non_windows(mocker):
+    from colab_cli import cli
+
+    fake_out = io.TextIOWrapper(io.BytesIO(), encoding="ascii", errors="strict")
+    mocker.patch("colab_cli.cli.sys.platform", "linux")
+    mocker.patch("colab_cli.cli.sys.stdout", fake_out)
+
+    cli._configure_windows_stdio()
+
+    assert fake_out.encoding.lower() == "ascii"
+    assert fake_out.errors == "strict"
+
+
+def test_cli_default_oauth_config_path_normalized():
+    import inspect
+    from colab_cli import cli
+
+    default_path = (
+        inspect.signature(cli.callback).parameters["client_oauth_config"].default
+    )
+    expected = os.path.join(os.path.expanduser("~"), ".colab-cli-oauth-config.json")
+    assert default_path == expected
+    if os.name == "nt":
+        assert "/" not in default_path

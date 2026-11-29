@@ -54,13 +54,20 @@ _OWNER_ONLY_MODE = 0o600
 def private_opener(path: str, flags: int) -> int:
     """Opens `path` for `open(opener=...)` and returns its file descriptor.
 
-    New files are created readable only by the owner.
+    New files are created with mode `0o600` (owner-only on POSIX). On Windows,
+    file privacy relies on `%USERPROFILE%` NTFS ACLs and `0o600` preserves
+    `S_IWRITE` so files remain writable.
     """
     return os.open(path, flags, _OWNER_ONLY_MODE)
 
 
 def make_private(path: str) -> None:
-    """Restricts an existing file to owner-only access, ignoring errors."""
+    """Restricts an existing file to mode `0o600`, ignoring OS errors.
+
+    Enforces owner-only permissions on POSIX; on Windows, file privacy relies on
+    `%USERPROFILE%` NTFS ACLs and `0o600` preserves `S_IWRITE` so files remain
+    writable.
+    """
     with contextlib.suppress(OSError):
         os.chmod(path, _OWNER_ONLY_MODE)
 
@@ -69,6 +76,7 @@ class _LockedFileStore:
     def __init__(self, path: str):
         self.path = path
         self.lock_path = "%s.lock" % self.path
+        self._ensure_dir()
         # ReadWriteLock gives us shared (concurrent) readers and exclusive
         # writers -- the cross-platform equivalent of fcntl LOCK_SH/LOCK_EX.
         # is_singleton=False keeps each store's lock independent: with the
@@ -77,11 +85,12 @@ class _LockedFileStore:
         # guard then raises RuntimeError when two threads contend for the write
         # lock. We want them to actually serialize via the underlying file lock.
         self._rwlock = filelock.ReadWriteLock(self.lock_path, is_singleton=False)
-        self._ensure_dir()
         make_private(self.path)
 
     def _ensure_dir(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        parent = os.path.dirname(self.path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
 
     def _write_data(self, f: IO, data: str):
         f.seek(0)
@@ -96,20 +105,22 @@ class _LockedFileStore:
             yield None
             return
         with self._rwlock.read_lock():
-            with open(self.path, "r") as f:
+            with open(self.path, "r", encoding="utf-8") as f:
                 yield f
 
     @contextlib.contextmanager
     def _lock_exclusive(self) -> Iterator[IO]:
         with self._rwlock.write_lock():
-            with open(self.path, "a+", opener=private_opener) as f:
+            with open(self.path, "a+", encoding="utf-8", opener=private_opener) as f:
                 yield f
 
 
 class SettingsStore(_LockedFileStore):
     def __init__(self, path: Optional[str] = None):
         if not path:
-            path = os.path.expanduser("~/.config/colab-cli/settings.json")
+            path = os.path.join(
+                os.path.expanduser("~"), ".config", "colab-cli", "settings.json"
+            )
         super().__init__(path)
 
     def load(self) -> Settings:
@@ -133,7 +144,9 @@ class SettingsStore(_LockedFileStore):
 class StateStore(_LockedFileStore):
     def __init__(self, path: Optional[str] = None):
         if not path:
-            path = os.path.expanduser("~/.config/colab-cli/sessions.json")
+            path = os.path.join(
+                os.path.expanduser("~"), ".config", "colab-cli", "sessions.json"
+            )
         super().__init__(path)
 
     def _load_raw(self, f) -> Dict[str, SessionState]:

@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
+import io
 import os
+import sys
 from typing import Optional
 
 import click
@@ -55,6 +58,16 @@ app = typer.Typer(
 )
 
 
+def _configure_windows_stdio() -> None:
+    """Reconfigure Windows text stdio to UTF-8 without touching binary buffers."""
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdout, sys.stderr):
+        if isinstance(stream, io.TextIOWrapper):
+            with contextlib.suppress(OSError, ValueError, AttributeError):
+                stream.reconfigure(encoding="utf-8", errors="replace")
+
+
 @app.callback()
 def callback(
     ctx: typer.Context,
@@ -63,7 +76,7 @@ def callback(
         typer.Option(
             "-c", "--client-oauth-config", help="Path to client OAuth config JSON file"
         ),
-    ] = os.path.expanduser("~/.colab-cli-oauth-config.json"),
+    ] = os.path.join(os.path.expanduser("~"), ".colab-cli-oauth-config.json"),
     config: Annotated[
         Optional[str],
         typer.Option(
@@ -97,6 +110,7 @@ def callback(
     """
     Colab CLI global configuration.
     """
+    _configure_windows_stdio()
     state.client_oauth_config = client_oauth_config
     state.config_path = config
     state.logtostderr = logtostderr
@@ -174,6 +188,7 @@ usage.register(app)
 
 
 def main():
+    _configure_windows_stdio()
     app()
 
 
