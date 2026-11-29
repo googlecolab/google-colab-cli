@@ -14,6 +14,7 @@
 
 import base64
 import json
+import sys
 from urllib.parse import quote
 
 import requests
@@ -27,6 +28,12 @@ from colab_cli.utils import get_status_code
 REQUEST_TIMEOUT = (30, 300)
 
 
+def _normalize_remote_path(path: str) -> str:
+    if sys.platform == "win32":
+        return path.replace("\\", "/")
+    return path
+
+
 class ContentsClient:
     def __init__(self, session_state: SessionState):
         self.base_url = session_state.url.rstrip("/")
@@ -35,8 +42,8 @@ class ContentsClient:
     def _request(
         self, method: str, path: str, params: dict = None, json_data: dict = None
     ):
-        # Quote the path, but don't encode slashes so directory paths stay intact
-        quoted_path = quote(path.strip("/"), safe="/")
+        normalized_path = _normalize_remote_path(path)
+        quoted_path = quote(normalized_path.strip("/"), safe="/")
         url = f"{self.base_url}/api/contents/{quoted_path}"
 
         req_params = {"authuser": "0", "colab-runtime-proxy-token": self.token}
@@ -52,7 +59,6 @@ class ContentsClient:
 
         response.raise_for_status()
 
-        # DELETE doesn't return JSON
         if method == "DELETE":
             return None
 
@@ -66,18 +72,19 @@ class ContentsClient:
             content = f.read()
 
         b64_content = base64.b64encode(content).decode("ascii")
-        filename = remote_path.split("/")[-1]
+        normalized_path = _normalize_remote_path(remote_path)
+        filename = normalized_path.split("/")[-1]
 
         payload = {
             "name": filename,
-            "path": remote_path,
+            "path": normalized_path,
             "type": "file",
             "format": "base64",
             "content": b64_content,
             "chunk": 1,
         }
 
-        return self._request("PUT", remote_path, json_data=payload)
+        return self._request("PUT", normalized_path, json_data=payload)
 
     def download(self, remote_path: str, local_path: str):
         data = self._request("GET", remote_path, params={"content": "1"})
