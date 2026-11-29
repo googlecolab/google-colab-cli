@@ -1,5 +1,6 @@
 ---
 log:
+2026-11-29: Improved Windows support for auto-update and authentication docs. Added `_is_uv_tool_install()` in `auto_update.py` (normalizing backslashes to `/` and lowercasing `sys.executable`) and decoupled `_get_install_command()` from `is_self_install_supported()` so Windows `uv tool` installs see `uv tool install -U google-colab-cli` instead of `pip`. Fixed stale `--install` help text (`Linux and macOS only.`) and appended the exact manual upgrade command when `--install` is invoked on Windows. Documented Windows `WinVaultKeyring` 2560-byte UTF-16-LE credential blob compression (`zlib:` prefix) and single-line cross-shell `gcloud auth application-default login` syntax.
 2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
 2026-11-13: `_get_adc_credentials` in `auth.py` now catches `DefaultCredentialsError` from `google.auth.default()` so missing local ADC prints the 4-scope `gcloud auth application-default login` command and exits 1 instead of surfacing `google-auth`'s stock unscoped setup message. Updated scope documentation to clarify that both `colaboratory` and `userinfo.email` are required by `colab.research.google.com`.
 2026-11-07: Optimized `_get_adc_credentials` in `auth.py` to stub `google.auth._cloud_sdk.get_project_id` around `google.auth.default()`. When ADC user credentials lack a `quota_project_id`, `google-auth` otherwise spawns `gcloud config get-value project` on every CLI invocation to resolve a `project_id` that `_get_adc_credentials` immediately discards (`_`).
@@ -47,7 +48,13 @@ backend, selected via the global `--auth=<provider>` flag:
     or locked. On Linux, `_check_linux_keyring_locked` inspects the active
     `SecretService` collection via `secretstorage` before reading or writing
     and prints an immediate warning if the collection is locked while waiting
-    on the unlock prompt. Keyring read/write failures are printed to stderr, since a
+    on the unlock prompt. On Windows, `WinVaultKeyring` stores secrets in
+    Windows Credential Manager as UTF-16-LE with a 2560-byte
+    `CRED_MAX_CREDENTIAL_BLOB_SIZE` cap (1280 characters); when the serialized
+    token JSON exceeds that limit on `win32`, `auth.py` transparently
+    compresses it with `zlib` + base64 using a `"zlib:"` prefix and
+    decompresses `"zlib:"`-prefixed payloads on read while leaving plain JSON
+    tokens unchanged. Keyring read/write failures are printed to stderr, since a
     failed write means the user is prompted again on every command. A token
     left at the pre-keyring path `~/.config/colab-cli/token.json` is migrated
     into the keyring on first use and the file is deleted once the keyring
@@ -96,8 +103,7 @@ How each provider supplies the scopes:
     users must explicitly re-authenticate:
 
     ```bash
-    gcloud auth application-default login \
-        --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
+    gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
     ```
 
     `colaboratory` and `userinfo.email` are required for the session backend at
@@ -228,23 +234,33 @@ How each provider supplies the scopes:
             across failed checks so transient network issues do not erase
             the cache.
 -   **Notification**: If a new version is found, a non-intrusive message is
-    printed to the console with a `Run 'pip install --upgrade google-colab-cli' to
-    update.` hint. On Linux and macOS platforms where `--install` self-update is supported,
-    an additional hint `You can run 'colab update --install' to upgrade in place.`
-    is displayed above the pip/uv install command. The cached banner shown between
-    fetches uses the generic `Run 'colab update' to update.` hint.
+    printed to the console with the environment-appropriate upgrade command
+    (`Run 'uv tool install -U google-colab-cli' to update.` for `uv tool`
+    installs, or `Run 'pip install --upgrade google-colab-cli' to update.`
+    otherwise). `_is_uv_tool_install()` detects `uv tool` environments across
+    Linux, macOS, and Windows by normalizing `\` to `/` and lowercasing
+    `sys.executable` before checking for `"/uv/tools/"` (matching paths such as
+    `C:\Users\...\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe`),
+    independently of `is_self_install_supported()`. On Linux and macOS platforms
+    where `--install` self-update is supported, an additional hint
+    `You can run 'colab update --install' to upgrade in place.` is displayed
+    above the pip/uv install command. The cached banner shown between fetches
+    uses the generic `Run 'colab update' to update.` hint.
 -   **Self-install (`--install`)**: An opt-in `--install` flag (default
-    `False`) makes `colab update` upgrade the CLI in place (**Linux and macOS**).
-    It detects how the CLI was installed:
-    - If `sys.executable` contains `/uv/tools` (indicating it was installed via
-      `uv tool install`), it runs `uv tool install -U google-colab-cli`.
+    `False`) makes `colab update` upgrade the CLI in place (**Linux and macOS
+    only**; Windows locks running `colab.exe`/`python.exe` executables during
+    in-place upgrades). It detects how the CLI was installed via
+    `_is_uv_tool_install()`:
+    - If `_is_uv_tool_install()` is `True`, it runs
+      `uv tool install -U google-colab-cli`.
     - Otherwise, runs `pip install -U google-colab-cli` using `sys.executable`
       to ensure the upgrade lands in the same interpreter.
-    On other platforms, the command exits non-zero with an explanatory
-    message. When the cached `latest_version` is already at or below the
-    current install, the flag is a silent no-op so it is safe to wire into
-    automation. If the upgrade command exits non-zero, `colab update --install`
-    propagates the same exit code.
+    On unsupported platforms (such as Windows), the command exits non-zero with
+    an explanatory stderr message that includes the exact manual upgrade command
+    from `_get_install_command()`. When the cached `latest_version` is already
+    at or below the current install, the flag is a silent no-op so it is safe to
+    wire into automation. If the upgrade command exits non-zero,
+    `colab update --install` propagates the same exit code.
 
 ### 9. Identity Inspection (`colab whoami`) [developer-only]
 
@@ -375,3 +391,9 @@ TDD is mandatory for all automation features.
 
 -   **Test Case**: Verify `clear_oauth_token()` removes both keyring entries (including across `ChainerBackend` backends) and `LEGACY_TOKEN_PATH`, handles concurrent `FileNotFoundError` and macOS `NotFound` cleanly, and re-raises locked/denied/cancelled `PasswordDeleteError` and `OSError` without skipping the remaining store.
 -   **Test Case**: Verify `colab logout` invalidates cached runtime tokens in `sessions.json`, resets cached capability flags in `settings.json`, suppresses auto-update checks, emits warnings/errors to stderr, and prints the `gcloud` hint under `--auth=adc`.
+
+### 6. Auto-Update Platform Hints & Offline Windows Smoke
+
+-   **Test Case**: Verify `colab update` on Windows detects `uv tool` paths (`C:\Users\...\AppData\Roaming\uv\tools\...\Scripts\python.exe`), recommends `uv tool install -U google-colab-cli`, and omits the `--install` in-place prompt.
+-   **Test Case**: Verify `colab update --install` on Windows exits non-zero without invoking a subprocess and appends the exact manual upgrade command (`pip` or `uv`) to stderr, and verify `colab update --help` states `Linux and macOS only.`.
+-   **Test Case**: Run `uv run python integration/repro_windows_smoke/test.py` offline to verify CLI entrypoint, `--help`, `version`, `readme`, `skill` under `PYTHONUTF8=0`, bundled OAuth fallback, and legacy `token.json` migration with isolated `HOME`/`USERPROFILE` and test keyrings.

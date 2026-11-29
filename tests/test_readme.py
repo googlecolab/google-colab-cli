@@ -90,3 +90,20 @@ def test_readme_failure(mock_resources):
         result = runner.invoke(app, ["README"])
         assert result.exit_code == 1
         assert "README.md content not available" in result.output
+
+
+def test_skill_lowercase_utf8_content(mock_resources):
+    mock_skill = MagicMock()
+    mock_skill.is_file.return_value = True
+    mock_skill.read_text.return_value = "Skill → Unicode — OK"
+
+    def joinpath_side_effect(name):
+        if name == "SKILL.md":
+            return mock_skill
+        return MagicMock(is_file=MagicMock(return_value=False))
+
+    mock_resources.return_value.joinpath.side_effect = joinpath_side_effect
+
+    result = runner.invoke(app, ["skill"])
+    assert result.exit_code == 0
+    assert result.output.strip() == "Skill → Unicode — OK"
