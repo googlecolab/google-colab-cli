@@ -30,7 +30,7 @@ import keyring
 from keyring.errors import KeyringError
 
 from colab_cli.auth import KEYRING_SERVICE_NAME, KEYRING_USERNAME
-from colab_cli.commands.ssh import _proxy_command, _ssh_base_args
+from colab_cli.commands.ssh import _proxy_command, _ssh_base_args, _ssh_null_device
 from colab_cli.common import State
 
 
@@ -88,7 +88,7 @@ def main():
             args.extend(
                 [
                     "-F",
-                    "NUL",
+                    _ssh_null_device(),
                     "-o",
                     "BatchMode=yes",
                     "-o",
@@ -102,6 +102,8 @@ def main():
                 stdin=subprocess.DEVNULL,
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=120,
             )
             print(result.stdout)

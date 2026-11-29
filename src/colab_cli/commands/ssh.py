@@ -42,6 +42,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -94,6 +95,8 @@ def _pubkey_from_identity(identity: str) -> str:
             check=True,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
         )
     except (subprocess.CalledProcessError, FileNotFoundError) as e:
         typer.echo(
@@ -135,16 +138,16 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
             priv_path = expanded
             pub_path = expanded.with_suffix(".pub")
         if pub_path.exists():
-            if pubkey := pub_path.read_text().strip():
+            if pubkey := pub_path.read_text(encoding="utf-8").strip():
                 return pubkey
         target = str(priv_path) if priv_path.exists() else identity
         return _pubkey_from_identity(target)
 
-    ssh_dir = Path(os.path.expanduser("~/.ssh"))
+    ssh_dir = Path.home() / ".ssh"
     for name in _KEY_TYPES:
         candidate = ssh_dir / name
         if candidate.exists():
-            return candidate.read_text().strip()
+            return candidate.read_text(encoding="utf-8").strip()
     typer.echo(
         "[colab] no SSH public key found in ~/.ssh/. Run "
         "`ssh-keygen -t ed25519` to generate one, or pass --identity.",
@@ -427,6 +430,16 @@ def _killStaleSshd(session: SessionState) -> None:
 _DATA_OPCODES = (websocket.ABNF.OPCODE_BINARY, websocket.ABNF.OPCODE_TEXT)
 
 
+def _set_binary_stdio() -> None:
+    if sys.platform != "win32":
+        return
+    import msvcrt
+
+    for stream in (sys.stdin, sys.stdout):
+        with contextlib.suppress(OSError, AttributeError, ValueError, TypeError):
+            msvcrt.setmode(stream.buffer.fileno(), os.O_BINARY)
+
+
 def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     """Bridges the WebSocket <-> stdin/stdout as an OpenSSH ProxyCommand.
 
@@ -436,6 +449,7 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     Returns:
       0 when either side closes.
     """
+    _set_binary_stdio()
     stdin_fd = sys.stdin.buffer.fileno()
 
     def stdin_to_ws():
@@ -470,6 +484,30 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     return 0
 
 
+def _is_msys_ssh() -> bool:
+    """True if the ``ssh`` on PATH is an MSYS or Cygwin build on Windows."""
+    if sys.platform != "win32":
+        return False
+    ssh_path = shutil.which("ssh")
+    if not ssh_path:
+        return False
+    dirs = {os.path.dirname(ssh_path), os.path.dirname(os.path.realpath(ssh_path))}
+    return any(
+        os.path.exists(os.path.join(d, dll))
+        for d in dirs
+        for dll in ("msys-2.0.dll", "cygwin1.dll")
+    )
+
+
+def _ssh_null_device() -> str:
+    """Null device path understood by the ``ssh`` on PATH.
+
+    Native Windows OpenSSH wants ``nul``, while MSYS/Cygwin builds treat ``nul``
+    as a regular file in the working directory and understand ``/dev/null``.
+    """
+    return "/dev/null" if _is_msys_ssh() else os.devnull
+
+
 def _proxy_command(session: SessionState, identity: Optional[str], mode: str) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
@@ -480,16 +518,21 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
     """
     from colab_cli.common import state
 
-    argv = [sys.executable, "-m", "colab_cli.cli"]
+    win = sys.platform == "win32"
+
+    def path_arg(p: str) -> str:
+        return p.replace("\\", "/") if win else p
+
+    argv = [path_arg(sys.executable), "-m", "colab_cli.cli"]
     if state.auth_provider is not AuthProvider.OAUTH2:
         argv += ["--auth", state.auth_provider.value]
     if state.config_path:
-        argv += ["--config", os.path.abspath(state.config_path)]
+        argv += ["--config", path_arg(os.path.abspath(state.config_path))]
     argv += ["ssh", "--proxy-mode", "-s", session.name]
     if identity:
-        argv += ["--identity", identity]
+        argv += ["--identity", path_arg(identity)]
     argv += ["--colab-internal-mode", mode]
-    if sys.platform == "win32":
+    if win and not _is_msys_ssh():
         return subprocess.list2cmdline(argv)
     return shlex.join(argv)
 
@@ -503,7 +546,7 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
-        f"UserKnownHostsFile={os.devnull}",
+        f"UserKnownHostsFile={_ssh_null_device()}",
         "-o",
         "LogLevel=ERROR",
     ]
@@ -515,6 +558,19 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
                 ssh_identity = priv_path
         args.extend(["-i", ssh_identity])
     return args
+
+
+def _call_ssh(ssh_args: list[str]) -> int:
+    try:
+        return subprocess.call(ssh_args)
+    except FileNotFoundError:
+        hint = (
+            "Install the Windows OpenSSH Client optional feature or Git for Windows."
+            if sys.platform == "win32"
+            else "Install an OpenSSH client (`ssh`) and ensure it is on PATH."
+        )
+        typer.echo(f"[colab] `ssh` executable not found on PATH. {hint}", err=True)
+        return 2
 
 
 def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
@@ -544,7 +600,7 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
     ssh_args.append(
         f"cd {_DEFAULT_REMOTE_DIR} 2>/dev/null; exec ${{SHELL:-/bin/bash}} -l"
     )
-    return subprocess.call(ssh_args)
+    return _call_ssh(ssh_args)
 
 
 def _run_remote_command(
@@ -570,7 +626,7 @@ def _run_remote_command(
     ssh_args.append(_SSH_HOST)
     line = cmd[0] if len(cmd) == 1 else shlex.join(cmd)
     ssh_args.append(f"cd {_DEFAULT_REMOTE_DIR} 2>/dev/null; {line}")
-    return subprocess.call(ssh_args)
+    return _call_ssh(ssh_args)
 
 
 def _select_proxy_session(
@@ -648,8 +704,8 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
     OpenSSH ends a ProxyCommand on disconnect by sending SIGHUP (not just
     stdin EOF); Python's default SIGHUP action would terminate us WITHOUT
     running teardown, leaking the runtime. Convert
-    SIGHUP/SIGTERM/SIGINT into ``do_rm`` + ``os._exit`` so ``--rm`` teardown
-    always runs.
+    SIGHUP/SIGTERM/SIGINT/SIGBREAK into ``do_rm`` + ``os._exit`` so ``--rm``
+    teardown always runs.
 
     Args:
       do_rm: Idempotent teardown callback to run before exiting.
@@ -659,7 +715,7 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
         do_rm()
         os._exit(0)
 
-    for name in ("SIGHUP", "SIGTERM", "SIGINT"):
+    for name in ("SIGHUP", "SIGTERM", "SIGINT", "SIGBREAK"):
         sig = getattr(signal, name, None)
         if sig is None:
             continue

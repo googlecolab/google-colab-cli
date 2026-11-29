@@ -1,5 +1,6 @@
 ---
 log:
+2026-11-29: Added full Windows OpenSSH and Git for Windows MSYS/Cygwin `ssh` support: `_is_msys_ssh()` detects `msys-2.0.dll`/`cygwin1.dll` beside `ssh.exe`, `_proxy_command` emits forward-slash paths on Windows and selects `shlex.join` for MSYS `ssh` vs `subprocess.list2cmdline` for native Windows OpenSSH, `_ssh_null_device()` selects `/dev/null` for MSYS `ssh` and `os.devnull` (`nul`) for native OpenSSH (used in `_ssh_base_args` and `integration/repro_windows_ssh/test.py`), `.pub` reads and `ssh-keygen` decode explicitly as UTF-8, `_bridge_proxy_mode` defensively sets `os.O_BINARY` on Windows stdio fds, missing `ssh` exits 2 with an actionable install hint, and `--rm` signal registration includes `SIGBREAK`. Added real native OpenSSH and Git for Windows MSYS `ssh`/`bash` regression tests in `tests/test_windows_ssh.py`.
 2026-11-23: Updated `integration/repro_windows_ssh/test.py` to check cached OAuth2 credentials via the OS `keyring` (`KEYRING_SERVICE_NAME` / `KEYRING_USERNAME`) instead of the removed `TOKEN_CONFIG_PATH`, and added portable import and prerequisite-skip regression tests in `tests/test_windows_ssh.py`.
 2026-11-09: `--identity/-i` now accepts either a `.pub` public key or a private key path: `_resolve_pubkey` reads the `.pub` file directly when present before falling back to `_pubkey_from_identity` (`ssh-keygen -y -f`), and `_ssh_base_args` strips `.pub` for `ssh -i` when the sibling private key exists on disk.
 2026-10-29: Removed the `colab console` subcommand, so `colab ssh` is the interactive shell on the runtime. Dropped console behavior from the Windows validation caveat.
@@ -102,22 +103,33 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    PTY (`-t`) and runs `cd /content 2>/dev/null; exec $SHELL -l` so you land in
    `/content` (Colab's working dir) rather than root's home; a missing `/content`
    falls back to the login home.
-   On native Windows, the ProxyCommand uses `subprocess.list2cmdline` for
-   CreateProcessW argument parsing; POSIX systems continue to use `shlex.join`.
-   The local `UserKnownHostsFile` uses `os.devnull` (`nul` on Windows).
+   On Windows, path arguments (the interpreter, `--config`, `--identity`) are
+   emitted with forward slashes so both `CreateProcessW` and Git for Windows'
+   MSYS `bash -c "exec <cmd>"` accept them without backslash stripping.
+   `_is_msys_ssh()` checks for `msys-2.0.dll` or `cygwin1.dll` beside the
+   resolved `ssh` executable on PATH: MSYS/Cygwin builds get POSIX `shlex.join`
+   quoting (protecting hostile session names from bash expansion) and
+   `UserKnownHostsFile=/dev/null` (avoiding `./nul` host-key files in CWD),
+   while native Windows OpenSSH keeps `subprocess.list2cmdline` and
+   `UserKnownHostsFile=nul`. POSIX systems continue to use `shlex.join` and
+   `os.devnull`. If the `ssh` binary is missing from PATH, the CLI exits with
+   status 2 and prints an actionable install hint (mentioning the Windows
+   OpenSSH Client optional feature and Git for Windows on `win32`).
 4. **`--proxy-mode` bridge**: Bridges the WebSocket ↔ stdin/stdout for use as an
-   OpenSSH `ProxyCommand`. Honors every flag: `-s NAME` creates the session if
+   OpenSSH `ProxyCommand` (defensively ensuring `os.O_BINARY` on stdin/stdout
+   fds on Windows, and decoding `.pub` / `ssh-keygen` output as UTF-8). Honors
+   every flag: `-s NAME` creates the session if
    missing (creation output routed to stderr so stdout stays the clean ssh byte
    stream); bare `--proxy-mode` with no `-s` just resolves an existing session.
 5. **`--rm` teardown**: Stops the runtime when the session ends. In `--proxy-mode`
    this must survive how OpenSSH ends a `ProxyCommand`: on disconnect it sends
    **SIGHUP** (verified), not just stdin EOF, and Python's default SIGHUP action
-    would terminate the process before the teardown `finally` ran — leaking the
-    runtime. `--rm` therefore installs
-   handlers for the available SIGHUP/SIGTERM/SIGINT signals that run the stop,
+   would terminate the process before the teardown `finally` ran — leaking the
+   runtime. `--rm` therefore installs
+   handlers for the available SIGHUP/SIGTERM/SIGINT/SIGBREAK signals that run the stop,
    idempotent with the `finally`. `SIGKILL` cannot be intercepted, so a `kill -9`/hard crash can
    still leak; a normal disconnect is SIGHUP and is handled.
-   Windows has no SIGHUP, so registration skips it and retains SIGTERM/SIGINT.
+   Windows has no SIGHUP, so registration skips it and retains SIGTERM/SIGINT/SIGBREAK.
    Forced process termination on Windows can also bypass cleanup; this change
    does not guarantee teardown after a killed process.
 6. **Error handling**: The WebSocket upgrade maps each common HTTP status to an
@@ -187,14 +199,19 @@ shell, minus the TTY -- asserts the RSA-key rejection, and verifies ``colab
 stop`` leaves no orphan VM.
 
 ### Windows regression tests (`tests/test_windows_ssh.py`)
-Real Windows child processes run the generated ProxyCommand using a Python
-interpreter installed under a path with spaces. Assertions check exact argv
-preservation for spaces, quotes, shell punctuation, backslashes, Unicode, and
-identity paths. A separate test launches the real Windows OpenSSH client with
-a local stub ProxyCommand and verifies its argv, without contacting Colab.
-Portable tests also check registration without SIGHUP, the local null
-device, and `integration/repro_windows_ssh/test.py` import and prerequisite
-skip paths across platforms. Existing POSIX shell quoting and teardown tests
+Real Windows child processes run the generated ProxyCommand using Python
+interpreters installed under paths with and without spaces. Assertions check
+exact argv preservation for spaces, quotes, shell punctuation, backslashes,
+Unicode, and identity paths across native Windows `CreateProcessW`, real
+Windows OpenSSH (`OpenSSH\ssh.exe`), Git for Windows `bash -c "exec ..."`
+(both native-style and MSYS-quoted hostile session names), and real Git for
+Windows MSYS `ssh.exe` (also verifying no `./nul` file is created in CWD),
+without contacting Colab. Portable tests cover null-device selection for native
+OpenSSH and MSYS/Cygwin layouts, UTF-8 `.pub` and `ssh-keygen` decoding,
+defensive `msvcrt.setmode(..., os.O_BINARY)` setup, missing `ssh` error
+messaging, `SIGBREAK` registration without `SIGHUP`, and
+`integration/repro_windows_ssh/test.py` import, prerequisite-skip, and `-F`
+null-device selection paths. Existing POSIX shell quoting and teardown tests
 remain in the suite.
 
 These and the existing SSH tests passed on Windows, Linux, and macOS with
