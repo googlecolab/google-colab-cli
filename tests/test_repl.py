@@ -266,3 +266,79 @@ def test_repl_key_bindings(mocker):
     mock_event = MagicMock()
     repl_inst.kb.get_bindings_for_keys(("c-j",))[0].handler(mock_event)
     mock_event.current_buffer.insert_text.assert_called_with("\n")
+
+
+def test_repl_session_is_lazy():
+    with patch("colab_cli.repl.PromptSession") as mock_prompt_session:
+        repl_inst = ColabREPL(MagicMock())
+        mock_prompt_session.assert_not_called()
+
+        first = repl_inst.session
+        second = repl_inst.session
+        assert first is second
+        mock_prompt_session.assert_called_once()
+
+
+def test_repl_run_falls_back_to_basic_input_on_no_console_buffer(capsys):
+    from colab_cli import repl as repl_module
+
+    runtime = MagicMock()
+    repl_inst = ColabREPL(runtime)
+
+    with (
+        patch(
+            "colab_cli.repl.PromptSession",
+            side_effect=repl_module.NoConsoleScreenBufferError(),
+        ),
+        patch("builtins.input", side_effect=["print(1)", "/quit"]) as mock_input,
+        patch.object(repl_inst, "execute") as mock_execute,
+    ):
+        repl_inst.run()
+
+    assert mock_input.call_count == 2
+    mock_execute.assert_called_once_with("print(1)")
+    assert runtime.stop.called
+    assert "Goodbye!" in capsys.readouterr().out
+
+
+def test_repl_run_falls_back_when_prompt_raises_no_console_buffer(capsys):
+    from colab_cli import repl as repl_module
+
+    runtime = MagicMock()
+    repl_inst = ColabREPL(runtime)
+    repl_inst.session = MagicMock()
+    repl_inst.session.prompt.side_effect = repl_module.NoConsoleScreenBufferError()
+
+    with (
+        patch(
+            "builtins.input", side_effect=[KeyboardInterrupt(), "print(2)", EOFError()]
+        ) as mock_input,
+        patch.object(repl_inst, "execute") as mock_execute,
+    ):
+        repl_inst.run()
+
+    repl_inst.session.prompt.assert_called_once()
+    assert mock_input.call_count == 3
+    mock_execute.assert_called_once_with("print(2)")
+    assert runtime.stop.called
+    assert "Goodbye!" in capsys.readouterr().out
+
+
+def test_cli_repl_piped_strips_bom_and_crlf(
+    mock_runtime_class, mock_store, mock_common_state
+):
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.url = "http://url"
+    mock_session.token = "token"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+    mock_common_state.resolve_session.return_value = "s1"
+
+    result = runner.invoke(app, ["repl", "-s", "s1"], input="\ufeffprint('hi →')\r\n")
+    assert result.exit_code == 0, result.output
+    mock_runtime.execute_code.assert_any_call("print('hi →')\n", output_hook=ANY)

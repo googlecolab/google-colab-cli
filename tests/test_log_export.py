@@ -89,7 +89,7 @@ class TestLogExport(unittest.TestCase):
         output_file = f"{self.session_name}.ipynb"
         self.assertTrue(os.path.exists(output_file))
 
-        with open(output_file, "r") as f:
+        with open(output_file, "r", encoding="utf-8") as f:
             nb = json.load(f)
             # Should have title, session_created md, execution code, and file_op md cells
             # Total cells: 4 (title, session_created, execution, file_op)
@@ -103,6 +103,47 @@ class TestLogExport(unittest.TestCase):
             if isinstance(output_text, list):
                 output_text = "".join(output_text)
             self.assertEqual(output_text, "1\n")
+
+    @patch("colab_cli.commands.utility.state")
+    def test_log_export_utf8(self, mock_state):
+        utf8_events = [
+            {
+                "timestamp": "2026-03-23T12:01:00.000000+00:00",
+                "event_type": "execution",
+                "code": "print('caf\u00e9 \u2192 ok')",
+                "outputs": [{"text": "caf\u00e9 \u2192 ok\n"}],
+            },
+        ]
+        with open(self.log_path, "w", encoding="utf-8") as f:
+            for event in utf8_events:
+                f.write(json.dumps(event) + "\n")
+
+        real_history = HistoryLogger(log_dir=self.history_dir)
+        mock_state.history.get_history.side_effect = real_history.get_history
+
+        with patch.object(
+            sys,
+            "argv",
+            [
+                "colab",
+                "log",
+                "-s",
+                self.session_name,
+                "-o",
+                f"{self.session_name}.ipynb",
+            ],
+        ):
+            with pytest.raises(SystemExit) as exitinfo:
+                main()
+            self.assertEqual(exitinfo.value.code, 0)
+
+        output_file = f"{self.session_name}.ipynb"
+        with open(output_file, "r", encoding="utf-8") as f:
+            nb = json.load(f)
+            output_text = nb["cells"][1]["outputs"][0]["text"]
+            if isinstance(output_text, list):
+                output_text = "".join(output_text)
+            self.assertEqual(output_text, "caf\u00e9 \u2192 ok\n")
 
 
 if __name__ == "__main__":

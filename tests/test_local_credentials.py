@@ -150,7 +150,7 @@ KERNEL_CLIENT_LOG = logging.getLogger("jupyter_kernel_client")
 @pytest.fixture
 def read_log(home):
     setup_logging(False)
-    return lambda: (home / LOG_FILE).read_text()
+    return lambda: (home / LOG_FILE).read_text(encoding="utf-8")
 
 
 def _issue_request(body="", headers=None):
@@ -253,3 +253,19 @@ def test_look_alikes_survive_redaction(read_log):
     line = ", ".join(LOOK_ALIKES)
     LOG.debug(line)
     assert line in read_log()
+
+
+def test_setup_logging_writes_utf8_records(read_log):
+    message = "café \u2192 日本語 🚀"
+    LOG.info(message)
+    assert message in read_log()
+
+
+@pytest.mark.parametrize("relative", list(_PRIVATE_FILES))
+def test_private_files_remain_writable(home, relative):
+    _PRIVATE_FILES[relative](home)
+    path = home / relative
+    assert path.exists()
+    assert bool(path.stat().st_mode & stat.S_IWRITE)
+    assert os.access(path, os.W_OK)
+    _PRIVATE_FILES[relative](home)

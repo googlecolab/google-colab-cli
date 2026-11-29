@@ -193,11 +193,11 @@ def run_automation(
                 state.history.log_event(s.name, "drive_auth_needed", {"uri": uri})
                 sys.stdout.write("Press Enter after you have granted access... ")
                 sys.stdout.flush()
+                tty_path = "CONIN$" if sys.platform == "win32" else "/dev/tty"
                 try:
-                    with open("/dev/tty") as tty:
+                    with open(tty_path, encoding="utf-8", errors="replace") as tty:
                         tty.readline()
                 except (FileNotFoundError, OSError, IOError):
-                    # Windows has no /dev/tty; fall back to stdin.
                     try:
                         sys.stdin.readline()
                     except Exception:
@@ -304,7 +304,7 @@ def drivemount(
     from colab_cli.common import state
 
     name = state.resolve_session(session)
-    code = f"from google.colab import drive\ndrive.mount('{path}')"
+    code = f"from google.colab import drive\ndrive.mount({path!r})"
     typer.echo(f"[colab] Mounting Google Drive to '{path}' on {name}...")
     run_automation(
         name,

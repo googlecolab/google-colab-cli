@@ -15,12 +15,86 @@
 import click
 import hashlib
 import os
+import re
+import shlex
+import shutil
+import sys
 import tempfile
 import typer
 from typing import Optional
 from typing_extensions import Annotated
 
 from colab_cli.contents import ContentsClient
+
+_WINDOWS_RESERVED_NAMES = frozenset(
+    {
+        "CON",
+        "PRN",
+        "AUX",
+        "NUL",
+        *(f"COM{i}" for i in range(1, 10)),
+        *(f"LPT{i}" for i in range(1, 10)),
+    }
+)
+_WINDOWS_INVALID_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def _safe_local_basename(remote_path: str) -> str:
+    normalized = remote_path.replace("\\", "/").rstrip("/")
+    name = normalized.rsplit("/", 1)[-1] if normalized else ""
+    name = _WINDOWS_INVALID_CHARS.sub("_", name).rstrip(" .")
+    if not name or name in {".", ".."}:
+        return "colab_edit"
+    if name.split(".", 1)[0].upper() in _WINDOWS_RESERVED_NAMES:
+        return f"_{name}"
+    return name
+
+
+def _strip_quotes(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
+def _resolve_editor_for_click() -> Optional[str]:
+    """Resolve VISUAL/EDITOR on Windows into a POSIX-quoted string for click.edit.
+
+    Click splits the editor command with POSIX shlex.split, which strips
+    unquoted Windows backslashes and does not resolve .cmd/.bat shims.
+    """
+    if sys.platform != "win32":
+        return None
+
+    raw = next(
+        (
+            val.strip()
+            for key in ("VISUAL", "EDITOR")
+            if (val := os.environ.get(key)) and val.strip()
+        ),
+        None,
+    )
+    if not raw:
+        return None
+
+    if os.path.isfile(raw):
+        return shlex.join([raw.replace("\\", "/")])
+
+    try:
+        tokens = [_strip_quotes(t) for t in shlex.split(raw, posix=False)]
+    except ValueError:
+        return raw
+
+    if not tokens:
+        return None
+
+    resolved = shutil.which(tokens[0])
+    if resolved is None and len(tokens) > 1 and not os.path.isfile(tokens[0]):
+        direct = shutil.which(raw)
+        if direct:
+            return shlex.join([direct.replace("\\", "/")])
+    exe = resolved if resolved else tokens[0]
+    tokens[0] = exe.replace("\\", "/")
+    return shlex.join(tokens)
 
 
 def ls(
@@ -152,24 +226,31 @@ def edit(
         with open(path, "rb") as f:
             return hashlib.file_digest(f, "sha256").hexdigest()
 
-    _, ext = os.path.splitext(remote_path)
+    basename = _safe_local_basename(remote_path)
 
-    with tempfile.NamedTemporaryFile(suffix=ext) as tf:
-        local_path = tf.name
+    with tempfile.TemporaryDirectory() as tmpdir:
+        local_path = os.path.join(tmpdir, basename)
 
         try:
             contents.download(remote_path, local_path)
         except Exception:
-            # If download fails, assume file doesn't exist and start empty
             pass
+
+        if not os.path.exists(local_path):
+            with open(local_path, "wb"):
+                pass
 
         hash_before = get_file_hash(local_path)
 
-        click.edit(filename=local_path)
+        editor = _resolve_editor_for_click()
+        if editor is not None:
+            click.edit(filename=local_path, editor=editor)
+        else:
+            click.edit(filename=local_path)
 
         hash_after = get_file_hash(local_path)
 
-        if hash_after != hash_before:
+        if hash_after is not None and hash_after != hash_before:
             contents.upload(local_path, remote_path)
             state.history.log_event(
                 name,

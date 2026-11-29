@@ -205,6 +205,27 @@ def test_pypi_upgrade_uses_pip_hint_windows(
     assert "Run 'pip install --upgrade google-colab-cli' to update." in result.output
 
 
+def test_pypi_upgrade_uses_uv_hint_windows(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\u\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe",
+    )
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "available: 1.1.0 (current: 1.0.0)" in result.output
+    assert (
+        "You can run 'colab update --install' to upgrade in place." not in result.output
+    )
+    assert "Run 'uv tool install -U google-colab-cli' to update." in result.output
+
+
 def test_explicit_update_omits_disable_hint(app_version, fake_settings, mock_pypi):
     """`colab update` is explicit user opt-in; the 'how to silence' line
     should NOT appear (it would be condescending after the user just asked)."""
@@ -522,12 +543,53 @@ def test_install_flag_errors_on_unsupported_platform(
     mock_pypi({"info": {"version": "1.1.0"}})
     fake_settings()
     mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+    mocker.patch("sys.executable", r"C:\Python312\python.exe")
     run = mocker.patch("colab_cli.auto_update.subprocess.run")
 
     result = runner.invoke(app, ["update", "--install"])
     assert result.exit_code != 0
     assert run.call_count == 0
-    assert "only supported on Linux and macOS" in result.output
+    err_lines = [
+        line
+        for line in result.output.splitlines()
+        if "only supported on Linux and macOS" in line
+    ]
+    assert err_lines
+    assert "pip install --upgrade google-colab-cli" in err_lines[0]
+
+
+def test_install_flag_errors_on_windows_with_uv_hint(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    """On Windows `uv tool` installs, `--install` stderr hint recommends `uv`."""
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\u\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe",
+    )
+    run = mocker.patch("colab_cli.auto_update.subprocess.run")
+
+    result = runner.invoke(app, ["update", "--install"])
+    assert result.exit_code != 0
+    assert run.call_count == 0
+    err_lines = [
+        line
+        for line in result.output.splitlines()
+        if "only supported on Linux and macOS" in line
+    ]
+    assert err_lines
+    assert "uv tool install -U google-colab-cli" in err_lines[0]
+
+
+def test_update_install_help_mentions_linux_and_macos():
+    result = runner.invoke(app, ["update", "--help"])
+    assert result.exit_code == 0
+    normalized = " ".join(result.output.replace("│", " ").split())
+    assert "Linux and macOS only." in normalized
+    assert "Linux only." not in normalized
 
 
 def test_install_flag_runs_on_macos(mocker, app_version, fake_settings, mock_pypi):

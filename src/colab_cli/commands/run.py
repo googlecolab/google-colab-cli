@@ -80,7 +80,7 @@ def _build_script_payload(
     traceback line numbers from user code remain close to the original.
     """
     basename = os.path.basename(script_path)
-    with open(script_path, "r", encoding="utf-8") as f:
+    with open(script_path, "r", encoding="utf-8-sig") as f:
         body = f.read()
 
     # `repr()` produces a safe, round-trippable Python literal for arbitrary
@@ -133,6 +133,7 @@ def _strip_shebang(body: str) -> str:
     or understand it (it's a contract between the local kernel and the file's
     executable bit), and leaving it in just adds noise.
     """
+    body = body.removeprefix("\ufeff").replace("\r\n", "\n")
     if body.startswith("#!"):
         nl = body.find("\n")
         return body[nl + 1 :] if nl != -1 else ""

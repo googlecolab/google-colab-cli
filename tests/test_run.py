@@ -719,3 +719,45 @@ def test_run_with_timeout_flag(
     code_calls = mock_runtime.execute_code.call_args_list
     body_call = next(c for c in code_calls if "hello from script" in c.args[0])
     assert body_call.kwargs.get("timeout") == 3600.0
+
+
+def test_run_script_utf8_bom_shebang_and_crlf(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    tmp_path,
+):
+    """Scripts saved with Windows UTF-8 BOM, CRLF, and non-cp1252 UTF-8 run cleanly."""
+    mock_client.assign.return_value = assign_response
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    script = tmp_path / "bom_shebang.py"
+    script.write_bytes(
+        b"\xef\xbb\xbf#!/usr/bin/env -S colab run --gpu T4\r\n"
+        b"print('hello \xe2\x86\x92 \xf0\x9f\x9a\x80')\r\n"
+    )
+
+    result = runner.invoke(app, ["run", str(script)])
+    assert result.exit_code == 0, result.output
+
+    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    body = next(c for c in code_calls if "hello → 🚀" in c)
+    assert "\ufeff" not in body
+    assert "#!" not in body
+    assert "\r" not in body
+
+
+def test_strip_shebang_handles_bom_and_crlf():
+    from colab_cli.commands.run import _strip_shebang
+
+    assert (
+        _strip_shebang("\ufeff#!/usr/bin/env -S colab run\r\nprint('ok')\r\n")
+        == "print('ok')\n"
+    )
+    assert _strip_shebang("\ufeffprint('ok')\r\n") == "print('ok')\n"

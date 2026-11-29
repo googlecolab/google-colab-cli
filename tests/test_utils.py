@@ -28,7 +28,57 @@ from colab_cli.utils import (
 
 
 @patch("colab_cli.utils.sys.stdout.isatty", return_value=True)
-def test_print_kitty_emits_escape_sequence_on_tty(_mock_isatty, capsys):
+def test_print_kitty_emits_escape_sequence_on_tty(_mock_isatty, monkeypatch, capsys):
+    monkeypatch.setattr("colab_cli.utils.sys.platform", "linux")
+    print_kitty(b"fake-png-bytes")
+    captured = capsys.readouterr()
+    assert "_Ga=T,f=100;" in captured.out
+    b64 = base64.b64encode(b"fake-png-bytes").decode("ascii")
+    assert b64 in captured.out
+
+
+@pytest.mark.parametrize(
+    "env_vars",
+    [
+        {},
+        {"WT_SESSION": "abc-123"},
+        {"TERM_PROGRAM": "vscode"},
+    ],
+)
+@patch("colab_cli.utils.sys.stdout.isatty", return_value=True)
+def test_print_kitty_suppressed_on_standard_windows_terminals(
+    _mock_isatty, env_vars, monkeypatch, capsys
+):
+    monkeypatch.setattr("colab_cli.utils.sys.platform", "win32")
+    monkeypatch.delenv("KITTY_WINDOW_ID", raising=False)
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+    monkeypatch.delenv("WT_SESSION", raising=False)
+    for key, value in env_vars.items():
+        monkeypatch.setenv(key, value)
+
+    print_kitty(b"fake-png-bytes")
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(
+    "env_vars",
+    [
+        {"KITTY_WINDOW_ID": "1"},
+        {"TERM_PROGRAM": "WezTerm"},
+        {"TERM_PROGRAM": "ghostty"},
+        {"TERM_PROGRAM": "kitty"},
+    ],
+)
+@patch("colab_cli.utils.sys.stdout.isatty", return_value=True)
+def test_print_kitty_enabled_on_kitty_capable_windows_terminals(
+    _mock_isatty, env_vars, monkeypatch, capsys
+):
+    monkeypatch.setattr("colab_cli.utils.sys.platform", "win32")
+    monkeypatch.delenv("KITTY_WINDOW_ID", raising=False)
+    monkeypatch.delenv("TERM_PROGRAM", raising=False)
+    for key, value in env_vars.items():
+        monkeypatch.setenv(key, value)
+
     print_kitty(b"fake-png-bytes")
     captured = capsys.readouterr()
     assert "_Ga=T,f=100;" in captured.out
@@ -37,12 +87,14 @@ def test_print_kitty_emits_escape_sequence_on_tty(_mock_isatty, capsys):
 
 
 @patch("colab_cli.utils.sys.stdout.isatty", return_value=False)
-def test_print_kitty_silent_when_stdout_not_tty(_mock_isatty, capsys):
+def test_print_kitty_silent_when_stdout_not_tty(_mock_isatty, monkeypatch, capsys):
     """Kitty graphics escape sequences are useless and visually corrupt the
     output when stdout is redirected (e.g. `colab exec ... > log.txt`,
     `colab exec ... | grep ...`, or any non-Kitty terminal). When stdout is
     not a TTY, print_kitty must not emit anything.
     """
+    monkeypatch.setenv("KITTY_WINDOW_ID", "1")
+    monkeypatch.setenv("TERM_PROGRAM", "WezTerm")
     print_kitty(b"fake-png-bytes")
     captured = capsys.readouterr()
     assert captured.out == "", (

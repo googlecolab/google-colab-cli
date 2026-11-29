@@ -1,5 +1,7 @@
 ---
 log:
+2026-11-29: Windows compatibility fixes across execution, REPL, Kitty graphics, and Drive mount automation: removed the leftover unconditional `output_type == "error"` exit-1 branch in `colab exec` that overrode `_exit_code_from_outputs()` for `SystemExit(0)`; read `.py`/`.ipynb` files with `encoding="utf-8-sig"` and stripped leading UTF-8 BOM and CRLF from piped `stdin` in `colab exec` and piped `colab repl`; made `ColabREPL.session` lazy via `@property`/`@session.setter` and caught `NoConsoleScreenBufferError` in `run()` to fall back to `input(">>> ")` on Windows non-console terminals (e.g. Git Bash/MinTTY); gated `print_kitty()` behind `_supports_kitty_graphics()` to suppress Kitty escape dumps on standard Windows consoles while allowing explicit Kitty-capable terminals (`KITTY_WINDOW_ID` or `TERM_PROGRAM` in `WezTerm`/`ghostty`/`kitty`) and preserving POSIX TTY behavior; and updated `colab drivemount` to prompt via `CONIN$` on Windows (falling back to `stdin`) and quote the mount path with `repr()`.
+
 2026-11-23: Shared `colab run`'s CPython `SystemExit` handling (`_exit_code_from_outputs`, `_make_script_output_hook`) with `colab exec` and muted IPython's `"To exit: use ..."` warning during `exec` setup. Because a persistent IPython kernel catches `SystemExit` and emits it as `output_type == "error"` to avoid killing the kernel process, treating every kernel error output as exit 1 wrongly failed scripts that call `sys.exit(0)` (e.g. `argparse --help`, `unittest.main()`) and collapsed `sys.exit(N)` codes into 1.
 
 2026-11-23: `colab exec` now exits 1 when executed code produces a kernel `error` output (after recording history and saving `*_output.ipynb` for notebooks, stopping further notebook cells) (#250).
@@ -28,19 +30,18 @@ Execution involves sending Python code (or shell commands) to the Jupyter kernel
     - `execute_request`: Send code string.
     - `execute_reply`: Get status.
     - `iopub.stream`: Capture `stdout` and `stderr`.
-- **Interactive Mode**: Standard Python `cmd.Cmd` or `code.InteractiveConsole` for local input/output.
-- **Piping Support**: Detect `sys.stdin.isatty()`. If not a TTY, read all input and send as a single execution request.
+- **Interactive Mode**: `prompt_toolkit.PromptSession` initialized lazily on `ColabREPL.session` (avoiding eager `Win32Output` console probing in `__init__`). In `run()`, catching `NoConsoleScreenBufferError` falls back cleanly to a basic `input(">>> ")` loop so interactive REPL still works in Windows non-console terminals (such as Git Bash/MinTTY).
+- **Piping Support**: Detect `sys.stdin.isatty()`. If not a TTY, read all input, strip any leading UTF-8 BOM and CRLF line endings, and send as a single execution request.
 
 ### 2. Execution (`colab exec`)
 - **File Handling**:
-    - If file path is local: Read content, send as code.
+    - If file path is local: Read content with `encoding="utf-8-sig"` (supporting UTF-8 scripts/notebooks and stripping any Windows UTF-8 BOM), or normalize piped `stdin` by stripping leading UTF-8 BOM and CRLF line endings.
     - If file path is remote: Execute `!python <path>`.
-- **Multi-Modal Output**: Handle `display_data` messages (e.g., `image/png`, `text/html`). For the CLI, we'll save images to temporary files and print their paths, or if the terminal supports it (e.g., iTerm2), inline them.
+- **Multi-Modal Output**: Handle `display_data` messages (e.g., `image/png`, `text/html`). For the CLI, save images to temporary files (or `--output-image`) and print their paths, and emit Kitty Graphics Protocol sequences only when `_supports_kitty_graphics()` is true (any POSIX TTY, or a Windows TTY advertising `KITTY_WINDOW_ID` or `TERM_PROGRAM` in `WezTerm`/`ghostty`/`kitty`—suppressed on `cmd.exe`, PowerShell, and Windows Terminal to avoid raw base64 escape dumps).
 - **Timeout Configuration**: Exposes a `--timeout` flag (default 30s): the longest silence allowed before execution fails. Raise it so long-running silent tasks (like model compilation or data downloading) are not prematurely killed; `0` means no limit.
 - **Error & `SystemExit` Semantics**:
-    - Any uncaught exception (`ValueError`, `SyntaxError`, etc.) causes `colab exec` to exit with status `1`
-    - Any executed code block that returns an `output_type == "error"` causes colab to exit with status `11
-    - Any exit code stops remaining cells in a `.ipynb` notebook while still writing `*_output.ipynb`.
+    - Any uncaught exception (`ValueError`, `SyntaxError`, etc.) causes `colab exec` to exit with status `1`.
+    - Any non-zero exit code stops remaining cells in a `.ipynb` notebook while still writing `*_output.ipynb`.
     - **Why `SystemExit` is handled specially**: Unlike CPython—where `sys.exit(...)` terminates the process directly—an IPython/Jupyter kernel must stay alive across executions, so it catches `SystemExit` and reports it as `output_type == "error"` (`ename == "SystemExit"`), accompanied by an interactive `"An exception has occurred, use %tb..."` banner and `"To exit: use 'exit', 'quit', or Ctrl-D."` `UserWarning`. Treating `SystemExit` like an uncaught exception breaks well-formed scripts passed to `colab exec -f script.py` (such as `argparse --help`, `unittest.main()`, or early-exit guards calling `sys.exit(0)`) and loses custom integer exit codes (`sys.exit(N)`). `colab exec` therefore shares `colab run`'s CPython mapping: `sys.exit()` / `sys.exit(None)` / `sys.exit(0)` exit `0` silently, `sys.exit(N)` exits `N` silently, and `sys.exit("msg")` prints `msg` to `stderr` and exits `1`.
 
 ## Implementation Details
@@ -60,5 +61,6 @@ TDD is mandatory for all execution features.
 
 ### 2. TTY and Piping
 - **Test Case**: Mock `sys.stdin.isatty()` to verify `colab repl` correctly switches between interactive mode and one-shot piped execution.
-- **Test Case**: Verify large piped inputs are handled without buffer overflow or truncation.
-- **Test Case**: `print_kitty` is a no-op when `sys.stdout.isatty()` is false (regression: previously emitted ANSI/base64 into pipes and files).
+- **Test Case**: Verify large piped inputs and Windows UTF-8 BOM/CRLF files and piped stdin are normalized cleanly under both UTF-8 and `PYTHONUTF8=0` (`cp1252`).
+- **Test Case**: Verify `ColabREPL.session` is lazily constructed and `ColabREPL.run()` falls back to `input(">>> ")` on `NoConsoleScreenBufferError`.
+- **Test Case**: `print_kitty` is a no-op when `sys.stdout.isatty()` is false or on standard Windows terminals (`cmd.exe`, PowerShell, Windows Terminal), while remaining enabled on POSIX TTYs and Kitty-capable Windows terminals (`KITTY_WINDOW_ID`, `WezTerm`, `ghostty`, `kitty`).

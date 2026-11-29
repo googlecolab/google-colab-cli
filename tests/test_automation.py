@@ -291,6 +291,8 @@ def test_drivefs_hook_replies_after_successful_propagation(
     out = capsys.readouterr().out
     assert "Credentials propagated" in out
     wsclient.stdin_channel.send.assert_called_once()
+
+
 @patch("colab_cli.commands.automation.open_url_in_browser", return_value=True)
 def test_show_drive_auth_url_opens_browser(mock_open, capsys):
     """The consent URL is printed and handed to the browser opener."""
@@ -313,3 +315,100 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     out = capsys.readouterr().out
     assert url in out
     assert "Opened the authorization page" not in out
+
+
+@pytest.mark.parametrize(
+    "platform_name, expected_tty",
+    [
+        ("win32", "CONIN$"),
+        ("linux", "/dev/tty"),
+    ],
+)
+@patch("colab_cli.commands.automation.open_url_in_browser", return_value=False)
+@patch("colab_cli.commands.automation.get_credentials")
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivefs_hook_opens_platform_tty(
+    mock_state,
+    mock_runtime_class,
+    mock_creds,
+    _mock_browser,
+    mock_session,
+    platform_name,
+    expected_tty,
+    monkeypatch,
+):
+    hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
+    mock_creds.return_value.request.side_effect = [
+        _FakeResponse('prefix\n{"success": true, "token": "tok"}'),
+        _FakeResponse(
+            'prefix\n{"success": false, "unauthorized_redirect_uri": "https://auth"}'
+        ),
+        _FakeResponse('prefix\n{"success": true}'),
+    ]
+    wsclient = MagicMock()
+    wsclient.session.msg.return_value = {}
+    monkeypatch.setattr("colab_cli.commands.automation.sys.platform", platform_name)
+
+    with patch("builtins.open", mock_open(read_data="\n")) as mocked_file:
+        hook(_drive_request(), wsclient)
+
+    mocked_file.assert_called_once_with(
+        expected_tty, encoding="utf-8", errors="replace"
+    )
+    wsclient.stdin_channel.send.assert_called_once()
+
+
+@patch("colab_cli.commands.automation.open_url_in_browser", return_value=False)
+@patch("colab_cli.commands.automation.get_credentials")
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivefs_hook_falls_back_to_stdin_when_conin_unavailable(
+    mock_state,
+    mock_runtime_class,
+    mock_creds,
+    _mock_browser,
+    mock_session,
+    monkeypatch,
+):
+    hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
+    mock_creds.return_value.request.side_effect = [
+        _FakeResponse('prefix\n{"success": true, "token": "tok"}'),
+        _FakeResponse(
+            'prefix\n{"success": false, "unauthorized_redirect_uri": "https://auth"}'
+        ),
+        _FakeResponse('prefix\n{"success": true}'),
+    ]
+    wsclient = MagicMock()
+    wsclient.session.msg.return_value = {}
+    monkeypatch.setattr("colab_cli.commands.automation.sys.platform", "win32")
+
+    with (
+        patch("builtins.open", side_effect=OSError("no console")),
+        patch(
+            "colab_cli.commands.automation.sys.stdin.readline", return_value="\n"
+        ) as mock_readline,
+    ):
+        hook(_drive_request(), wsclient)
+
+    mock_readline.assert_called_once()
+    wsclient.stdin_channel.send.assert_called_once()
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_cli_drivemount_quotes_special_path(
+    mock_state, mock_runtime_class, mock_session
+):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    result = runner.invoke(
+        app, ["drivemount", "-s", "test-session", "/content/my'drive"]
+    )
+    assert result.exit_code == 0
+
+    called_code = mock_runtime.execute_code.call_args[0][0]
+    assert 'drive.mount("/content/my\'drive")' in called_code

@@ -67,6 +67,10 @@ def _parse_env_vars(env: Optional[List[str]]) -> dict[str, str]:
     return env_vars
 
 
+def _normalize_source(text: str) -> str:
+    return text.removeprefix("\ufeff").replace("\r\n", "\n")
+
+
 def _build_env_prelude(env_vars: dict[str, str]) -> str:
     """Build Python source that sets environment variables in the remote kernel."""
     if not env_vars:
@@ -250,7 +254,7 @@ def exec_command(
     if file:
         if file.endswith(".ipynb"):
             typer.echo(f"[colab] Parsing notebook '{file}'...")
-            with open(file, "r", encoding="utf-8") as f:
+            with open(file, "r", encoding="utf-8-sig") as f:
                 nb = nbformat.read(f, as_version=4)
                 for cell in nb.cells:
                     # nbformat v4.5+ requires 'id' at the top level
@@ -262,13 +266,13 @@ def exec_command(
                             {"code": cell.source, "id": cell.id, "cell": cell}
                         )
         else:
-            with open(file, "r") as f:
+            with open(file, "r", encoding="utf-8-sig") as f:
                 code_blocks.append({"code": f.read(), "id": None})
     else:
         if is_stdin_tty():
             typer.echo("[colab] Error: No input provided. Pipe code or provide a file.")
             raise typer.Exit(1)
-        code_blocks.append({"code": sys.stdin.read(), "id": None})
+        code_blocks.append({"code": _normalize_source(sys.stdin.read()), "id": None})
 
     if not any(b["code"].strip() for b in code_blocks):
         raise typer.Exit(0)
@@ -353,8 +357,6 @@ def exec_command(
             cell_exit_code = _exit_code_from_outputs(outputs)
             if cell_exit_code != 0:
                 raise typer.Exit(cell_exit_code)
-            if any(o.get("output_type") == "error" for o in outputs):
-                raise typer.Exit(1)
     finally:
         s.running = None
         state.store.add(s)
@@ -410,7 +412,7 @@ def repl(
         raise e
 
     if not is_stdin_tty():
-        code = sys.stdin.read()
+        code = _normalize_source(sys.stdin.read())
         if not code.strip():
             raise typer.Exit(0)
 

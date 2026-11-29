@@ -224,3 +224,117 @@ def test_request_times_out_when_server_stops_responding(client, monkeypatch):
 
     assert not worker.is_alive(), "request hung with no timeout"
     assert isinstance(errors[0], requests.exceptions.Timeout)
+
+
+@patch("colab_cli.contents.requests.request")
+def test_win32_list_dir_normalizes_backslashes(mock_request, client, monkeypatch):
+    monkeypatch.setattr("colab_cli.contents.sys.platform", "win32")
+    mock_resp = MagicMock(spec=Response)
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {"name": "dir", "type": "directory", "content": []}
+    mock_request.return_value = mock_resp
+
+    client.list_dir(r"content\sub\dir")
+
+    mock_request.assert_called_once_with(
+        "GET",
+        "https://fake-endpoint.colab.dev/api/contents/content/sub/dir",
+        params={"authuser": "0", "colab-runtime-proxy-token": "test-token"},
+        json=None,
+        timeout=REQUEST_TIMEOUT,
+    )
+
+
+@patch("colab_cli.contents.requests.request")
+def test_win32_upload_normalizes_backslashes(
+    mock_request, client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("colab_cli.contents.sys.platform", "win32")
+    mock_resp = MagicMock(spec=Response)
+    mock_resp.status_code = 200
+    mock_request.return_value = mock_resp
+
+    local_file = tmp_path / "script.py"
+    content_bytes = b"print('hi')\n"
+    local_file.write_bytes(content_bytes)
+
+    client.upload(str(local_file), r"content\dir\script.py")
+
+    expected_b64 = base64.b64encode(content_bytes).decode("ascii")
+    mock_request.assert_called_once_with(
+        "PUT",
+        "https://fake-endpoint.colab.dev/api/contents/content/dir/script.py",
+        params={"authuser": "0", "colab-runtime-proxy-token": "test-token"},
+        json={
+            "name": "script.py",
+            "path": "content/dir/script.py",
+            "type": "file",
+            "format": "base64",
+            "content": expected_b64,
+            "chunk": 1,
+        },
+        timeout=REQUEST_TIMEOUT,
+    )
+
+
+@patch("colab_cli.contents.requests.request")
+def test_win32_download_and_rm_normalize_backslashes(
+    mock_request, client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("colab_cli.contents.sys.platform", "win32")
+    download_resp = MagicMock(spec=Response)
+    download_resp.status_code = 200
+    download_resp.json.return_value = {
+        "name": "test.txt",
+        "type": "file",
+        "format": "base64",
+        "content": base64.b64encode(b"data").decode("ascii"),
+    }
+    rm_resp = MagicMock(spec=Response)
+    rm_resp.status_code = 204
+    mock_request.side_effect = [download_resp, rm_resp]
+
+    local_file = tmp_path / "test.txt"
+    client.download(r"content\dir\test.txt", str(local_file))
+    client.rm(r"content\dir\test.txt")
+
+    assert local_file.read_bytes() == b"data"
+    assert (
+        mock_request.call_args_list[0].args[1]
+        == "https://fake-endpoint.colab.dev/api/contents/content/dir/test.txt"
+    )
+    assert (
+        mock_request.call_args_list[1].args[1]
+        == "https://fake-endpoint.colab.dev/api/contents/content/dir/test.txt"
+    )
+
+
+@patch("colab_cli.contents.requests.request")
+def test_posix_preserves_backslashes_in_remote_path(
+    mock_request, client, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("colab_cli.contents.sys.platform", "linux")
+    list_resp = MagicMock(spec=Response)
+    list_resp.status_code = 200
+    list_resp.json.return_value = {"name": r"content\weird", "type": "file"}
+    upload_resp = MagicMock(spec=Response)
+    upload_resp.status_code = 200
+    mock_request.side_effect = [list_resp, upload_resp]
+
+    client.list_dir(r"content\weird")
+
+    local_file = tmp_path / "f.txt"
+    local_file.write_bytes(b"abc")
+    client.upload(str(local_file), r"content/a\b.txt")
+
+    assert (
+        mock_request.call_args_list[0].args[1]
+        == "https://fake-endpoint.colab.dev/api/contents/content%5Cweird"
+    )
+    upload_call = mock_request.call_args_list[1]
+    assert (
+        upload_call.args[1]
+        == "https://fake-endpoint.colab.dev/api/contents/content/a%5Cb.txt"
+    )
+    assert upload_call.kwargs["json"]["name"] == r"a\b.txt"
+    assert upload_call.kwargs["json"]["path"] == r"content/a\b.txt"

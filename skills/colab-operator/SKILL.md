@@ -9,7 +9,7 @@ Operate Google Colab environments via the `colab` CLI: provision GPU/TPU session
 
 ## Installation
 
-If the user does not already have the `colab` tool installed, it can be acquired
+Supported on Linux, macOS, and Windows (including Windows OpenSSH and Git for Windows / Git Bash for `colab ssh`). If the user does not already have the `colab` tool installed, it can be acquired
 by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 
 ## When to activate
@@ -29,8 +29,7 @@ by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 - The global flag is `--auth={oauth2,adc}` and the **default is `oauth2`**. Pass `--auth=adc` *before* the subcommand to use Application Default Credentials: `colab --auth=adc new -s x`.
 - **ADC setup** (`--auth=adc`, most reliable for headless/agent use). The Colab backends need a specific scope set, so re-mint ADC with all four scopes:
   ```bash
-  gcloud auth application-default login \
-      --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
+  gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
   ```
   Why all four: `colaboratory` and `userinfo.email` (required by the session backend `colab.research.google.com`, else 401), `openid`+`cloud-platform` (mandated by gcloud itself; it rejects scope lists missing `cloud-platform`).
 - **oauth2 setup** (default): `colab <anything>` (or `colab --auth=oauth2 <anything>`) triggers a browser consent flow on first use (token cached in the OS keyring via `keyring`). Requires a client config at `~/.colab-cli-oauth-config.json` (or `-c PATH`), falling back to the bundled config. The browser step means it usually needs a human; prefer `--auth=adc` for agents.
@@ -58,7 +57,7 @@ by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 - `colab run [--gpu T4] [--tpu v6e1] [--keep] [-s NAME] script.py [args...]` = `new` + `exec` + `stop` in one command. It provisions a fresh VM, runs the script with `sys.argv` and `__name__ == "__main__"` set like native `python script.py args`, then tears the VM down (unless `--keep`).
 - **Exit codes propagate**: an uncaught exception or `sys.exit(N)` in the script makes `colab run` exit non-zero (CPython semantics: `sys.exit()`/`sys.exit(0)` → 0, `sys.exit(N)` → N, `sys.exit("msg")` → 1).
 - **Stream separation**: `colab run` writes its own `[colab] ...` chatter to **stderr** and the script's output to **stdout** — so `colab run job.py > out.txt` captures only the script's stdout. (`colab exec` streams the script's stdout/stderr live to your stdout/stderr.)
-- Works as a shebang: `#!/usr/bin/env -S colab run --gpu T4` makes a `chmod +x`'d `.py` a self-contained "rent a GPU, run, clean up" script. After editing CLI behavior, reinstall before testing shebangs — they resolve `colab` via `$PATH`, not the editable install.
+- Works as a shebang on Linux and macOS: `#!/usr/bin/env -S colab run --gpu T4` makes a `chmod +x`'d `.py` a self-contained "rent a GPU, run, clean up" script (on Windows, invoke `colab run --gpu T4 script.py` directly). After editing CLI behavior, reinstall before testing shebangs — they resolve `colab` via `$PATH`, not the editable install.
 - A nonexistent script path exits non-zero **before** allocating a VM (no wasted compute).
 
 ### Automate

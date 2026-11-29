@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import base64
 import enum
 import json
 import logging
@@ -20,6 +21,7 @@ import os
 import sys
 import threading
 import warnings
+import zlib
 from typing import Optional
 
 import google.auth
@@ -60,10 +62,32 @@ PUBLIC_SCOPES = [
 KEYRING_SERVICE_NAME = "google-colab-cli"
 KEYRING_USERNAME = "oauth_token"
 KEYRING_TIMEOUT_SECONDS = 30.0
+_WIN_CRED_MAX_BYTES = 2560
+_ZLIB_TOKEN_PREFIX = "zlib:"
 
 # Plaintext token location used before tokens moved to the keyring. Read once
 # to migrate existing users, then deleted after a successful keyring write.
-LEGACY_TOKEN_PATH = os.path.expanduser("~/.config/colab-cli/token.json")
+LEGACY_TOKEN_PATH = os.path.join(
+    os.path.expanduser("~"), ".config", "colab-cli", "token.json"
+)
+
+
+def _encode_keyring_token(token_json: str) -> str:
+    """Compress oversized tokens on Windows to fit Credential Manager's 2560-byte UTF-16-LE limit."""
+    if (
+        sys.platform == "win32"
+        and len(token_json.encode("utf-16-le")) > _WIN_CRED_MAX_BYTES
+    ):
+        compressed = zlib.compress(token_json.encode("utf-8"), level=9)
+        return _ZLIB_TOKEN_PREFIX + base64.b64encode(compressed).decode("ascii")
+    return token_json
+
+
+def _decode_keyring_token(raw: str) -> str:
+    if raw.startswith(_ZLIB_TOKEN_PREFIX):
+        payload = base64.b64decode(raw[len(_ZLIB_TOKEN_PREFIX) :].encode("ascii"))
+        return zlib.decompress(payload).decode("utf-8")
+    return raw
 
 
 def _run_with_timeout(func, *args, timeout: float):
@@ -133,13 +157,16 @@ def _get_token_from_keyring() -> Optional[str]:
         _check_linux_keyring_locked()
         return keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
 
-    return _run_with_timeout(get_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    raw = _run_with_timeout(get_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    return _decode_keyring_token(raw) if raw is not None else None
 
 
 def _save_token_to_keyring(token_json: str) -> None:
+    encoded = _encode_keyring_token(token_json)
+
     def set_password() -> None:
         _check_linux_keyring_locked()
-        keyring.set_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME, token_json)
+        keyring.set_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME, encoded)
 
     _run_with_timeout(set_password, timeout=KEYRING_TIMEOUT_SECONDS)
 
@@ -263,14 +290,14 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
     """
     client_config = None
     if os.path.exists(config_path):
-        with open(config_path, "r") as f:
+        with open(config_path, "r", encoding="utf-8") as f:
             client_config = json.load(f)
     else:
         # Last resort: try inlined config
         try:
             config_resource = resources.files("colab_cli").joinpath("oauth_config.json")
             if config_resource.is_file():
-                client_config = json.loads(config_resource.read_text())
+                client_config = json.loads(config_resource.read_text(encoding="utf-8"))
         except Exception as e:
             logger.debug(f"Failed to load inlined config: {e}")
 
@@ -318,16 +345,28 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
         needs_save = True
 
     if needs_save:
+        token_json = creds.to_json()
         try:
-            _save_token_to_keyring(creds.to_json())
+            _save_token_to_keyring(token_json)
         except Exception as e:
             logger.warning(f"Failed to save token to keyring: {e}")
             # Each command is a separate process, so without this the user would be
             # re-prompted on every run with no visible reason.
+            if sys.platform == "win32":
+                encoded = _encode_keyring_token(token_json)
+                size_note = (
+                    f" (token exceeds Windows Credential Manager's {_WIN_CRED_MAX_BYTES}-byte limit)"
+                    if len(encoded.encode("utf-16-le")) > _WIN_CRED_MAX_BYTES
+                    else ""
+                )
+                hint = (
+                    f"Check Windows Credential Manager{size_note}, or use --auth=adc."
+                )
+            else:
+                hint = "Unlock or configure your keyring, or use --auth=adc."
             typer.echo(
                 f"Warning: Could not save the OAuth token to the OS keyring ({e}). "
-                "You will be asked to sign in again on the next command. "
-                "Unlock or configure your keyring, or use --auth=adc.",
+                f"You will be asked to sign in again on the next command. {hint}",
                 err=True,
             )
         else:
@@ -421,8 +460,8 @@ def _get_adc_credentials() -> Credentials:
     if not creds:
         typer.echo(
             "No valid default credentials found. To authenticate, run:\n\n"
-            "  gcloud auth application-default login \\\n"
-            "      --scopes=openid,"
+            "  gcloud auth application-default login "
+            "--scopes=openid,"
             "https://www.googleapis.com/auth/cloud-platform,"
             "https://www.googleapis.com/auth/userinfo.email,"
             "https://www.googleapis.com/auth/colaboratory\n",
@@ -453,7 +492,9 @@ def get_credentials(
     """
     if provider == AuthProvider.OAUTH2:
         if not config_path:
-            config_path = os.path.expanduser("~/.colab-cli-oauth-config.json")
+            config_path = os.path.join(
+                os.path.expanduser("~"), ".colab-cli-oauth-config.json"
+            )
         creds = _get_google_auth_credentials(config_path)
     elif provider == AuthProvider.ADC:
         creds = _get_adc_credentials()

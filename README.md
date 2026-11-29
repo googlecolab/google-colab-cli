@@ -7,7 +7,7 @@ Designed to support seamless developer productivity, headless automation, and AI
 [Demo](https://github.com/user-attachments/assets/656226a9-af13-4fdb-8eda-d7de747336a2)
 
 > [!NOTE]
-> **Platform support:** the Colab CLI currently supports **Linux and macOS** only. Windows is not supported at this time.
+> **Platform support:** Colab CLI supports **Linux, macOS, and Windows**. On Windows, `colab ssh` works with both Windows OpenSSH and Git for Windows (Git Bash), shebang execution (`#!/usr/bin/env -S colab run`) is POSIX-only (run `colab run script.py` directly on Windows), and upgrades run manually via `uv tool install -U google-colab-cli` or `pip install --upgrade google-colab-cli` (`colab update --install` is Linux and macOS only).
 
 > [!TIP]
 > Looking for in-notebook, interactive agent-assisted coding instead of a terminal workflow? See the [Colab MCP Server](https://github.com/googlecolab/colab-mcp).
@@ -103,13 +103,12 @@ Run `colab <command> --help` to view specific options, defaults, and detailed he
 | `colab usage` | Show account compute-unit usage rate and balance |
 | `colab pay` | Open the Colab subscription page to manage compute units |
 | `colab version` | Print the installed version of the CLI |
-| `colab update [--install]` | Check for a newer release (and optionally upgrade the CLI in place) |
+| `colab update [--install]` | Check for a newer release (and optionally upgrade the CLI in place on Linux/macOS) |
 
 ### Global Options
 * `--auth {oauth2,adc}` — Authentication strategy for the Colab API (default: `oauth2`). To authenticate with Application Default Credentials (`--auth adc`), run:
   ```bash
-  gcloud auth application-default login \
-      --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
+  gcloud auth application-default login --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
   ```
 * `-c, --client-oauth-config PATH` — Path to public OAuth client credentials configuration (default: `~/.colab-cli-oauth-config.json`).
 * `--config PATH` — Path to local session metadata storage (default: `~/.config/colab-cli/sessions.json`).
@@ -173,7 +172,7 @@ print("L4 GPU Available:", torch.cuda.is_available())
 print("Device Name:", torch.cuda.get_device_name(0))
 ```
 
-Make the script executable (`chmod +x script.py`) and run it: `./script.py`. The `--keep` option tells the CLI to preserve the session VM on completion so you can re-execute or inspect logs.
+Make the script executable (`chmod +x script.py`) and run it: `./script.py` (Linux and macOS; on Windows, run `colab run --gpu L4 --keep script.py` directly). The `--keep` option tells the CLI to preserve the session VM on completion so you can re-execute or inspect logs.
 
 ---
 
