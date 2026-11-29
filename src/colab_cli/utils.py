@@ -15,6 +15,7 @@
 import base64
 import html2text
 import logging
+import os
 import sys
 import tempfile
 import webbrowser
@@ -61,18 +62,36 @@ def open_url_in_browser(url: str) -> bool:
         return False
 
 
+_KITTY_TERM_PROGRAMS = frozenset({"wezterm", "ghostty", "kitty"})
+
+
+def _supports_kitty_graphics() -> bool:
+    """Return True when stdout can render Kitty Graphics Protocol sequences.
+
+    On Windows, standard consoles (cmd.exe, PowerShell, Windows Terminal) do
+    not implement the Kitty protocol and print raw base64 escape sequences, so
+    require explicit Kitty-capable terminal signals while preserving POSIX TTY
+    behavior elsewhere.
+    """
+    if not sys.stdout.isatty():
+        return False
+    if sys.platform != "win32":
+        return True
+    if os.environ.get("KITTY_WINDOW_ID"):
+        return True
+    return os.environ.get("TERM_PROGRAM", "").strip().lower() in _KITTY_TERM_PROGRAMS
+
+
 def print_kitty(image_bytes: bytes):
     """
     Outputs an image using the Kitty Graphics Protocol.
     Expects PNG bytes.
 
-    No-op when stdout is not a TTY: the escape sequence is meaningless to a
-    file/pipe and visually corrupts captured output (e.g. when piping
-    `colab exec` into a shell tool, redirecting to a log file, or running
-    under non-Kitty terminals). Callers still get the image via
-    `handle_image`'s file-write path.
+    No-op when stdout cannot render Kitty graphics (non-TTY output or standard
+    Windows consoles). Callers still get the image via `handle_image`'s
+    file-write path.
     """
-    if not sys.stdout.isatty():
+    if not _supports_kitty_graphics():
         return
     try:
         b64_data = base64.b64encode(image_bytes).decode("ascii")

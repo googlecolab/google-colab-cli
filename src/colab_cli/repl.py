@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import sys
 from typing import Any, List, Optional
 
 from prompt_toolkit import PromptSession
@@ -26,6 +27,13 @@ from rich.text import Text
 
 from colab_cli.runtime import ColabRuntime
 from colab_cli.utils import handle_image, render_display_data
+
+if sys.platform == "win32":
+    from prompt_toolkit.output.win32 import NoConsoleScreenBufferError
+else:
+
+    class NoConsoleScreenBufferError(Exception):
+        pass
 
 
 class ColabREPL:
@@ -43,6 +51,7 @@ class ColabREPL:
         self.kb = KeyBindings()
         self.console = Console()
         self.repl_history: List[dict] = []
+        self._session: Optional[Any] = None
 
         @self.kb.add("enter")
         def _(event):
@@ -53,19 +62,28 @@ class ColabREPL:
         def _(event):
             event.current_buffer.insert_text("\n")
 
-        self.session = PromptSession(
-            history=InMemoryHistory(),
-            lexer=PygmentsLexer(PythonLexer),
-            include_default_pygments_style=False,
-            key_bindings=self.kb,
-            multiline=True,
-        )
         self.style = Style.from_dict(
             {
                 "prompt": "bold blue",
                 "continuation": "#888888",
             }
         )
+
+    @property
+    def session(self) -> Any:
+        if self._session is None:
+            self._session = PromptSession(
+                history=InMemoryHistory(),
+                lexer=PygmentsLexer(PythonLexer),
+                include_default_pygments_style=False,
+                key_bindings=self.kb,
+                multiline=True,
+            )
+        return self._session
+
+    @session.setter
+    def session(self, value: Any) -> None:
+        self._session = value
 
     def print_info(self, message: str):
         self.console.print(f"[bold blue][*][/bold blue] {message}")
@@ -141,12 +159,26 @@ class ColabREPL:
     def run(self):
         self.console.print("Python 3 (Google Colab Runtime)\nType /quit to exit.")
 
+        use_basic_input = False
+        try:
+            session = self.session
+        except NoConsoleScreenBufferError:
+            session = None
+            use_basic_input = True
+
         while True:
             try:
-                result = self.session.prompt(
-                    ">>> ",
-                    style=self.style,
-                )
+                if use_basic_input:
+                    result = input(">>> ")
+                else:
+                    try:
+                        result = session.prompt(
+                            ">>> ",
+                            style=self.style,
+                        )
+                    except NoConsoleScreenBufferError:
+                        use_basic_input = True
+                        result = input(">>> ")
 
                 if result is None:
                     continue

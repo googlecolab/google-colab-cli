@@ -455,3 +455,54 @@ def test_cli_exec_timeout(mock_store, mock_runtime_class, mock_common_state, tmp
     mock_runtime.execute_code.assert_any_call(
         "print('hello')", output_hook=ANY, timeout=3600.0
     )
+
+
+def test_cli_exec_file_utf8_bom_and_crlf(
+    mock_store, mock_runtime_class, mock_common_state, tmp_path
+):
+    mock_session = MagicMock()
+    mock_session.url = "http://url"
+    mock_session.token = "token123"
+    mock_session.name = "s1"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    script = tmp_path / "bom_utf8.py"
+    script.write_bytes(b"\xef\xbb\xbfprint('hello \xe2\x86\x92 world')\r\n")
+
+    result = runner.invoke(
+        app, ["exec", "-s", "s1", "-f", str(script), "--env", "FOO=bar"]
+    )
+    assert result.exit_code == 0, result.output
+    expected = "import os\nos.environ['FOO'] = 'bar'\nprint('hello → world')\n"
+    mock_runtime.execute_code.assert_any_call(expected, output_hook=ANY, timeout=30.0)
+
+
+def test_cli_exec_stdin_strips_bom_and_crlf(
+    mock_store, mock_runtime_class, mock_common_state
+):
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.url = "http://url"
+    mock_session.token = "token"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    result = runner.invoke(
+        app,
+        ["exec", "-s", "s1", "--env", "FOO=bar"],
+        input="\ufeffprint('hello →')\r\nprint(2)\r\n",
+    )
+    assert result.exit_code == 0, result.output
+    expected = "import os\nos.environ['FOO'] = 'bar'\nprint('hello →')\nprint(2)\n"
+    mock_runtime.execute_code.assert_any_call(expected, output_hook=ANY, timeout=30.0)

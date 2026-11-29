@@ -1,5 +1,6 @@
 ---
 log:
+2026-11-29: Opened scripts with `encoding="utf-8-sig"` and normalized leading UTF-8 BOM and CRLF line endings in `_strip_shebang()` so Windows-edited scripts (including UTF-8 BOM, CRLF, non-cp1252 UTF-8 characters, and optional shebang lines) execute cleanly under `PYTHONUTF8=0` without `UnicodeDecodeError` or `SyntaxError` after prelude injection.
 2026-11-23: Moved CPython `SystemExit` helpers (`_exit_code_from_outputs`, `_make_script_output_hook`) to `commands/execution.py` so `colab exec` and `colab run` share identical exit-code and `stderr` message semantics (including printing non-integer `sys.exit("msg")` messages to `stderr`).
 2026-09-25: Removed keep-alive daemon spawning from session allocation and teardown. `--keep` remains supported and skips unassignment on completion.
 2026-08-09: Added `--high-mem` flag (passthrough to session creation; sends `shape=hm` on assign when supported).
@@ -48,12 +49,12 @@ print(torch.cuda.get_device_name(0))
 
 `chmod +x` and `./script.py` is then a single-step "rent a GPU, run, return".
 
-> The `-S` flag of `env` is necessary on Linux/macOS to allow multiple words after `colab run` in a shebang line; without it the kernel passes the whole tail as one argument.
+> The `-S` flag of `env` is necessary on Linux/macOS to allow multiple words after `colab run` in a shebang line; without it the kernel passes the whole tail as one argument. On Windows (where OS-level shebangs are not supported), invoke `colab run [OPTIONS] script.py [args...]` directly; any leading `#!` line is still stripped before execution.
 
 ## Behavior
 
 1. **Allocate**: Creates a fresh session (mirrors `colab new`: `assign` → persist `SessionState`). Session name defaults to `run-<6 hex>`.
-2. **Execute**: Reads the script file. Prepends a deterministic prelude that re-sets `sys.argv` and `__name__` so the script body sees the same execution context as `python script.py arg1 arg2`:
+2. **Execute**: Reads the script file with `encoding="utf-8-sig"` (stripping any Windows UTF-8 BOM) and normalizes CRLF / removes any leading shebang line in `_strip_shebang()`. Prepends a deterministic prelude that re-sets `sys.argv` and `__name__` so the script body sees the same execution context as `python script.py arg1 arg2`:
    ```python
    import sys
    sys.argv = ['<basename>', 'arg1', 'arg2', ...]
@@ -85,6 +86,7 @@ If `--keep` is set, the session remains visible in `colab sessions` and `colab s
 7. **`test_run_missing_script_errors`** — `colab run` with no script path errors out (Typer-level).
 8. **`test_run_nonexistent_script_errors_before_assign`** — `colab run does-not-exist.py` MUST exit non-zero **without** calling `client.assign` so users don't burn a VM on a typo.
 9. **`test_run_unassign_called_on_exception_during_execute`** — If `runtime.execute_code` raises, unassign is still called (try/finally guarantee).
+10. **`test_run_script_utf8_bom_shebang_and_crlf`** / **`test_strip_shebang_handles_bom_and_crlf`** — Windows-edited scripts with UTF-8 BOM, CRLF, non-cp1252 UTF-8, and a shebang line have the BOM, CRLF, and shebang stripped cleanly before prelude injection.
 
 ### Integration test (`integration/repro_run_command/test.sh`)
 - Write a tiny script that prints its argv and exits 0.
