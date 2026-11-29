@@ -1,5 +1,6 @@
 ---
 log:
+2026-11-29: Fixed `colab auth` hanging forever after the verification code was pasted. `ColabRuntime.execute_code`'s `stdin_hook` called `input()` on the whole `input_request` message (printing a raw dict) and only returned the value, but `jupyter_kernel_client` expects the hook to send the `input_reply` itself, so the code never reached the kernel and `gcloud auth login` on the VM kept waiting. The hook now prompts with `content["prompt"]` (`getpass` for password requests) and sends the reply via `wsclient.input`.
 2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
 2026-11-13: `_get_adc_credentials` in `auth.py` now catches `DefaultCredentialsError` from `google.auth.default()` so missing local ADC prints the 4-scope `gcloud auth application-default login` command and exits 1 instead of surfacing `google-auth`'s stock unscoped setup message. Updated scope documentation to clarify that both `colaboratory` and `userinfo.email` are required by `colab.research.google.com`.
 2026-11-07: Optimized `_get_adc_credentials` in `auth.py` to stub `google.auth._cloud_sdk.get_project_id` around `google.auth.default()`. When ADC user credentials lack a `quota_project_id`, `google-auth` otherwise spawns `gcloud config get-value project` on every CLI invocation to resolve a `project_id` that `_get_adc_credentials` immediately discards (`_`).
@@ -116,8 +117,13 @@ How each provider supplies the scopes:
     google.colab import auth auth.authenticate_user()`
 -   **Handling**: Setting `USE_AUTH_EPHEM` to `'0'` forces the kernel to print a
     standard `gcloud` verification URL and trigger an `input_request` message on
-    the `iopub` channel. The CLI intercepts this via a `stdin_hook` and prompts
-    the user locally, returning the code to unlock the kernel.
+    the `stdin` channel. `jupyter_kernel_client` calls the `stdin_hook` with the
+    whole message and expects the hook to send the reply itself, so
+    `ColabRuntime.execute_code` prompts with `content["prompt"]` (`getpass` when
+    `content["password"]` is set), then sends the value back with
+    `wsclient.input(...)` (EOF sends `"\x04"`). Like the library's default hook,
+    it skips the reply when a newer stdin request or the execution reply has
+    already arrived.
 
 ### 2. Package Installation (`colab install`)
 

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import getpass
 import logging
 import queue
 import time
@@ -210,22 +211,42 @@ class ColabRuntime:
         if allow_stdin:
             original_stdin_hook = stdin_hook
 
-            def wrapped_stdin_hook(prompt):
+            def wrapped_stdin_hook(msg):
+                """Prompt for an ``input_request`` and send the ``input_reply``.
+
+                ``jupyter_kernel_client`` passes the whole stdin message and
+                expects the hook to send the reply itself, as its default hook
+                does; returning the value alone leaves the kernel waiting.
+                """
+                content = msg.get("content", {})
+                prompt = content.get("prompt", "")
                 if self.history and self.session_name:
                     self.history.log_event(
                         self.session_name, "stdin_request", {"prompt": prompt}
                     )
 
-                res = (
-                    original_stdin_hook(prompt)
-                    if original_stdin_hook
-                    else input(prompt)
-                )
+                if original_stdin_hook:
+                    reader = original_stdin_hook
+                elif content.get("password", False):
+                    reader = getpass.getpass
+                else:
+                    reader = input
+                try:
+                    res = reader(prompt)
+                except EOFError:
+                    res = "\x04"
 
                 if self.history and self.session_name:
                     self.history.log_event(
                         self.session_name, "input_reply", {"value": res}
                     )
+
+                wsclient = self.kernel_client._manager.client
+                if not (
+                    wsclient.stdin_channel.msg_ready()
+                    or wsclient.shell_channel.msg_ready()
+                ):
+                    wsclient.input(res)
                 return res
 
             kwargs: Dict[str, Any] = {
