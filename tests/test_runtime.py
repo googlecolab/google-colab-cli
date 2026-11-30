@@ -221,25 +221,96 @@ def test_colab_runtime_stop_exception(caplog):
     assert "Error stopping kernel client" in caplog.text
 
 
-def test_colab_runtime_stdin_logging():
-    mock_history = MagicMock()
+def _input_request(prompt: str, password: bool = False) -> dict:
+    return {
+        "header": {"msg_type": "input_request"},
+        "msg_type": "input_request",
+        "content": {"prompt": prompt, "password": password},
+        "channel": "stdin",
+    }
+
+
+def _stdin_runtime(mock_history=None):
     runtime = ColabRuntime(
         "http://url", "token", session_name="test-s", history=mock_history
     )
     mock_kc = MagicMock()
+    wsclient = mock_kc._manager.client
+    wsclient.stdin_channel.msg_ready.return_value = False
+    wsclient.shell_channel.msg_ready.return_value = False
     runtime._kernel_client = mock_kc
+    return runtime, mock_kc, wsclient
 
-    mock_kc.execute.side_effect = lambda code, allow_stdin=False, stdin_hook=None: {
-        "outputs": [{"text": stdin_hook("Enter something: ")}]
-    }
 
-    with patch("colab_cli.runtime.input", return_value="user input"):
-        outputs = runtime.execute_code("code", allow_stdin=True)
+def test_colab_runtime_stdin_logging():
+    mock_history = MagicMock()
+    runtime, mock_kc, wsclient = _stdin_runtime(mock_history)
 
-    assert outputs == [{"text": "user input"}]
+    def fake_execute(code, allow_stdin=False, stdin_hook=None, **kwargs):
+        stdin_hook(_input_request("Enter something: "))
+        return {"outputs": []}
+
+    mock_kc.execute.side_effect = fake_execute
+
+    with patch("colab_cli.runtime.input", return_value="user input") as mock_input:
+        runtime.execute_code("code", allow_stdin=True)
+
+    mock_input.assert_called_once_with("Enter something: ")
+    wsclient.input.assert_called_once_with("user input")
     mock_history.log_event.assert_any_call(
         "test-s", "stdin_request", {"prompt": "Enter something: "}
     )
     mock_history.log_event.assert_any_call(
         "test-s", "input_reply", {"value": "user input"}
     )
+
+
+def test_colab_runtime_stdin_password_uses_getpass():
+    runtime, mock_kc, wsclient = _stdin_runtime()
+
+    def fake_execute(code, allow_stdin=False, stdin_hook=None, **kwargs):
+        stdin_hook(_input_request("Password: ", password=True))
+        return {"outputs": []}
+
+    mock_kc.execute.side_effect = fake_execute
+
+    with (
+        patch("colab_cli.runtime.getpass.getpass", return_value="s3cret") as gp,
+        patch("colab_cli.runtime.input") as mock_input,
+    ):
+        runtime.execute_code("code", allow_stdin=True)
+
+    gp.assert_called_once_with("Password: ")
+    mock_input.assert_not_called()
+    wsclient.input.assert_called_once_with("s3cret")
+
+
+def test_colab_runtime_stdin_eof_sends_eot():
+    runtime, mock_kc, wsclient = _stdin_runtime()
+
+    def fake_execute(code, allow_stdin=False, stdin_hook=None, **kwargs):
+        stdin_hook(_input_request("> "))
+        return {"outputs": []}
+
+    mock_kc.execute.side_effect = fake_execute
+
+    with patch("colab_cli.runtime.input", side_effect=EOFError):
+        runtime.execute_code("code", allow_stdin=True)
+
+    wsclient.input.assert_called_once_with("\x04")
+
+
+def test_colab_runtime_stdin_skips_reply_when_superseded():
+    runtime, mock_kc, wsclient = _stdin_runtime()
+    wsclient.shell_channel.msg_ready.return_value = True
+
+    def fake_execute(code, allow_stdin=False, stdin_hook=None, **kwargs):
+        stdin_hook(_input_request("> "))
+        return {"outputs": []}
+
+    mock_kc.execute.side_effect = fake_execute
+
+    with patch("colab_cli.runtime.input", return_value="late"):
+        runtime.execute_code("code", allow_stdin=True)
+
+    wsclient.input.assert_not_called()
