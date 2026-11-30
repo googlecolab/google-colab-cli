@@ -30,14 +30,6 @@ def pytest_configure():
 
 
 @pytest.fixture(autouse=True)
-def isolate_keyring():
-    """Keep the null keyring backend active before and after each unit test."""
-    keyring.set_keyring(keyring.backends.null.Keyring())
-    yield
-    keyring.set_keyring(keyring.backends.null.Keyring())
-
-
-@pytest.fixture(autouse=True)
 def block_real_browser(monkeypatch):
     """Never launch the host browser during unit tests.
 
