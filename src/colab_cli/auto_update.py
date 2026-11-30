@@ -23,15 +23,17 @@ callback (``cli.py``) calls ``check_for_updates`` once per day and
 """
 
 import json
+import logging
 import platform
 import subprocess
+import sys
 import urllib.request
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version as installed_version
-from packaging.version import InvalidVersion, Version
 from typing import Optional
 
 import typer
+from packaging.version import InvalidVersion, Version
 
 from colab_cli.common import state
 from colab_cli.state import Settings
@@ -39,8 +41,7 @@ from colab_cli.state import Settings
 # PyPI distribution name (different from the importable package name `colab`).
 PYPI_PACKAGE_NAME = "google-colab-cli"
 
-
-# ---------- Version detection -------------------------------------------
+logger = logging.getLogger(__name__)
 
 
 def is_self_install_supported() -> bool:
@@ -51,7 +52,7 @@ def is_self_install_supported() -> bool:
 def get_app_version() -> str:
     """Return the installed package version, falling back to the git short hash."""
     try:
-        return installed_version("google-colab-cli")
+        return installed_version(PYPI_PACKAGE_NAME)
     except (PackageNotFoundError, InvalidVersion):
         pass
 
@@ -65,12 +66,51 @@ def get_app_version() -> str:
         return "unknown"
 
 
-# ---------- Source fetchers ---------------------------------------------
+def _parse_stable_version(version: object) -> Optional[Version]:
+    """Parse ``version`` as a stable public PEP 440 release, or return None.
+
+    Rejects prereleases (a/b/rc/c/pre/preview), dev releases, local versions,
+    and unparseable strings so callers can never propose or cache them.
+    """
+    if not isinstance(version, str):
+        return None
+    try:
+        parsed = Version(version)
+    except InvalidVersion:
+        return None
+    if parsed.is_prerelease or parsed.is_devrelease or parsed.local is not None:
+        return None
+    return parsed
+
+
+def _is_not_yanked(files: object) -> bool:
+    if not isinstance(files, list) or not files:
+        return False
+    return any(isinstance(f, dict) and not f.get("yanked", False) for f in files)
 
 
 def _parse_version(payload: Optional[dict]) -> Optional[str]:
-    """Returns ``info.version`` from a PyPI-style payload, or None."""
-    return (payload or {}).get("info", {}).get("version")
+    """Return the latest stable, non-yanked PEP 440 version from a PyPI payload."""
+    if not isinstance(payload, dict):
+        return None
+
+    if "releases" in payload and payload["releases"] is not None:
+        releases = payload["releases"]
+        if not isinstance(releases, dict):
+            return None
+        stable = [
+            parsed
+            for version_str, files in releases.items()
+            if (parsed := _parse_stable_version(version_str)) is not None
+            and _is_not_yanked(files)
+        ]
+        return str(max(stable)) if stable else None
+
+    info = payload.get("info")
+    if not isinstance(info, dict) or info.get("yanked", False):
+        return None
+    parsed = _parse_stable_version(info.get("version"))
+    return str(parsed) if parsed is not None else None
 
 
 def _fetch_pypi(url: str, quiet: bool) -> Optional[dict]:
@@ -84,20 +124,16 @@ def _fetch_pypi(url: str, quiet: bool) -> Optional[dict]:
         return None
 
 
-# ---------- Version comparison ------------------------------------------
-
-
 def _is_newer(candidate: Optional[str], current: str) -> bool:
-    """True when ``candidate`` strictly exceeds ``current`` (PEP 440)."""
-    if not candidate:
+    """True when ``candidate`` is a stable PEP 440 release strictly newer than ``current``."""
+    cand_v = _parse_stable_version(candidate)
+    if cand_v is None or not isinstance(current, str):
         return False
     try:
-        return Version(candidate) > Version(current)
+        curr_v = Version(current)
     except InvalidVersion:
-        return candidate != current
-
-
-# ---------- UX ----------------------------------------------------------
+        return False
+    return cand_v > curr_v
 
 
 def announce_upgrade(
@@ -130,29 +166,25 @@ def announce_upgrade(
     typer.echo("")
 
 
-# ---------- Orchestration -----------------------------------------------
-
-
 def _get_install_command() -> str:
     """Return the recommended installation command based on the environment."""
-    import sys
-
-    if is_self_install_supported() and "/uv/tools/" in sys.executable:
+    if is_self_install_supported() and "/uv/tools/" in (sys.executable or ""):
         return f"uv tool install -U {PYPI_PACKAGE_NAME}"
     return f"pip install --upgrade {PYPI_PACKAGE_NAME}"
 
 
-def check_for_updates(quiet: bool = False) -> None:
-    """Check PyPI for updates and print a message if a new version is available.
+def check_for_updates(quiet: bool = False) -> Optional[str]:
+    """Check PyPI for updates and print a message if a new stable version is available.
 
-    The disable-hint is appended to the banner only when ``quiet`` is True
-    (the daily background fetch); explicit ``colab update`` invocations
-    (``quiet=False``) omit it because the user asked for the check.
+    Returns the latest stable version observed from PyPI, or None if the check
+    failed or no stable version was found. The disable-hint is appended to the
+    banner only when ``quiet`` is True (the daily background fetch); explicit
+    ``colab update`` invocations (``quiet=False``) omit it because the user
+    asked for the check.
     """
-    settings = state.settings_store.load()
-    current = get_app_version()
-
     try:
+        settings = state.settings_store.load()
+        current = get_app_version()
         pypi = _fetch_pypi(settings.update_url, quiet)
         pypi_v = _parse_version(pypi)
 
@@ -167,20 +199,24 @@ def check_for_updates(quiet: bool = False) -> None:
             suffix = f", latest: {pypi_v}" if pypi_v else ""
             typer.echo(f"[colab] Colab CLI is up to date (version: {current}{suffix}).")
 
-        # Cache the highest observed version; never downgrade.
-        cached = settings.latest_version or "0"
-        if _is_newer(pypi_v, cached):
+        cached_v = _parse_stable_version(settings.latest_version)
+        settings.latest_version = str(cached_v) if cached_v is not None else None
+        if pypi_v is not None and (
+            cached_v is None or _is_newer(pypi_v, str(cached_v))
+        ):
             settings.latest_version = pypi_v
 
         settings.last_check = datetime.now(timezone.utc)
-        state.settings_store.save(settings)
+        try:
+            state.settings_store.save(settings)
+        except Exception:
+            logger.debug("Failed to persist update check settings", exc_info=True)
+        return pypi_v
 
     except Exception as e:
         if not quiet:
             typer.echo(f"[colab] Failed to check for updates: {e}")
-
-
-# ---------- Background hooks (called from cli.py) -----------------------
+        return None
 
 
 def _is_throttled(settings: Settings, *, now: Optional[datetime] = None) -> bool:
@@ -199,13 +235,15 @@ def maybe_show_cached_banner(settings: Settings) -> None:
     cache does not record which source supplied the version; the disable
     hint is shown because this is unsolicited output.
     """
-    if not settings.latest_version:
+    cached = _parse_stable_version(settings.latest_version)
+    if cached is None:
         return
+    latest = str(cached)
     current = get_app_version()
-    if not _is_newer(settings.latest_version, current):
+    if not _is_newer(latest, current):
         return
     announce_upgrade(
-        settings.latest_version,
+        latest,
         current,
         "colab update",
         show_disable_hint=True,
@@ -228,12 +266,8 @@ def run_background_check() -> None:
         check_for_updates(quiet=True)
 
 
-# ---------- Self-install ------------------------------------------------
-
-
 def self_install() -> None:
     """Upgrade the CLI in place, detecting uv vs pip."""
-    import sys
 
     # If the executable path contains "/uv/", we assume it was installed via
     # `uv tool install` and use `uv` to upgrade it.
