@@ -68,7 +68,7 @@ Run `colab <command> --help` to view specific options, defaults, and detailed he
 ### Session Management
 | Command | Description |
 | --- | --- |
-| `colab new [-s NAME] [--gpu GPU] [--tpu TPU] [--high-mem]` | Allocate a new CPU, GPU, or TPU VM runtime (optionally high-RAM) |
+| `colab new [-s NAME] [--gpu GPU] [--tpu TPU] [--high-mem] [-v]` | Allocate a new CPU, GPU, or TPU VM runtime (optionally high-RAM, or `-v`/`--verify` runtime type) |
 | `colab sessions` | List all active sessions currently active on the backend |
 | `colab status [-s NAME]` | Display hardware, machine shape, status, and local metadata for active sessions |
 | `colab restart-kernel [-s NAME]` | Restart the active session's Jupyter kernel |
