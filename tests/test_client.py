@@ -288,3 +288,93 @@ def test_request_error_message_uses_query_free_endpoint(mock_session):
 
     assert canary not in str(raised.value)
     assert "access_token=" not in str(raised.value)
+
+
+def test_refresh_runtime_proxy_info_uses_token_endpoint(client, mock_session):
+    resp = MagicMock()
+    resp.ok = True
+    resp.status_code = 200
+    resp.reason = "OK"
+    resp.text = ")]}'\n" + json.dumps(
+        {
+            "token": "fresh-proxy-token",
+            "tokenExpiresInSeconds": 3600,
+            "url": "https://8080-m-s-fresh.prod.colab.dev",
+        }
+    )
+    resp.content = resp.text.encode()
+    mock_session.request.return_value = resp
+
+    info = client.refresh_runtime_proxy_info("m-s-fresh")
+
+    assert info is not None
+    assert info.token == "fresh-proxy-token"
+    assert info.token_expires_in_seconds == 3600
+    assert info.url == "https://8080-m-s-fresh.prod.colab.dev"
+    call = mock_session.request.call_args
+    assert call.args[0] == "GET"
+    assert call.args[1].endswith("/tun/m/runtime-proxy-token")
+    assert call.kwargs["params"]["endpoint"] == "m-s-fresh"
+    assert call.kwargs["params"]["port"] == "8080"
+    assert call.kwargs["headers"]["X-Colab-Tunnel"] == "Google"
+
+
+def test_refresh_runtime_proxy_info_returns_none_on_404(client, mock_session):
+    resp = MagicMock()
+    resp.ok = False
+    resp.status_code = 404
+    resp.reason = "Not Found"
+    resp.text = "gone"
+    resp.content = b"gone"
+    resp.request = MagicMock()
+    mock_session.request.return_value = resp
+
+    assert client.refresh_runtime_proxy_info("m-s-missing") is None
+    assert mock_session.request.call_count == 1
+
+
+def test_refresh_runtime_proxy_info_falls_back_to_list_assignments_when_url_missing(
+    client, mock_session
+):
+    tok_resp = MagicMock()
+    tok_resp.ok = True
+    tok_resp.status_code = 200
+    tok_resp.reason = "OK"
+    tok_resp.text = ")]}'\n" + json.dumps(
+        {
+            "token": "partial-token",
+            "tokenExpiresInSeconds": 3600,
+        }
+    )
+    tok_resp.content = tok_resp.text.encode()
+
+    list_resp = MagicMock()
+    list_resp.ok = True
+    list_resp.status_code = 200
+    list_resp.reason = "OK"
+    list_resp.text = ")]}'\n" + json.dumps(
+        {
+            "assignments": [
+                {
+                    "accelerator": "NONE",
+                    "endpoint": "m-s-fallback",
+                    "variant": 0,
+                    "machineShape": 0,
+                    "runtimeProxyInfo": {
+                        "token": "listed-token",
+                        "tokenExpiresInSeconds": 3599,
+                        "url": "https://8080-m-s-fallback.prod.colab.dev",
+                    },
+                }
+            ]
+        }
+    )
+    list_resp.content = list_resp.text.encode()
+    mock_session.request.side_effect = [tok_resp, list_resp]
+
+    info = client.refresh_runtime_proxy_info("m-s-fallback")
+
+    assert info is not None
+    assert info.token == "partial-token"
+    assert info.url == "https://8080-m-s-fallback.prod.colab.dev"
+    assert info.token_expires_in_seconds == 3600

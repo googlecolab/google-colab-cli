@@ -42,6 +42,7 @@ COLAB_TUNNEL_HEADER = {"key": "X-Colab-Tunnel", "value": "Google"}
 # the (often non-responding) VM. A short timeout keeps the keep-alive daemon
 # responsive on its 60s cadence.
 KEEP_ALIVE_TIMEOUT = 10
+DEFAULT_HTTP_TIMEOUT: tuple[float, float] = (15.0, 60.0)
 
 
 @dataclass
@@ -95,6 +96,12 @@ class RuntimeProxyInfo(BaseModel):
     token: str
     token_expires_in_seconds: int = Field(..., alias="tokenExpiresInSeconds")
     url: str
+
+
+class RuntimeProxyTokenResponse(BaseModel):
+    token: str
+    token_expires_in_seconds: int = Field(..., alias="tokenExpiresInSeconds")
+    url: Optional[str] = None
 
 
 class ListedAssignment(BaseModel):
@@ -187,6 +194,7 @@ class Client:
         )
         self.logger.debug(f"Request: {method} {safe_endpoint}")
 
+        kwargs.setdefault("timeout", DEFAULT_HTTP_TIMEOUT)
         response = self.session.request(
             method, endpoint, headers=request_headers, params=params, **kwargs
         )
@@ -223,6 +231,46 @@ class Client:
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/assignments")
         assignments = self._issue_request(url, schema=ListedAssignments)
         return assignments.assignments
+
+    def refresh_runtime_proxy_info(self, endpoint: str) -> Optional[RuntimeProxyInfo]:
+        """Mint a fresh runtime proxy token (and URL) for an active assignment."""
+        url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/runtime-proxy-token")
+        headers = {COLAB_TUNNEL_HEADER["key"]: COLAB_TUNNEL_HEADER["value"]}
+        params = {"endpoint": endpoint, "port": "8080"}
+        try:
+            token_resp = self._issue_request(
+                url,
+                method="GET",
+                headers=headers,
+                params=params,
+                schema=RuntimeProxyTokenResponse,
+            )
+        except ColabRequestError as error:
+            status = get_status_code(error)
+            if status == 404:
+                return None
+            if status in {400, 405, 501}:
+                for item in self.list_assignments():
+                    if str(item.endpoint) == endpoint:
+                        return item.runtime_proxy_info
+                return None
+            raise
+
+        if token_resp is None:
+            return None
+        proxy_url = token_resp.url
+        if not proxy_url:
+            for item in self.list_assignments():
+                if str(item.endpoint) == endpoint:
+                    proxy_url = item.runtime_proxy_info.url
+                    break
+        if not proxy_url:
+            return None
+        return RuntimeProxyInfo(
+            token=token_resp.token,
+            tokenExpiresInSeconds=token_resp.token_expires_in_seconds,
+            url=proxy_url,
+        )
 
     def unassign(self, endpoint: str):
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/unassign/{endpoint}")
