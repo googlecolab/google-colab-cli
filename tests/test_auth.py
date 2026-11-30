@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from contextlib import contextmanager
 import json
+import os
+import threading
 import urllib.parse
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -34,6 +37,26 @@ from colab_cli.auth import (
     clear_oauth_token,
     get_credentials,
 )
+
+
+@contextmanager
+def _join_auth_threads(mocker):
+    """Track and join daemon threads spawned by colab_cli.auth before teardown."""
+    spawned: list[threading.Thread] = []
+    real_thread = threading.Thread
+
+    def track(*args, **kwargs):
+        t = real_thread(*args, **kwargs)
+        spawned.append(t)
+        return t
+
+    mocker.patch("colab_cli.auth.threading.Thread", side_effect=track)
+    try:
+        yield spawned
+    finally:
+        for t in spawned:
+            t.join(timeout=2.0)
+            assert not t.is_alive()
 
 
 @pytest.fixture
@@ -244,8 +267,6 @@ def test_get_credentials_refresh_failure_falls_back_to_remote_flow(mock_deps, mo
 
 def test_get_credentials_keyring_timeout_falls_back_to_remote_flow(mock_deps, mocker):
     """When a keyring call hangs beyond the timeout, fall back to _run_remote_flow."""
-    import threading
-
     mock_deps["exists"].side_effect = lambda path: path == "dummy_config.json"
     mocker.patch("colab_cli.auth.KEYRING_TIMEOUT_SECONDS", 0.05)
 
@@ -263,11 +284,12 @@ def test_get_credentials_keyring_timeout_falls_back_to_remote_flow(mock_deps, mo
     mocker.patch("colab_cli.auth.input", create=True, return_value="pasted-code")
 
     m_open = mock_open(read_data='{"web":{"client_id":"id"}}')
-    try:
-        with patch("builtins.open", m_open):
-            res = get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
-    finally:
-        hang_event.set()
+    with _join_auth_threads(mocker):
+        try:
+            with patch("builtins.open", m_open):
+                res = get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+        finally:
+            hang_event.set()
 
     mock_flow.fetch_token.assert_called_once_with(code="pasted-code")
     mock_deps["session"].assert_called_once_with(mock_creds_new)
@@ -444,23 +466,22 @@ def test_corrupt_legacy_token_file_deleted_even_if_keyring_save_fails(
     m_remove.assert_called_once_with(LEGACY_TOKEN_PATH)
 
 
-def test_run_with_timeout_infers_operation_name():
+def test_run_with_timeout_infers_operation_name(mocker):
     """TimeoutError message should include the inferred callable name."""
-    import threading
-
     hang_event = threading.Event()
 
     def custom_slow_operation():
         hang_event.wait(1.0)
 
-    try:
-        with pytest.raises(
-            TimeoutError,
-            match="Operation 'custom_slow_operation' timed out after 0.0s",
-        ):
-            _run_with_timeout(custom_slow_operation, timeout=0.01)
-    finally:
-        hang_event.set()
+    with _join_auth_threads(mocker):
+        try:
+            with pytest.raises(
+                TimeoutError,
+                match="Operation 'custom_slow_operation' timed out after 0.0s",
+            ):
+                _run_with_timeout(custom_slow_operation, timeout=0.01)
+        finally:
+            hang_event.set()
 
 
 def test_remote_redirect_is_not_oob():
@@ -637,7 +658,6 @@ def test_check_linux_keyring_locked_chainer_only_checks_first_backend(
 
 def test_linux_keyring_lock_check_runs_under_timeout(mock_deps, mocker, capsys):
     """A wedged D-Bus call inside _check_linux_keyring_locked is bounded by the timeout."""
-    import threading
     from keyring.backends import SecretService
 
     mocker.patch("colab_cli.auth.sys.platform", "linux")
@@ -652,15 +672,21 @@ def test_linux_keyring_lock_check_runs_under_timeout(mock_deps, mocker, capsys):
 
     mock_flow, mock_creds_new = _setup_remote_flow(mock_deps, mocker)
 
-    try:
-        with patch("builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')):
-            res = get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
-    finally:
-        hang_event.set()
+    with _join_auth_threads(mocker):
+        try:
+            with patch(
+                "builtins.open", mock_open(read_data='{"web":{"client_id":"id"}}')
+            ):
+                res = get_credentials("dummy_config.json", provider=AuthProvider.OAUTH2)
+        finally:
+            hang_event.set()
 
     err = capsys.readouterr().err
     assert "Operation 'get_password' timed out" in err
     assert "Operation 'set_password' timed out" in err
+    assert "is locked; waiting on unlock prompt" not in err
+    mock_deps["keyring"].get_password.assert_not_called()
+    mock_deps["keyring"].set_password.assert_not_called()
     mock_flow.fetch_token.assert_called_once_with(code="pasted-code")
     assert res == mock_deps["session"].return_value
 
@@ -951,3 +977,41 @@ def test_clear_oauth_token_removes_legacy_before_keyring_error(
         clear_oauth_token()
 
     assert not legacy.exists()
+
+
+def test_clear_oauth_token_timeout_does_not_delete_after_timeout(
+    mocker, monkeypatch, tmp_path, capsys
+):
+    """A delete thread that unblocks after timing out must not call delete_password."""
+    from keyring.backends import SecretService
+
+    monkeypatch.setattr("colab_cli.auth.LEGACY_TOKEN_PATH", str(tmp_path / "none.json"))
+    mocker.patch("colab_cli.auth.sys.platform", "linux")
+    mocker.patch("colab_cli.auth.KEYRING_TIMEOUT_SECONDS", 0.05)
+
+    backend = MagicMock(spec=SecretService.Keyring)
+    m_keyring = mocker.patch("colab_cli.auth.keyring")
+    m_keyring.get_keyring.return_value = backend
+
+    hang_event = threading.Event()
+    m_ss = MagicMock()
+    m_ss.dbus_init.side_effect = lambda: hang_event.wait(1.0)
+    mocker.patch.dict("sys.modules", {"secretstorage": m_ss})
+
+    with _join_auth_threads(mocker):
+        try:
+            with pytest.raises(
+                TimeoutError, match="Operation 'delete_password' timed out"
+            ):
+                clear_oauth_token()
+        finally:
+            hang_event.set()
+
+    backend.delete_password.assert_not_called()
+    assert "is locked; waiting on unlock prompt" not in capsys.readouterr().err
+
+
+def test_unit_tests_isolate_keyring_via_env_and_null_backend():
+    """Unit tests lock PYTHON_KEYRING_BACKEND and active keyring to the null backend."""
+    assert os.environ.get("PYTHON_KEYRING_BACKEND") == "keyring.backends.null.Keyring"
+    assert isinstance(keyring.get_keyring(), keyring.backends.null.Keyring)
