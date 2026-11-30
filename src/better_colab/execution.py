@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Protocol
 
 from better_colab.errors import ExitCode, api_error
+from colab_cli.utils import get_status_code
 from better_colab.kernel_transport import (
     ExecutionProof,
     KernelEvent,
@@ -84,6 +85,22 @@ class _WorkItem:
 
 def _default_transport_factory(session: StoredSession) -> ExecutionTransport:
     return KernelTransportAdapter.connect(session)
+
+
+def _is_auth_status_error(error: BaseException) -> bool:
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, Exception):
+            status = get_status_code(current)
+            if status in {401, 403}:
+                return True
+        raw_status = getattr(current, "status_code", None)
+        if raw_status in {401, 403}:
+            return True
+        current = current.__cause__ or current.__context__
+    return False
 
 
 def _normalize_output(event: KernelEvent) -> dict[str, Any] | None:
@@ -170,6 +187,7 @@ class _KernelWorker:
         notify_batch: NotifyCallback,
         completed: Callable[[str], None],
         store_factory: Callable[[ProfileSpec], DurableStore],
+        refresh_session: Callable[[ProfileSpec, str, bool], StoredSession] | None = None,
     ):
         self.paths = paths
         self.profile = profile
@@ -179,6 +197,7 @@ class _KernelWorker:
         self.notify_batch = notify_batch
         self.completed = completed
         self._store = store_factory
+        self.refresh_session = refresh_session
         self.items: queue.Queue[_WorkItem | None] = queue.Queue()
         self.stop_event = threading.Event()
         self.transport: ExecutionTransport | None = None
@@ -371,19 +390,43 @@ class _KernelWorker:
         session: StoredSession,
     ) -> ExecutionTransport:
         if self.transport is None:
-            transport = self.transport_factory(session)
+            active_session = session
+            if self.refresh_session is not None:
+                from better_colab.session_manager import (
+                    token_is_expired,
+                    token_needs_refresh,
+                )
+
+                if token_needs_refresh(active_session):
+                    try:
+                        active_session = self.refresh_session(
+                            self.profile, active_session.name, False
+                        )
+                    except Exception:
+                        if token_is_expired(active_session):
+                            raise
+            try:
+                transport = self.transport_factory(active_session)
+            except Exception as error:
+                if self.refresh_session is not None and _is_auth_status_error(error):
+                    active_session = self.refresh_session(
+                        self.profile, active_session.name, True
+                    )
+                    transport = self.transport_factory(active_session)
+                else:
+                    raise
             connection_id = str(uuid.uuid4())
             self.transport = transport
             self.connection_id = connection_id
             store.update_session_connection(
-                session.name,
+                active_session.name,
                 kernel_id=transport.kernel_id,
                 jupyter_session_id=transport.jupyter_session_id,
-                expected_endpoint=session.endpoint,
-                expected_generation=session.generation,
+                expected_endpoint=active_session.endpoint,
+                expected_generation=active_session.generation,
             )
             store.record_kernel_connection(
-                session.name,
+                active_session.name,
                 kernel_id=transport.kernel_id,
                 jupyter_session_id=transport.jupyter_session_id,
                 connection_id=connection_id,
@@ -475,6 +518,7 @@ class _KernelWorker:
                     else None
                 )
             ),
+            runtime_token_expires_at=session.runtime_token_expires_at,
         )
 
     def status(self) -> SessionHealthResult:
@@ -1136,6 +1180,7 @@ class ExecutionCoordinator:
         notify: NotifyCallback | None = None,
         notify_batch: NotifyCallback | None = None,
         store_factory: Callable[[ProfileSpec], DurableStore] | None = None,
+        refresh_session: Callable[[ProfileSpec, str, bool], StoredSession] | None = None,
     ):
         self.paths = paths or StatePaths.discover()
         self._owned_store = None
@@ -1146,6 +1191,7 @@ class ExecutionCoordinator:
         self.transport_factory = transport_factory
         self.notify = notify or (lambda _profile, _execution_id: None)
         self.notify_batch = notify_batch or (lambda _profile, _batch_id: None)
+        self.refresh_session = refresh_session
         self._workers: dict[tuple[str, str], _KernelWorker] = {}
         self._condition = threading.Condition()
         self._pending = 0
@@ -1200,6 +1246,7 @@ class ExecutionCoordinator:
                     notify_batch=self.notify_batch,
                     completed=self._completed,
                     store_factory=self._store,
+                    refresh_session=self.refresh_session,
                 )
                 self._workers[key] = worker
             return worker
@@ -1319,6 +1366,7 @@ class ExecutionCoordinator:
             kernel_probe_at=None,
             kernel_probe_latency_ms=None,
             kernel_probe_error=("CONNECTION_NOT_OWNED" if connected else None),
+            runtime_token_expires_at=session.runtime_token_expires_at,
         )
 
     def probe_session(

@@ -10,6 +10,8 @@ import pytest
 from better_colab import BetterColabError, ExecutionState
 from better_colab.storage import (
     MIGRATION_2,
+    MIGRATION_3,
+    MIGRATION_4,
     SCHEMA_V1,
     DurableStore,
     ProfileSpec,
@@ -99,7 +101,7 @@ def test_database_schema_pragmas_and_private_modes(store, paths):
         "foreign_keys": 1,
         "busy_timeout": 5000,
         "synchronous": 2,
-        "user_version": 4,
+        "user_version": 5,
     }
     assert {
         "profiles",
@@ -134,13 +136,98 @@ def test_schema_two_database_migrates_output_spool_metadata(paths, profile):
             row["name"]
             for row in migrated.connection.execute("PRAGMA table_info(executions)")
         }
-        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 4
+        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 5
         assert {
             "output_spool_path",
             "output_byte_size",
             "output_sha256",
             "output_finalized_at",
         } <= columns
+    finally:
+        migrated.close()
+
+
+def test_schema_four_database_migrates_runtime_token_expires_at(paths, profile):
+    paths.ensure()
+    connection = sqlite3.connect(paths.database)
+    connection.executescript(SCHEMA_V1)
+    for migration in (MIGRATION_2, MIGRATION_3, MIGRATION_4):
+        for statement in migration.split(";"):
+            if statement.strip():
+                connection.execute(statement)
+    now = "2026-01-01T00:00:00Z"
+    connection.execute(
+        """
+        INSERT INTO profiles (
+            profile_id, config_path, auth_provider, oauth_config_path,
+            created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?)
+        """,
+        (
+            profile.profile_id,
+            str(profile.config_path),
+            profile.auth_provider,
+            str(profile.oauth_config_path),
+            now,
+            now,
+        ),
+    )
+    connection.execute(
+        """
+        INSERT INTO sessions (
+            profile_id, name, endpoint, backend_url, runtime_token,
+            variant, hardware, created_at, updated_at, generation
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            profile.profile_id,
+            "legacy-v4",
+            "ep-v4",
+            "https://runtime.example",
+            "old-tok",
+            "DEFAULT",
+            "NONE",
+            now,
+            now,
+            "gen-v4",
+        ),
+    )
+    connection.execute("PRAGMA user_version=4")
+    connection.commit()
+    connection.close()
+
+    migrated = DurableStore(paths=paths, profile=profile)
+    try:
+        assert migrated.connection.execute("PRAGMA user_version").fetchone()[0] == 5
+        columns = {
+            row["name"]
+            for row in migrated.connection.execute("PRAGMA table_info(sessions)")
+        }
+        assert "runtime_token_expires_at" in columns
+        existing = migrated.get_session("legacy-v4")
+        assert existing is not None
+        assert existing.runtime_token == "old-tok"
+        assert existing.runtime_token_expires_at is None
+
+        updated = migrated.update_session_runtime_token(
+            "legacy-v4",
+            runtime_token="new-tok",
+            backend_url="https://runtime-new.example",
+            runtime_token_expires_at="2026-01-01T01:00:00Z",
+            expected_endpoint="ep-v4",
+            expected_generation="gen-v4",
+        )
+        assert updated.runtime_token == "new-tok"
+        assert updated.backend_url == "https://runtime-new.example"
+        assert updated.runtime_token_expires_at == "2026-01-01T01:00:00Z"
+
+        with pytest.raises(BetterColabError) as wrong_gen:
+            migrated.update_session_runtime_token(
+                "legacy-v4",
+                runtime_token="x",
+                expected_generation="wrong-gen",
+            )
+        assert wrong_gen.value.error.code == "SESSION_IDENTITY_CHANGED"
     finally:
         migrated.close()
 
@@ -468,3 +555,35 @@ def test_prune_before_accepts_timezone_aware_datetimes_only(store):
     # Aware values are accepted even when no records match.
     result = store.prune_executions(before=_utc(2026, 1, 1) + timedelta(seconds=1))
     assert result.matched == 0
+
+
+def test_list_and_clear_allocation_intents(store):
+    intent = store.begin_allocation("trainer", "GPU", "A100")
+    listed = store.list_allocation_intents()
+    assert len(listed) == 1
+    assert listed[0]["name"] == "trainer"
+    assert listed[0]["state"] == "allocating"
+
+    with pytest.raises(BetterColabError) as active_err:
+        store.clear_allocation_intent("trainer")
+    assert active_err.value.error.code == "ALLOCATION_INTENT_ACTIVE"
+
+    store.update_allocation("trainer", intent["generation"], state="ambiguous")
+    assert len(store.list_allocation_intents(state="ambiguous")) == 1
+    assert store.list_allocation_intents(state="released") == []
+
+    with pytest.raises(BetterColabError) as gen_err:
+        store.clear_allocation_intent("trainer", expected_generation="wrong")
+    assert gen_err.value.error.code == "ALLOCATION_IDENTITY_CHANGED"
+
+    cleared = store.clear_allocation_intent(
+        "trainer", expected_generation=intent["generation"]
+    )
+    assert cleared["state"] == "released"
+    # Same session name can allocate again once cleared
+    restarted = store.begin_allocation("trainer", "GPU", "L4")
+    assert restarted["state"] == "allocating"
+
+    with pytest.raises(BetterColabError) as missing_err:
+        store.clear_allocation_intent("does-not-exist")
+    assert missing_err.value.error.code == "ALLOCATION_INTENT_NOT_FOUND"

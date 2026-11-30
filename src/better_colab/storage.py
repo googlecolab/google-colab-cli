@@ -40,7 +40,7 @@ from better_colab.protocol import (
 )
 
 
-DATABASE_SCHEMA_VERSION = 4
+DATABASE_SCHEMA_VERSION = 5
 OUTPUT_CHUNK_BYTES = 512
 LARGE_MIME_ARTIFACT_BYTES = 32 * 1024
 OUTPUT_ARTIFACT_THRESHOLD_BYTES = 64 * 1024
@@ -285,6 +285,7 @@ class StoredSession(PublicModel):
     updated_at: str
     stopped_at: str | None = None
     generation: str = "legacy"
+    runtime_token_expires_at: str | None = None
 
     @property
     def url(self) -> str:
@@ -556,6 +557,10 @@ CREATE TABLE allocation_intents (
     updated_at TEXT NOT NULL,
     PRIMARY KEY(profile_id, name)
 );
+"""
+
+MIGRATION_5 = """
+ALTER TABLE sessions ADD COLUMN runtime_token_expires_at TEXT;
 """
 
 
@@ -844,6 +849,13 @@ class DurableStore:
                     if statement.strip():
                         connection.execute(statement)
                 connection.execute("PRAGMA user_version=4")
+            current = 4
+        if current == 4:
+            with self.transaction() as connection:
+                for statement in MIGRATION_5.split(";"):
+                    if statement.strip():
+                        connection.execute(statement)
+                connection.execute("PRAGMA user_version=5")
 
     @contextlib.contextmanager
     def transaction(self) -> Iterator[sqlite3.Connection]:
@@ -1004,6 +1016,7 @@ class DurableStore:
         jupyter_session_id: str | None = None,
         keep_alive_pid: int | None = None,
         generation: str = "legacy",
+        runtime_token_expires_at: str | None = None,
     ) -> StoredSession:
         now = self._time()
         with self.transaction() as connection:
@@ -1012,8 +1025,9 @@ class DurableStore:
                 INSERT INTO sessions (
                     profile_id, name, endpoint, backend_url, runtime_token,
                     variant, hardware, kernel_id, jupyter_session_id,
-                    keep_alive_pid, created_at, updated_at, generation
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    keep_alive_pid, created_at, updated_at, generation,
+                    runtime_token_expires_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(profile_id, name) DO UPDATE SET
                     endpoint = excluded.endpoint,
                     backend_url = excluded.backend_url,
@@ -1024,6 +1038,7 @@ class DurableStore:
                     jupyter_session_id = excluded.jupyter_session_id,
                     keep_alive_pid = excluded.keep_alive_pid,
                     generation = excluded.generation,
+                    runtime_token_expires_at = excluded.runtime_token_expires_at,
                     updated_at = excluded.updated_at,
                     stopped_at = NULL
                 """,
@@ -1041,6 +1056,7 @@ class DurableStore:
                     now,
                     now,
                     generation,
+                    runtime_token_expires_at,
                 ),
             )
         return self.get_session(name)
@@ -1051,6 +1067,75 @@ class DurableStore:
             (self.profile.profile_id, name),
         ).fetchone()
         return dict(row) if row else None
+
+    def list_allocation_intents(
+        self, *, state: str | None = None
+    ) -> list[dict[str, Any]]:
+        if state is not None:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM allocation_intents
+                WHERE profile_id=? AND state=?
+                ORDER BY name
+                """,
+                (self.profile.profile_id, state),
+            ).fetchall()
+        else:
+            rows = self.connection.execute(
+                """
+                SELECT * FROM allocation_intents
+                WHERE profile_id=?
+                ORDER BY name
+                """,
+                (self.profile.profile_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def clear_allocation_intent(
+        self, name: str, *, expected_generation: str | None = None
+    ) -> dict[str, Any]:
+        with self.transaction() as connection:
+            existing = self.allocation_intent(name)
+            if existing is None:
+                raise api_error(
+                    "ALLOCATION_INTENT_NOT_FOUND",
+                    f"Allocation intent not found: {name}",
+                    exit_code=ExitCode.NOT_FOUND,
+                    retryable=False,
+                    suggested_action="list_allocation_intents",
+                )
+            if (
+                expected_generation is not None
+                and existing["generation"] != expected_generation
+            ):
+                raise api_error(
+                    "ALLOCATION_IDENTITY_CHANGED",
+                    "Allocation generation changed",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="inspect_state",
+                )
+            if existing["state"] in {"allocating", "ready"}:
+                raise api_error(
+                    "ALLOCATION_INTENT_ACTIVE",
+                    f"Allocation intent '{name}' is in active state '{existing['state']}'",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="inspect_sessions_or_wait",
+                )
+            connection.execute(
+                """
+                UPDATE allocation_intents SET state='released', updated_at=?
+                WHERE profile_id=? AND name=? AND generation=?
+                """,
+                (
+                    self._time(),
+                    self.profile.profile_id,
+                    name,
+                    existing["generation"],
+                ),
+            )
+        return self.allocation_intent(name)
 
     def begin_allocation(
         self, name: str, variant: str, hardware: str
@@ -1120,7 +1205,8 @@ class DurableStore:
             """
             SELECT profile_id, name, endpoint, backend_url, runtime_token,
                    variant, hardware, kernel_id, jupyter_session_id,
-                   keep_alive_pid, created_at, updated_at, stopped_at, generation
+                   keep_alive_pid, created_at, updated_at, stopped_at, generation,
+                   runtime_token_expires_at
             FROM sessions WHERE profile_id = ? AND name = ?
             """,
             (self.profile.profile_id, name),
@@ -1132,12 +1218,70 @@ class DurableStore:
             """
             SELECT profile_id, name, endpoint, backend_url, runtime_token,
                    variant, hardware, kernel_id, jupyter_session_id,
-                   keep_alive_pid, created_at, updated_at, stopped_at, generation
+                   keep_alive_pid, created_at, updated_at, stopped_at, generation,
+                   runtime_token_expires_at
             FROM sessions WHERE profile_id = ? ORDER BY name
             """,
             (self.profile.profile_id,),
         )
         return [StoredSession.model_validate(dict(row)) for row in rows]
+
+    def update_session_runtime_token(
+        self,
+        name: str,
+        *,
+        runtime_token: str,
+        backend_url: str | None = None,
+        runtime_token_expires_at: str | None = None,
+        expected_endpoint: str | None = None,
+        expected_generation: str | None = None,
+    ) -> StoredSession:
+        with self.transaction() as connection:
+            current = self.get_session(name)
+            if (
+                current is None
+                or (
+                    expected_endpoint is not None
+                    and current.endpoint != expected_endpoint
+                )
+                or (
+                    expected_generation is not None
+                    and current.generation != expected_generation
+                )
+            ):
+                raise api_error(
+                    "SESSION_IDENTITY_CHANGED",
+                    "Session identity changed during operation",
+                    exit_code=ExitCode.CONFLICT,
+                    retryable=False,
+                    suggested_action="resolve_session_again",
+                )
+            result = connection.execute(
+                """
+                UPDATE sessions SET runtime_token = ?,
+                    backend_url = COALESCE(?, backend_url),
+                    runtime_token_expires_at = ?,
+                    updated_at = ?
+                WHERE profile_id = ? AND name = ?
+                """,
+                (
+                    runtime_token,
+                    backend_url,
+                    runtime_token_expires_at,
+                    self._time(),
+                    self.profile.profile_id,
+                    name,
+                ),
+            )
+            if result.rowcount != 1:
+                raise api_error(
+                    "SESSION_NOT_FOUND",
+                    f"Session not found: {name}",
+                    exit_code=ExitCode.NOT_FOUND,
+                    retryable=False,
+                    suggested_action="ensure_session",
+                )
+        return self.get_session(name)
 
     def update_session_connection(
         self,

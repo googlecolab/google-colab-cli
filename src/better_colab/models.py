@@ -147,14 +147,47 @@ class SessionStopResult(PublicModel):
 
 
 class RemoteAssignment(PublicModel):
+    wire_mandatory: ClassVar[tuple[str, ...]] = ("tracked_session_name",)
     endpoint: str
     variant: str | int | None = None
     hardware: str | None = None
+    accelerator: str | None = None
     machine_shape: int | None = None
+    tracked_session_name: str | None = None
+
+
+class AllocationIntentSummary(PublicModel):
+    name: str
+    generation: str
+    variant: str
+    hardware: str
+    state: str
+    endpoint: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class AllocationIntentListResult(PublicModel):
+    intents: list[AllocationIntentSummary]
+
+
+class AllocationIntentReconcileResult(PublicModel):
+    wire_mandatory: ClassVar[tuple[str, ...]] = (
+        "dry_run",
+        "cleared",
+        "kept",
+    )
+    dry_run: bool = False
+    cleared: list[str] = Field(default_factory=list)
+    kept: list[str] = Field(default_factory=list)
+    remote_match_endpoints: dict[str, list[str]] = Field(default_factory=dict)
 
 
 class RemoteSessionListResult(PublicModel):
     assignments: list[RemoteAssignment]
+
+    def to_wire(self) -> dict[str, Any]:
+        return {"assignments": [item.to_wire() for item in self.assignments]}
 
 
 class RemoteSessionStopResult(PublicModel):
@@ -183,6 +216,11 @@ class SessionHealthResult(HealthResult):
     endpoint: str
     hardware: str
     variant: str
+    keep_alive_active: bool | None = None
+    keep_alive_interval_seconds: float | None = None
+    keep_alive_last_at: str | None = None
+    keep_alive_error: str | None = None
+    runtime_token_expires_at: str | None = None
 
 
 class DriveAuthStatusResult(PublicModel):
@@ -372,6 +410,7 @@ class ControllerStatus(PublicModel):
     protocol_version: int | None = None
     started_at: str | None = None
     active_executions: int | None = None
+    active_keep_alives: int | None = None
     instance_id: str | None = None
     storage_health: str | None = None
 
@@ -381,3 +420,51 @@ class ControllerStopResult(PublicModel):
     forced: bool = False
     affected: list[str] = Field(default_factory=list)
     controller_alive: bool
+
+
+class FileEntry(PublicModel):
+    name: str
+    path: str
+    type: str
+    size: int | None = None
+    last_modified: str | None = None
+
+
+class FileListResult(PublicModel):
+    session: str
+    path: str
+    type: str
+    items: list[FileEntry]
+    next_cursor: str | None = None
+
+
+class FileStatResult(PublicModel):
+    session: str
+    path: str
+    name: str
+    type: str
+    size: int | None = None
+    last_modified: str | None = None
+
+
+class FileTransferResult(PublicModel):
+    session: str
+    operation: str
+    local_path: str
+    remote_path: str
+    byte_size: int
+    files_transferred: int
+    sha256: str | None = None
+    chunks: int | None = None
+    directories_created: int | None = None
+    files_skipped: int = 0
+    bytes_skipped: int = 0
+
+
+class FileDeleteResult(PublicModel):
+    wire_mandatory: ClassVar[tuple[str, ...]] = ("deleted", "deleted_count")
+
+    session: str
+    path: str
+    deleted: bool = True
+    deleted_count: int = 1

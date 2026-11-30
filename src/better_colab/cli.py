@@ -6,6 +6,7 @@ from better_colab import (
     drive_auth_commands,
     durable_commands,
     execution_commands,
+    file_commands,
     notebook_commands,
     session_commands,
 )
@@ -21,6 +22,7 @@ commands.register(app)
 drive_auth_commands.register(app)
 durable_commands.register(app)
 execution_commands.register(app)
+file_commands.register(app)
 controller_commands.register(app)
 session_commands.register(app)
 notebook_commands.register(app)

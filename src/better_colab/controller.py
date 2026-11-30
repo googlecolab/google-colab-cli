@@ -19,7 +19,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 import filelock
 
@@ -31,6 +31,7 @@ from better_colab.controller_protocol import (
 )
 from better_colab.errors import BetterColabError, ExitCode, api_error
 from better_colab.execution import ExecutionCoordinator, TransportFactory
+from better_colab.keep_alive import KeepAliveManager
 from better_colab.protocol import (
     DEFAULT_EXECUTION_LIMIT,
     DEFAULT_OUTPUT_PAGE_BYTES,
@@ -66,6 +67,8 @@ class ControllerServer:
         paths: StatePaths,
         transport_factory: TransportFactory | None = None,
         exit_on_deadline: bool = False,
+        keep_alive_interval: float | None = None,
+        keep_alive_ping: Callable[[ProfileSpec, str], None] | None = None,
     ):
         self.paths = paths
         self.started_at = _timestamp()
@@ -84,6 +87,9 @@ class ControllerServer:
         self._lifetime_lock = filelock.FileLock(str(paths.lifetime_lock))
         self._transport_factory = transport_factory
         self._coordinator: ExecutionCoordinator | None = None
+        self._keep_alive_interval = keep_alive_interval
+        self._keep_alive_ping_override = keep_alive_ping
+        self._keep_alive: KeepAliveManager | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
 
     def _default_profile(self) -> ProfileSpec:
@@ -118,10 +124,22 @@ class ControllerServer:
             "store_factory": self._profile_store,
             "notify": self._notify_from_worker,
             "notify_batch": self._notify_batch_from_worker,
+            "refresh_session": self._refresh_session_for_worker,
         }
         if self._transport_factory is not None:
             coordinator_kwargs["transport_factory"] = self._transport_factory
         self._coordinator = ExecutionCoordinator(**coordinator_kwargs)
+        self._keep_alive = KeepAliveManager(
+            loop=self._loop,
+            verify_session=self._verify_keep_alive_session,
+            ping=(
+                self._keep_alive_ping_override
+                if self._keep_alive_ping_override is not None
+                else self._ping_keep_alive_session
+            ),
+            refresh_token=self._maybe_refresh_keep_alive_token,
+            interval_seconds=self._keep_alive_interval,
+        )
         self._server = await asyncio.start_unix_server(
             self._handle_connection,
             path=str(self.paths.socket),
@@ -166,6 +184,9 @@ class ControllerServer:
             with contextlib.suppress(Exception):
                 await writer.wait_closed()
         self._writers.clear()
+        if self._keep_alive is not None:
+            await self._keep_alive.close()
+            self._keep_alive = None
         if self._coordinator is not None:
             await asyncio.to_thread(self._coordinator.close)
             self._coordinator = None
@@ -221,34 +242,102 @@ class ControllerServer:
             )
         return self._store.view(profile)
 
-    def _session_operation(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    def _verify_keep_alive_session(
+        self,
+        profile: ProfileSpec,
+        name: str,
+        endpoint: str,
+        generation: str,
+    ) -> bool:
+        if self._shutdown_requested or self._store is None:
+            return False
+        with self._profile_store(profile) as store:
+            session = store.get_session(name)
+        return (
+            session is not None
+            and session.endpoint == endpoint
+            and session.generation == generation
+        )
+
+    def _ping_keep_alive_session(self, profile: ProfileSpec, endpoint: str) -> None:
         from better_colab.session_manager import SessionManager
+
+        manager = SessionManager(
+            self._profile_store(profile),
+            self._coordinator,
+            lifecycle=self._lifecycle_for,
+            keep_alive=self._keep_alive,
+        )
+        manager._control_client().keep_alive_assignment(endpoint)
+
+    def _maybe_refresh_keep_alive_token(
+        self, profile: ProfileSpec, name: str
+    ) -> None:
+        if self._shutdown_requested or self._store is None:
+            return
+        from better_colab.session_manager import SessionManager, token_needs_refresh
+
+        store = self._profile_store(profile)
+        session = store.get_session(name)
+        if session is None or not token_needs_refresh(session):
+            return
+        SessionManager(
+            store,
+            self._coordinator,
+            lifecycle=self._lifecycle_for,
+            keep_alive=self._keep_alive,
+        ).refresh_session_token(name, force=False)
+
+    def _refresh_session_for_worker(
+        self, profile: ProfileSpec, name: str, force: bool
+    ):
+        from better_colab.session_manager import SessionManager
+
+        return SessionManager(
+            self._profile_store(profile),
+            self._coordinator,
+            lifecycle=self._lifecycle_for,
+            keep_alive=self._keep_alive,
+        ).refresh_session_token(name, force=force)
+
+    def _with_keep_alive(
+        self, profile: ProfileSpec, name: str, payload: dict[str, Any]
+    ) -> dict[str, Any]:
+        if self._keep_alive is not None:
+            snapshot = self._keep_alive.snapshot(profile, name)
+            if snapshot is not None:
+                for key, value in snapshot.items():
+                    if value is not None:
+                        payload[key] = value
+        return payload
+
+    def _session_operation(self, method: str, params: dict[str, Any]) -> dict[str, Any]:
+        from better_colab.session_manager import (
+            SessionManager,
+            token_is_expired,
+            token_needs_refresh,
+        )
 
         profile = self._profile_from_params(params)
         store = self._profile_store(profile)
         manager = SessionManager(
-            store, self._coordinator, lifecycle=self._lifecycle_for
+            store,
+            self._coordinator,
+            lifecycle=self._lifecycle_for,
+            keep_alive=self._keep_alive,
         )
         name = params.get("name")
         lock = self._lifecycle_for(profile, name or "")
-        with lock:
-            if self._shutdown_requested:
-                raise api_error(
-                    "CONTROLLER_STOPPING",
-                    "Controller is stopping",
-                    exit_code=ExitCode.UNAVAILABLE,
-                    retryable=False,
-                    suggested_action="wait_for_controller_exit",
-                )
-            if method == "session.ensure":
-                return manager.ensure_session(
-                    name, gpu=params.get("gpu"), tpu=params.get("tpu")
-                ).to_wire()
-            if method == "session.list":
-                return manager.list_sessions().to_wire()
-            if method == "session.stop":
-                return manager.stop_session(name).to_wire()
-            if method == "session.keep_alive":
+        if method == "session.keep_alive":
+            with lock:
+                if self._shutdown_requested:
+                    raise api_error(
+                        "CONTROLLER_STOPPING",
+                        "Controller is stopping",
+                        exit_code=ExitCode.UNAVAILABLE,
+                        retryable=False,
+                        suggested_action="wait_for_controller_exit",
+                    )
                 session = store.get_session(name)
                 if (
                     session is None
@@ -256,28 +345,19 @@ class ControllerServer:
                     or session.generation != params.get("generation")
                 ):
                     return {"continue": False}
-                manager._control_client().keep_alive_assignment(session.endpoint)
-                return {"continue": True}
-            if method == "session.connection.update":
-                store.update_session_connection(
-                    name,
-                    kernel_id=params["kernel_id"],
-                    jupyter_session_id=params["jupyter_session_id"],
-                    expected_endpoint=params["endpoint"],
-                    expected_generation=params["generation"],
-                )
-                return {"updated": True}
-            if method == "session.lookup_endpoint":
-                matching = next(
-                    (
-                        s
-                        for s in store.list_sessions()
-                        if s.endpoint == params.get("endpoint")
-                    ),
-                    None,
-                )
-                return {"name": matching.name if matching else None}
-            if method == "session.connection":
+                endpoint = session.endpoint
+            manager._control_client().keep_alive_assignment(endpoint)
+            return {"continue": True}
+        if method in {"session.connection", "session.connection.refresh"}:
+            with lock:
+                if self._shutdown_requested:
+                    raise api_error(
+                        "CONTROLLER_STOPPING",
+                        "Controller is stopping",
+                        exit_code=ExitCode.UNAVAILABLE,
+                        retryable=False,
+                        suggested_action="wait_for_controller_exit",
+                    )
                 if name is None:
                     sessions = store.list_sessions()
                     if len(sessions) != 1:
@@ -299,7 +379,75 @@ class ControllerServer:
                         retryable=False,
                         suggested_action="ensure_session",
                     )
-                return session.model_dump(mode="json")
+            if method == "session.connection.refresh":
+                refreshed = manager.refresh_session_token(
+                    session.name,
+                    force=bool(params.get("force", True)),
+                )
+                return refreshed.model_dump(mode="json")
+            if token_needs_refresh(session):
+                try:
+                    session = manager.refresh_session_token(session.name, force=False)
+                except BetterColabError as error:
+                    if error.error.code == "SESSION_NOT_FOUND" or token_is_expired(
+                        session
+                    ):
+                        raise
+                    logging.warning(
+                        "Runtime token auto-refresh skipped for %s (%s)",
+                        session.name,
+                        error.error.code,
+                    )
+            return session.model_dump(mode="json")
+        with lock:
+            if self._shutdown_requested:
+                raise api_error(
+                    "CONTROLLER_STOPPING",
+                    "Controller is stopping",
+                    exit_code=ExitCode.UNAVAILABLE,
+                    retryable=False,
+                    suggested_action="wait_for_controller_exit",
+                )
+            if method == "session.ensure":
+                return manager.ensure_session(
+                    name,
+                    gpu=params.get("gpu"),
+                    tpu=params.get("tpu"),
+                    allowed_hardware=params.get("allowed_hardware"),
+                ).to_wire()
+            if method == "session.list":
+                return manager.list_sessions().to_wire()
+            if method == "session.stop":
+                return manager.stop_session(name).to_wire()
+            if method == "session.intents.list":
+                return manager.list_allocation_intents(
+                    state=params.get("state")
+                ).to_wire()
+            if method == "session.intents.reconcile":
+                return manager.reconcile_allocation_intents(
+                    name=params.get("name"),
+                    force=bool(params.get("force", False)),
+                    dry_run=bool(params.get("dry_run", False)),
+                ).to_wire()
+            if method == "session.connection.update":
+                store.update_session_connection(
+                    name,
+                    kernel_id=params["kernel_id"],
+                    jupyter_session_id=params["jupyter_session_id"],
+                    expected_endpoint=params["endpoint"],
+                    expected_generation=params["generation"],
+                )
+                return {"updated": True}
+            if method == "session.lookup_endpoint":
+                matching = next(
+                    (
+                        s
+                        for s in store.list_sessions()
+                        if s.endpoint == params.get("endpoint")
+                    ),
+                    None,
+                )
+                return {"name": matching.name if matching else None}
         raise RuntimeError("unknown session operation")
 
     def _lifecycle_for(self, profile: ProfileSpec, name: str):
@@ -475,7 +623,10 @@ class ControllerServer:
             "session.ensure",
             "session.list",
             "session.stop",
+            "session.intents.list",
+            "session.intents.reconcile",
             "session.connection",
+            "session.connection.refresh",
             "session.connection.update",
             "session.lookup_endpoint",
             "session.keep_alive",
@@ -600,6 +751,9 @@ class ControllerServer:
             "active_executions": self._coordinator._pending
             if self._coordinator is not None
             else 0,
+            "active_keep_alives": self._keep_alive.active_count
+            if self._keep_alive is not None
+            else 0,
             "instance_id": self.instance_id,
             "storage_health": "failed"
             if self.paths.failure_marker.exists()
@@ -719,6 +873,8 @@ class ControllerServer:
                 execution_timeout_seconds=timeout,
             )
             result = self._execution_result(store, record, include=[])
+        if self._keep_alive is not None:
+            self._keep_alive.touch(profile, session_name)
         self._coordinator.submit(profile, record.execution_id)
         return result
 
@@ -807,6 +963,8 @@ class ControllerServer:
                 continue_on_error=bool(params.get("continue_on_error", False)),
             )
             result = self._batch_result(store, batch)
+        if self._keep_alive is not None:
+            self._keep_alive.touch(profile, session_name)
         self._coordinator.submit_batch(profile, batch_id)
         return result
 
@@ -918,14 +1076,14 @@ class ControllerServer:
 
     def _session_status(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile_from_params(params)
+        name = self._session_name(params)
         assert self._coordinator is not None
-        return self._coordinator.session_status(
-            profile,
-            self._session_name(params),
-        ).to_wire()
+        payload = self._coordinator.session_status(profile, name).to_wire()
+        return self._with_keep_alive(profile, name, payload)
 
     async def _session_probe(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile_from_params(params)
+        name = self._session_name(params)
         timeout = params.get("timeout", 10)
         try:
             timeout_value = float(timeout)
@@ -949,10 +1107,10 @@ class ControllerServer:
         result = await asyncio.to_thread(
             self._coordinator.probe_session,
             profile,
-            self._session_name(params),
+            name,
             timeout=timeout_value,
         )
-        return result.to_wire()
+        return self._with_keep_alive(profile, name, result.to_wire())
 
     async def _acquire_session_lease(
         self,
@@ -1366,11 +1524,20 @@ class ControllerServer:
                 recovery_ids = store.reconcile_after_restart()
                 queued = store.list_queued_executions()
                 batches = store.list_active_batches()
+                sessions = store.list_sessions()
                 batch_members = {
                     execution_id
                     for batch in batches
                     for execution_id in store.list_batch_members(batch.batch_id)
                 }
+            if self._keep_alive is not None:
+                for session in sessions:
+                    self._keep_alive.ensure(
+                        profile,
+                        session.name,
+                        session.endpoint,
+                        session.generation,
+                    )
             for batch in batches:
                 self._coordinator.submit_batch(profile, batch.batch_id)
             for execution_id in recovery_ids:
@@ -1452,6 +1619,36 @@ class ControllerServer:
         return sorted(affected)
 
 
+def _configure_controller_logging() -> None:
+    """Configure redacted stderr logging for the detached controller process."""
+    from colab_cli.common import _CredentialRedactionFilter
+
+    level_name = os.environ.get("BETTER_COLAB_LOG_LEVEL", "DEBUG").upper()
+    level = getattr(logging, level_name, logging.DEBUG)
+    if not isinstance(level, int):
+        level = logging.DEBUG
+
+    root = logging.getLogger()
+    root.setLevel(logging.WARNING)
+    logging.getLogger("better_colab").setLevel(level)
+    logging.getLogger("colab_cli").setLevel(level)
+    for noisy_logger in ("urllib3", "requests", "websocket", "google.auth"):
+        logging.getLogger(noisy_logger).setLevel(logging.WARNING)
+
+    has_handler = any(
+        getattr(handler, "_better_colab_controller_handler", False)
+        for handler in root.handlers
+    )
+    if not has_handler:
+        stream_handler = logging.StreamHandler(sys.stderr)
+        stream_handler._better_colab_controller_handler = True
+        stream_handler.addFilter(_CredentialRedactionFilter())
+        stream_handler.setFormatter(
+            logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")
+        )
+        root.addHandler(stream_handler)
+
+
 async def _serve(paths: StatePaths) -> None:
     server = ControllerServer(paths=paths, exit_on_deadline=True)
     loop = asyncio.get_running_loop()
@@ -1477,6 +1674,7 @@ def main(argv: list[str] | None = None) -> int:
             state_dir=Path(args.state_dir),
             runtime_dir=Path(args.runtime_dir),
         )
+        _configure_controller_logging()
         try:
             asyncio.run(_serve(paths))
         except Exception as error:

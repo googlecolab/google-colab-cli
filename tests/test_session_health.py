@@ -200,3 +200,58 @@ def test_nonce_probe_is_serialized_cached_and_invalidated_on_close(
     assert invalidated.disconnected_at is not None
     assert invalidated.readiness_nonce is None
     assert invalidated.readiness_checked_at is None
+
+
+def test_kernel_worker_refreshes_expiring_token_and_retries_once_on_auth_error(
+    paths, profile
+):
+    from datetime import datetime, timedelta, timezone
+    from websocket import WebSocketBadStatusException
+
+    now = datetime.now(timezone.utc)
+    iso = lambda dt: dt.isoformat().replace("+00:00", "Z")  # noqa: E731
+    store = DurableStore(paths=paths, profile=profile)
+    try:
+        store.upsert_session(
+            name="training",
+            endpoint="endpoint",
+            backend_url="https://runtime.example",
+            runtime_token="expired-token",
+            hardware="CPU",
+            runtime_token_expires_at=iso(now + timedelta(minutes=2)),
+        )
+        seen_tokens = []
+        refresh_calls = []
+
+        def refresh_session(_prof, name, force):
+            refresh_calls.append((name, force))
+            new_tok = "fresh-token" if not seen_tokens else "forced-fresh-token"
+            return store.update_session_runtime_token(
+                name,
+                runtime_token=new_tok,
+                runtime_token_expires_at=iso(now + timedelta(hours=1)),
+            )
+
+        def transport_factory(session):
+            seen_tokens.append(session.runtime_token)
+            if len(seen_tokens) == 1:
+                # Simulate token still failing 403 -> triggers forced refresh + retry
+                raise WebSocketBadStatusException("Handshake status 403 Forbidden", 403)
+            return _ProbeTransport()
+
+        coordinator = ExecutionCoordinator(
+            paths=paths,
+            store_factory=store.view,
+            transport_factory=transport_factory,
+            refresh_session=refresh_session,
+        )
+        try:
+            result = coordinator.probe_session(profile, "training", timeout=1)
+        finally:
+            coordinator.close()
+
+        assert result.kernel_execution_ready is True
+        assert refresh_calls == [("training", False), ("training", True)]
+        assert seen_tokens == ["fresh-token", "forced-fresh-token"]
+    finally:
+        store.close()

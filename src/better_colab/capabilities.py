@@ -238,6 +238,79 @@ COMMANDS: tuple[CommandCapability, ...] = (
         ],
     ),
     CommandCapability(
+        name="file download",
+        summary="Stream-download a remote file or directory with optional SHA-256 verification.",
+        arguments=[
+            _arg("remote_path", "string", required=True),
+            _arg("local_path", "path", required=True),
+            _arg("session", "string"),
+            _arg("recursive", "boolean", default=False),
+            _arg("expected_sha256", "sha256", conflicts_with=["recursive"]),
+            _arg("retries", "integer", default=3),
+            _arg("timeout", "seconds", default=120),
+            _arg("skip_existing", "boolean", default=False),
+            _arg("progress", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="file ls",
+        summary="List remote files or directory entries with cursor pagination.",
+        arguments=[
+            _arg("path", "string", default="content"),
+            _arg("session", "string"),
+            _arg("cursor", "cursor"),
+            _arg("limit", "integer", default=DEFAULT_NOTEBOOK_CELL_LIMIT),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="file mkdir",
+        summary="Create a remote directory (including missing parents).",
+        arguments=[
+            _arg("path", "string", required=True),
+            _arg("session", "string"),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="file rm",
+        summary="Remove a remote file or directory.",
+        arguments=[
+            _arg("path", "string", required=True),
+            _arg("session", "string"),
+            _arg("recursive", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="file stat",
+        summary="Inspect remote file or directory metadata.",
+        arguments=[
+            _arg("path", "string", required=True),
+            _arg("session", "string"),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="file upload",
+        summary="Upload a local file or directory to a durable session.",
+        arguments=[
+            _arg("local_path", "path", required=True),
+            _arg("remote_path", "string", required=True),
+            _arg("session", "string"),
+            _arg("recursive", "boolean", default=False),
+            _arg("retries", "integer", default=3),
+            _arg("timeout", "seconds", default=120),
+            _arg("chunk_mb", "integer", default=8),
+            _arg("skip_existing", "boolean", default=False, conflicts_with=["compress"]),
+            _arg("concurrency", "integer", default=1),
+            _arg("compress", "boolean", default=False, conflicts_with=["skip_existing"]),
+            _arg("progress", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
         name="notebook cell",
         summary="Inspect one path-namespaced cell with source.",
         arguments=[
@@ -285,7 +358,29 @@ COMMANDS: tuple[CommandCapability, ...] = (
         arguments=[
             _arg("name", "string", required=True),
             _arg("gpu", "string", conflicts_with=["tpu"]),
-            _arg("tpu", "string", conflicts_with=["gpu"]),
+            _arg("tpu", "string", conflicts_with=["gpu", "gpu_fallback"]),
+            _arg("gpu_fallback", "string", repeatable=True, conflicts_with=["tpu"]),
+            _arg("retries", "integer", default=0),
+            _arg("backoff", "seconds", default=5),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="session intents list",
+        summary="List durable allocation intents in the active profile.",
+        arguments=[
+            _arg("state", "string"),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="session intents reconcile",
+        summary="Verify remote assignments and clear stale ambiguous allocation intents.",
+        arguments=[
+            _arg("name", "string"),
+            _arg("dry_run", "boolean", default=False),
+            _arg("force", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
         ],
     ),
     CommandCapability(
@@ -296,7 +391,10 @@ COMMANDS: tuple[CommandCapability, ...] = (
     CommandCapability(
         name="session probe",
         summary="Perform a nonce-verified kernel readiness probe.",
-        arguments=[_arg("name", "string", required=True)],
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("timeout", "seconds", default=10),
+        ],
     ),
     CommandCapability(
         name="session status",

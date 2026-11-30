@@ -1,3 +1,4 @@
+import logging
 import os
 import socket
 import stat
@@ -9,7 +10,7 @@ import filelock
 import pytest
 
 from better_colab import BetterColabError, ExecutionState
-from better_colab.controller import ControllerServer
+from better_colab.controller import ControllerServer, _configure_controller_logging
 from better_colab.controller_client import ControllerClient
 from better_colab.controller_protocol import encode_frame, recv_frame
 from better_colab.storage import DurableStore, ProfileSpec, StatePaths
@@ -332,3 +333,47 @@ def test_controller_stays_alive_until_explicit_stop(controller_client):
 
     assert second["pid"] == first["pid"]
     assert os.kill(first["pid"], 0) is None
+
+
+def test_configure_controller_logging_is_idempotent_writes_stderr_and_redacts(
+    monkeypatch, capsys
+):
+    root = logging.getLogger()
+    better_logger = logging.getLogger("better_colab")
+    colab_logger = logging.getLogger("colab_cli")
+    prev_root_level = root.level
+    prev_better_level = better_logger.level
+    prev_colab_level = colab_logger.level
+    canary = "CANARY-ctrl-secret-777"
+
+    monkeypatch.setenv("BETTER_COLAB_LOG_LEVEL", "DEBUG")
+    try:
+        _configure_controller_logging()
+        _configure_controller_logging()
+
+        handlers = [
+            handler
+            for handler in root.handlers
+            if getattr(handler, "_better_colab_controller_handler", False)
+        ]
+        assert len(handlers) == 1
+
+        logging.getLogger("better_colab.test").warning(
+            "Authorization: Bearer %s", canary
+        )
+        logging.getLogger("colab_cli.test").debug("access_token=%s", canary)
+        handlers[0].flush()
+
+        captured = capsys.readouterr()
+        assert "better_colab.test" in captured.err
+        assert "colab_cli.test" in captured.err
+        assert canary not in captured.err
+        assert "<redacted>" in captured.err
+    finally:
+        for handler in list(root.handlers):
+            if getattr(handler, "_better_colab_controller_handler", False):
+                root.removeHandler(handler)
+                handler.close()
+        root.setLevel(prev_root_level)
+        better_logger.setLevel(prev_better_level)
+        colab_logger.setLevel(prev_colab_level)

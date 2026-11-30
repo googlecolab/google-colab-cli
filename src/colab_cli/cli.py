@@ -105,6 +105,7 @@ def create_app(
             "doctor",
             "drive-auth",
             "execution",
+            "file",
             "notebook",
             "session",
             "sessions",

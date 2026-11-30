@@ -1,6 +1,9 @@
 """Public synchronous API for the unofficial Better Colab client."""
 
 __all__ = [
+    "AllocationIntentListResult",
+    "AllocationIntentReconcileResult",
+    "AllocationIntentSummary",
     "ArgumentSpec",
     "Artifact",
     "BatchResult",
@@ -24,6 +27,11 @@ __all__ = [
     "ExecutionTransitionSummary",
     "ExecutionWaitResult",
     "ExitCode",
+    "FileDeleteResult",
+    "FileEntry",
+    "FileListResult",
+    "FileStatResult",
+    "FileTransferResult",
     "HealthResult",
     "Limits",
     "NotebookCell",

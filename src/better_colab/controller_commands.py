@@ -47,6 +47,8 @@ def _render_status(result: ControllerStatus) -> None:
     typer.echo(f"Controller: running (pid {result.pid})")
     typer.echo(f"Protocol: {result.protocol_version}")
     typer.echo(f"Active executions: {result.active_executions}")
+    if result.active_keep_alives is not None:
+        typer.echo(f"Active keep-alives: {result.active_keep_alives}")
 
 
 def _render_stop(result: ControllerStopResult) -> None:
