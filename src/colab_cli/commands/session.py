@@ -390,6 +390,7 @@ def stop(
 
 def register(app: typer.Typer):
     app.command()(new)
+    app.command(name="start", hidden=True)(new)
     app.command(name="sessions")(sessions_command)
     app.command(name="restart-kernel")(restart_kernel)
     app.command()(status)
