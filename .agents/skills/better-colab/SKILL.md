@@ -5,20 +5,13 @@ description: Operate durable Colab sessions for remote execution, detached jobs,
 
 # Better Colab
 
-`better-colab` writes one JSON object to stdout; diagnostics use stderr.
+`better-colab` writes one JSON object to stdout; progress and logs use stderr.
 
 ## Discover and verify
-
-Start with:
 
 ```sh
 better-colab doctor --format json
 better-colab capabilities --format json
-```
-
-For uncertain syntax:
-
-```sh
 better-colab capabilities execution.start --format json
 ```
 
@@ -26,80 +19,58 @@ Read `ok`, then `result` or error fields.
 
 ## Allocate explicitly
 
-Choose a stable name:
-
 ```sh
 better-colab session ensure NAME --format json
 ```
 
-Only `session ensure` allocates. Add `--gpu GPU` or `--tpu TPU` when requested.
-Use `session status NAME` for stored state and `session probe NAME` for live
-readiness.
+Only `session ensure` allocates (`--gpu`/`--tpu`, `--gpu-fallback`, `--retries`, `--backoff`). Controller timers keep alive and refresh tokens automatically; never poll keep-alive manually. Use `session status`/`probe`, and `session intents list|reconcile` if `ambiguous`.
 
 ## Execute safely
-
-Attached:
 
 ```sh
 better-colab execution start --session NAME --file PATH \
   --idempotency-key KEY --format json
 ```
 
-Code may use stdin. Retry identical input with its stable key; changed input
-produces `IDEMPOTENCY_CONFLICT`.
-
-For long work, add `--detach`, record `result.execution_id`, then:
+Retry identical stdin/file with its stable key; changed input yields `IDEMPOTENCY_CONFLICT`. For long work, add `--detach`, record `result.execution_id`, then:
 
 ```sh
 better-colab execution wait EXECUTION_ID --timeout 60 \
   --max-bytes 65536 --format json
 ```
 
-exit 124 (`wait_timed_out:true`) only observes; repeat without cancelling.
-`finished` succeeds. `error`, `interrupted`, `timed_out`, and `unknown` do not.
-Never replay `unknown`. For exceptions, retain output and inspect:
+exit 124 (`wait_timed_out:true`) only observes; repeat without cancelling. `finished` succeeds; `error`, `interrupted`, `timed_out`, and `unknown` do not. Never replay `unknown`. For tracebacks:
 
 ```sh
 better-colab execution status EXECUTION_ID --include traceback --format json
 ```
 
-New source needs a new key.
-
-`wait` includes its first page at `result.output`: when
-`result.output.has_more` is true, pass `result.output.next_cursor` unchanged.
-Later pages use `result.has_more` and `result.next_cursor`:
+New source needs a new key. `wait` puts page 1 at `result.output`; if `result.output.has_more` is true, pass `result.output.next_cursor`, then `result.has_more` / `result.next_cursor` to:
 
 ```sh
 better-colab execution output EXECUTION_ID --cursor CURSOR \
   --max-bytes 65536 --format json
 ```
 
-Repeat until false; never derive opaque cursors. Artifacts are at
-`result.output.events[].artifact` after wait and `result.events[].artifact`
-later. Paths are local immutable files retained after stop. Match
-`sha256sum PATH` (Linux) or `shasum -a 256 PATH` (macOS) to `sha256:<hex>`
-before reading or copying.
-Use `execution cancel EXECUTION_ID` only when intended.
+Never derive cursors. Artifacts at `result.output.events[].artifact` (wait) and `result.events[].artifact` (output) are immutable local files; match `sha256sum PATH` (`shasum -a 256 PATH` macOS) to `sha256:<hex>`. Cancel only with `execution cancel EXECUTION_ID`.
 
-## Guard notebook cells
+## Files and guarded notebooks
 
-Notebook and source paths are local. Inspect first:
+Notebook and source paths are local; manage VM files via `better-colab file ls|stat|mkdir|upload|download|rm --session NAME` (`--recursive`, `--expected-sha256`, `--retries`, `--chunk-mb`, `--skip-existing`, `--concurrency`, `--compress`, `--progress`). Inspect cells first:
 
 ```sh
 better-colab notebook cells NOTEBOOK --format json
 better-colab notebook cell NOTEBOOK --cell-id ID --format json
 ```
 
-The list exposes `result.notebook_sha256` and `result.cells[].source_sha256`;
-one cell exposes `result.source_sha256`. IDs are path-scoped; never infer one
-or select a duplicate. For missing IDs:
+List exposes `result.notebook_sha256` and `result.cells[].source_sha256`; single cell exposes `result.source_sha256`. IDs are path-scoped; never infer or pick duplicates. Add missing IDs:
 
 ```sh
 better-colab notebook ids assign NOTEBOOK \
   --expected-notebook-sha256 NOTEBOOK_HASH --format json
 ```
 
-Execute exactly the inspected cell:
+Execute with source guard:
 
 ```sh
 better-colab execution start --session NAME --notebook NOTEBOOK \
@@ -107,40 +78,32 @@ better-colab execution start --session NAME --notebook NOTEBOOK \
   --idempotency-key KEY --format json
 ```
 
-For edits, always preserve the inspected source guard:
+Edit with guard:
 
 ```sh
 better-colab notebook update NOTEBOOK --cell-id ID \
   --file SOURCE --expected-sha256 SOURCE_HASH --format json
 ```
 
-On conflict, re-inspect. After an edit, re-inspect and use the new hash.
-Writeback is never implicit; use `notebook write-output EXECUTION_ID` only when
-requested for a finished/error execution with complete output and unchanged
-source.
+After conflict or edit, re-inspect for the new hash. Use `notebook write-output EXECUTION_ID` only when asked for finished/error runs with complete output and unchanged source.
 
 ## Hand off Drive consent
 
-For browser consent, launch the complete command in a new user-visible terminal:
+Run in a new user-visible terminal:
 
 ```sh
 colab drivemount -s NAME
 ```
 
-The user opens the URL, approves, and must press Enter there. Never use a
-hidden agent PTY or reconstruct a redacted prompt.
-After success, verify the mount in the same session without exposing Drive names
-or contents.
+User opens URL, approves, and must press Enter there; never use a hidden agent PTY or reconstruct redacted prompts. Verify the mount in-session without exposing Drive names or contents.
 
 ## Finish and recover
 
-Observe or cancel outstanding work before release:
+Check `session list --remote --format json` (`tracked_session_name`) before release:
 
 ```sh
 better-colab session stop NAME --format json
 better-colab session list --format json
 ```
 
-Confirm absence. Keep records/artifacts; `execution prune` is dry-run unless
-confirmed. Follow retryable errors' `suggested_action`; preserve a key only
-for the same request.
+Confirm absence; `execution prune` is dry-run without `--confirm`. Follow `suggested_action` on retryable errors; reuse keys only for identical inputs.

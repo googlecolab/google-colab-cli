@@ -1,7 +1,7 @@
 ---
 title: Local controller and startup election
 version: 0.1.0
-last_updated: 2026-10-03
+last_updated: 2026-11-30
 ---
 
 # Local controller and startup election
@@ -42,11 +42,12 @@ without waiting for its body. Requests contain `protocol_version`,
 request ID and contain either `result` or a stable error. A mismatch never
 causes automatic controller replacement.
 
-Internal protocol 2 covers profile/session lifecycle, private connection lookup
-and identity updates, compatibility endpoint lookup, keep-alive scheduling,
-execution and batch operations, pruning, notebook writeback, conditions, and
-shutdown. Public JSON remains schema 1. Version skew is a conflict; clients
-never replace an incompatible controller or fall back to SQL.
+Internal protocol 2 covers profile/session lifecycle, allocation-intent
+listing/reconciliation, private connection lookup and token refresh
+(`session.connection.refresh`), compatibility endpoint lookup, keep-alive
+scheduling, execution and batch operations, pruning, notebook writeback,
+conditions, and shutdown. Public JSON remains schema 1. Version skew is a
+conflict; clients never replace an incompatible controller or fall back to SQL.
 
 The controller opens one long-lived SQLite connection in EXCLUSIVE/WAL/FULL
 mode. Immutable profile views and worker views share that connection and one
@@ -65,9 +66,20 @@ storage lock, and revalidate metadata before committing. Pruning conflicts
 with a pinned execution.
 
 Handshake/status uses process-owned identity and scheduling counters rather
-than SQLite. It includes an instance UUID and storage health. The active-work
-count in status is the in-memory scheduling count; the normal-stop guard checks
-durable active work as well.
+than SQLite. It includes an instance UUID, `storage_health`, and
+`active_keep_alives`. The active-work count in status is the in-memory
+scheduling count; the normal-stop guard checks durable active work as well.
+
+The controller also owns in-process `KeepAliveManager` asyncio timers for every
+active durable session. Timers are armed automatically on `session.ensure` and
+controller restart reconciliation, ping TFE in worker threads without holding
+storage or session-lifecycle locks, proactively refresh expiring runtime proxy
+tokens before their 60-minute TTL without holding locks, refresh idle deadlines
+on durable execution or batch submission, and are cancelled cleanly on session
+stop or controller shutdown. Kernel workers also refresh expiring or 401/403-rejected
+proxy tokens transparently across reconnects. Legacy `session.keep_alive` RPC
+requests validate session identity under the lifecycle lock and release it
+before pinging.
 
 ## Waits
 

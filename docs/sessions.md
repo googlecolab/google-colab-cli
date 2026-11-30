@@ -1,7 +1,7 @@
 ---
 title: Session management
 version: 0.1.0
-last_updated: 2026-10-03
+last_updated: 2026-11-30
 ---
 
 # Session management (`new`, `status`, `stop`, `sessions`)
@@ -36,6 +36,49 @@ that were never adopted into the durable profile are not imported implicitly.
 The grouped `session ensure|list|status|probe|stop` commands remain the
 canonical machine-facing interface. The optional `colab` executable retains
 the upstream `sessions.json` and server-synchronization behavior.
+
+When `ensure_session` captures an error from `control.assign`:
+
+- Before calling `assign`, `SessionManager` snapshots active remote endpoints
+  (reusing reconciliation assignments when present). On retryable capacity or
+  transport errors (`HTTP 429/502/503/504`, `Timeout`, `ConnectionError`), it
+  waits briefly and re-lists assignments. If no new assignment matching the
+  requested `(variant, accelerator)` appeared, the `allocation_intent` is
+  released cleanly (so the session name is not wedged) and `GPU_CAPACITY_UNAVAILABLE`
+  (HTTP 503) or `ALLOCATION_RETRYABLE_FAILED` (`retryable: true`) is returned
+  with redacted `details`. Only if a matching new remote endpoint appeared or the
+  post-check failed does the intent become `ambiguous` with `ALLOCATION_UNCERTAIN`
+  (`retryable: false`).
+- `better-colab session ensure` also accepts `--gpu-fallback`, `--retries`, and
+  `--backoff` to retry capacity rejections client-side without retrying
+  `ALLOCATION_UNCERTAIN`.
+- `better-colab session intents list|reconcile` inspects and clears stale
+  `ambiguous` allocation intents after verifying no untracked matching remote
+  assignment exists (or with `--force`).
+- `better-colab session list --remote` performs a passive, non-autostarting
+  lookup against a running controller socket (when present) to populate
+  `tracked_session_name: str | null` alongside `accelerator`, `hardware`,
+  `variant`, and `machine_shape`, while preserving emergency operation when local
+  state is unusable or broken.
+- The detached controller configures redacted stderr logging (written to
+  `controller.log`, defaulting to `DEBUG` for `better_colab` and `colab_cli` and
+  controllable via `BETTER_COLAB_LOG_LEVEL`).
+
+## Runtime proxy token tracking & refresh
+
+Colab issues short-lived runtime proxy tokens (`tokenExpiresInSeconds = 3600`).
+`BetterColab` tracks `runtime_token_expires_at` in SQLite (schema v5) and rotates
+the token and `backend_url` automatically before expiry via:
+
+- `SessionManager._reconcile_sessions` from fresh `GET /tun/m/assignments` responses;
+- controller `KeepAliveManager` periodic timer ticks (using `GET /tun/m/runtime-proxy-token`);
+- on-demand auto-refresh inside `session.connection` (and explicit
+  `session.connection.refresh` RPCs);
+- single forced refresh + retry on HTTP 401/403 inside `ContentsClient` file
+  operations and `_KernelWorker._ensure_transport` kernel reconnects.
+
+`SessionHealthResult` (`session status` / `session probe`) reports non-secret
+`runtime_token_expires_at` alongside keep-alive state without exposing tokens.
 
 ## Runtime Parameters
 
@@ -131,20 +174,42 @@ To prevent Colab VMs from being deleted due to idle timeouts (standard is ~90 mi
 - **Shared vs. exclusive**: Each store owns a `filelock.ReadWriteLock` bound to a sidecar file (`<path>.lock`). Reads acquire `read_lock()` (shared — multiple concurrent readers allowed) and writes acquire `write_lock()` (exclusive). This preserves the `LOCK_SH`/`LOCK_EX` distinction of the previous `fcntl` implementation.
 - **`is_singleton=False`**: The `ReadWriteLock` is created with `is_singleton=False`. With `filelock`'s default (`True`), two `ReadWriteLock` objects for the same path *within a single process* are deduplicated into one reentrant lock; its reentrancy guard then raises `RuntimeError` when two threads each construct their own `StateStore` and contend for the write lock. Disabling the singleton registry makes each store's lock independent so they serialize via the underlying file lock instead.
 
-## Controller lifecycle ownership
+## Controller lifecycle ownership & automatic keep-alive timers
 
 Foreground clients request lifecycle RPCs. Per-profile/name locks serialize
 allocation, stopping, and execution admission while different sessions may
 progress concurrently. Before an allocation, the controller persists requested
 hardware, a stable notebook UUID, and a new generation. It records the returned
-endpoint before pinging or spawning a helper. Losing a socket reply does not
-cancel the allocation task. Ambiguous allocation remains recorded and never
-automatically allocates another VM; failed cleanup is an explicit conflict.
-Identity updates and deletion check the expected endpoint and generation.
+endpoint before pinging. Losing a socket reply does not cancel the allocation
+task. Ambiguous allocation remains recorded and never automatically allocates
+another VM; failed cleanup is an explicit conflict. Identity updates and
+deletion check the expected endpoint and generation.
 
-Detached helpers are scheduling-only RPC clients. They carry endpoint and
-generation, stop after three consecutive failures, never start a controller,
-and never open SQLite or load credentials. The controller validates identity
-and performs the ping. OAuth consent is prepared in the foreground terminal;
-controller credential loading explicitly forbids interactive consent. RPC
-requests never carry control-plane credentials.
+For durable Better Colab sessions, keep-alive is owned directly by the
+controller via `KeepAliveManager` (`better_colab.keep_alive`) rather than
+spawning per-session subprocess helpers or UUID log files:
+
+- **Automatic scheduling & restart recovery:** `SessionManager.ensure_session`,
+  `_reconcile_sessions`, and controller startup (`_reconcile_and_resume`) arm
+  one asyncio timer per active `(profile, session)` at the configured interval
+  (default `60s`, overridable with `BETTER_COLAB_KEEP_ALIVE_INTERVAL >= 1s`).
+- **Lock-free pinging:** Each tick verifies the `(endpoint, generation)` tuple
+  in SQLite briefly, then runs `keep_alive_assignment` in a worker thread
+  **without** holding `_lifecycle_for` or the database lock. Legacy
+  `session.keep_alive` RPC callers also release `_lifecycle_for` before making
+  their network ping.
+- **Backoff, safety cap, and 4xx stop:** Successful pings record
+  `keep_alive_last_at` and clear errors. Transient network/5xx failures keep the
+  timer active with capped exponential backoff (`<= 300s`) and sanitized error
+  codes (never raw URLs/tokens). Two consecutive 4xx/auth errors stop the timer.
+  A 24-hour idle safety cap stops untouched timers (`MAX_DURATION_REACHED`) and
+  is refreshed whenever `ensure_session` or durable `execution.start` /
+  `execution.batch.start` runs.
+- **Observability:** `session status` and `session probe` include optional
+  `keep_alive_active`, `keep_alive_interval_seconds`, `keep_alive_last_at`, and
+  `keep_alive_error` fields; `controller status` reports `active_keep_alives`.
+- **Legacy compatibility:** On stop or pruning, `session.keep_alive_pid` (from
+  older helpers) is still terminated cleanly if present, and `better_colab.keep_alive`
+  retains its module CLI for older helpers during upgrades. Standalone `colab`
+  compatibility sessions continue using the detached `keep-alive` helper
+  documented above.

@@ -1,7 +1,7 @@
 ---
 title: JSON v1 and typed Python API
 version: 0.1.0
-last_updated: 2026-10-04
+last_updated: 2026-11-30
 ---
 
 # JSON v1 and typed API
@@ -56,7 +56,10 @@ return `SessionHealthResult`. The matching `better-colab session status|probe`
 commands use the same model. Unlike optional fields elsewhere in compact JSON,
 the following are always serialized: `controller_alive`, `backend_alive`,
 `kernel_connected`, `kernel_execution_ready`, `kernel_probe_at`,
-`kernel_probe_latency_ms`, and `kernel_probe_error`.
+`kernel_probe_latency_ms`, and `kernel_probe_error`. Controller-owned keep-alive
+metadata (`keep_alive_active`, `keep_alive_interval_seconds`,
+`keep_alive_last_at`, `keep_alive_error`) and non-secret `runtime_token_expires_at`
+are included when tracked. `ControllerStatus` also reports `active_keep_alives`.
 
 ## Flat-command migration
 
@@ -120,11 +123,29 @@ skew without replacing a live controller or falling back to local SQL.
 of database access. Private connection credentials never enter public models.
 
 The typed client provides `list_remote_sessions()` returning
-`RemoteSessionListResult`, `stop_remote_endpoint(endpoint)` returning
-`RemoteSessionStopResult`, `controller_check_state()` returning
+`RemoteSessionListResult` (each `RemoteAssignment` includes mandatory
+`tracked_session_name: str | null` alongside `accelerator`, `hardware`,
+`variant`, and `machine_shape`), `stop_remote_endpoint(endpoint)` returning
+`RemoteSessionStopResult`, `list_allocation_intents()` /
+`reconcile_allocation_intents()`, `controller_check_state()` returning
 `StateCheckResult`, and `controller_recover(output_dir)` returning
 `StateRecoveryResult`. Remote cleanup bypasses local state and controller
-startup. Successful endpoint stop always serializes
+startup (correlating tracked session names passively only if a controller socket
+already exists). Successful endpoint stop always serializes
 `local_bookkeeping_updated=false`. Offline recovery always serializes
 `promoted=false` and `lost_history_restored=false`; its rows are quarantined
 candidates. See [recovery.md](recovery.md) for ownership and evidence rules.
+
+## First-class remote file models
+
+`BetterColabClient` exposes `file_ls`, `file_stat`, `file_mkdir`, `file_upload`,
+`file_download`, and `file_rm`, returning `FileListResult`, `FileStatResult`,
+`FileTransferResult` (with optional `files_skipped` and `bytes_skipped` when
+`--skip-existing` skips transfers), and `FileDeleteResult`. Directory listings
+share the same opaque cursor pagination and 100-item ceiling; file transfers
+use a persistent pooled `requests.Session`, automatically refresh expired
+runtime tokens once on HTTP 401/403, retry transient failures safely, attach
+redacted diagnostic `details` on failure, verify size and optional
+`expected_sha256` before atomic replacement, and reject traversal entry names
+(`UNSAFE_REMOTE_PATH`) or local symlinks (`UNSAFE_LOCAL_SYMLINK`). See
+[files.md](files.md).

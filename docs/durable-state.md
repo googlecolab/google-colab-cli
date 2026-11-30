@@ -1,7 +1,7 @@
 ---
 title: Durable SQLite state
 version: 0.1.0
-last_updated: 2026-10-03
+last_updated: 2026-11-30
 ---
 
 # Durable SQLite state
@@ -9,7 +9,7 @@ last_updated: 2026-10-03
 Better Colab's authoritative local state is
 `${XDG_STATE_HOME:-~/.local/state}/better-colab/controller.sqlite3`. The
 controller exclusively owns one connection using WAL, foreign keys, a 5000 ms busy timeout, `synchronous=FULL`,
-explicit `BEGIN IMMEDIATE` transactions, and `PRAGMA user_version=4`.
+explicit `BEGIN IMMEDIATE` transactions, and `PRAGMA user_version=5`.
 
 The database and payload files are mode `0600`. Better Colab's state, artifact,
 source, output, and runtime directories are mode `0700`. The fallback Unix
@@ -34,9 +34,11 @@ Migration 2 adds the requested execution-timeout duration, persisted interrupt
 terminal intent, and validated execute-reply status. New databases apply the
 same ordered migrations as existing databases rather than maintaining a
 separate creation schema. Migration 3 adds the execution-local text-spool
-path, committed byte count, SHA-256, and finalization timestamp. Migration 4
-adds session generations and allocation intents with stable notebook UUIDs,
-requested hardware, returned endpoints, and allocation/cleanup state.
+path, committed byte count, SHA-256, and finalization timestamp. Migration 4 adds session generations and allocation intents with stable notebook UUIDs,
+requested hardware, returned endpoints, and allocation/cleanup state. Migration 5
+adds `runtime_token_expires_at` on `sessions` so controller keep-alive,
+reconciliation, connection lookups, and file/kernel retry paths can refresh
+short-lived proxy tokens before or upon HTTP 401/403 expiry.
 
 Session deletion does not own or cascade execution history. Execution pruning
 does cascade its journal, output index, batch membership, and artifact

@@ -1,7 +1,7 @@
 ---
 title: Testing and verification
 version: 0.1.0
-last_updated: 2026-10-04
+last_updated: 2026-11-30
 ---
 
 # Testing and verification
@@ -351,3 +351,79 @@ file-descriptor close and an external journal-mode change. A plain external
 reader did not reproduce it. The protected owner rejects that external mode
 change after directory setup. Mechanism and falsification evidence are in
 [the investigation record](../debug/controller-storage-ownership-20261004/README.md).
+
+## First-class file surface and keep-alive timer verification (2026-11-30)
+
+The deterministic suite passed **605 tests and 5 subtests** on CPython 3.12.13
+(run with `TMPDIR=/tmp` to stay within Unix-domain socket path limits), alongside
+`ruff check .` and `python tools/package_plugin.py check`. New deterministic tests
+cover streaming 1 MiB `/files/` downloads, redirect/size/SHA-256 failure cleanup
+without clobbering existing destinations, HTTP timeouts, token-sanitized
+errors, `RemoteFileService` (`ls`, `stat`, `mkdir`, `upload`, `download`, `rm`,
+cursor paging, symlink and traversal guards), `better-colab file` CLI &
+`capabilities` parity, and `KeepAliveManager` idempotency, backoff, 4xx stop,
+idle cap refresh, restart rearming, and lock-free pinging.
+
+Live probes and end-to-end verification against disposable Colab CPU runtimes
+in isolated state directories confirmed:
+
+- `PUT /api/contents/...` with `{"type": "directory"}` creates directories, and
+  `GET /files/<path>?authuser=0&colab-runtime-proxy-token=...&download=1` with
+  `allow_redirects=False` streams raw bytes with exact SHA-256 parity for a
+  20,971,520-byte file.
+- An earlier live `file mkdir content/test_sync/nested` run surfaced that
+  Jupyter returns HTTP 500 (not 404) when intermediate parents are missing;
+  `_ensure_remote_dir` was updated to create missing parents top-down (with an
+  `ensured` set during recursive uploads).
+- The full live scenario (`BETTER_COLAB_KEEP_ALIVE_INTERVAL=10`) confirmed
+  controller-owned keep-alive timers without spawning helper subprocesses or
+  `keep-alive-*.log` files, automatic timer rearming and live TFE ping
+  progression across `controller stop` / `controller start`, nested `file mkdir`,
+  20 MiB chunked upload (`chunks=3`), `file stat`, cursor-paged `file ls`,
+  streaming 20 MiB `file download --expected-sha256` verification and mismatch
+  rejection (`CHECKSUM_MISMATCH`), recursive `file upload`/`download`/`rm`, and
+  verified remote cleanup with zero leaked test endpoints.
+
+## Proxy token refresh, resilient transfers, and capacity handling verification (2026-11-30)
+
+The deterministic suite passed **633 passed, 5 subtests passed** (`TMPDIR=/tmp uv run pytest tests/ -q`),
+alongside `uv run ruff check .` (all checks passed) and
+`uv run python tools/package_plugin.py check` (plugin packages synchronized;
+`.agents/skills/better-colab/SKILL.md` is 3,939 bytes, within the 4,096-byte budget).
+
+Live probes against a disposable Colab CPU VM observed:
+
+- **Token minting:** Both
+  `GET /tun/m/runtime-proxy-token?endpoint=<ep>&port=8080` (`X-Colab-Tunnel: Google`)
+  and `GET /tun/m/assignments` return fresh 3600s proxy tokens with `url` that
+  authenticate `/api/contents/` immediately (HTTP 200).
+- **Upload protocol & throughput:** `PUT /files` returned HTTP 405 and
+  `PUT /api/contents` with `Content-Encoding: gzip` returned HTTP 500. Persistent
+  `requests.Session` HTTP keep-alive pooling improved chunked `PUT /api/contents`
+  throughput over bare `requests.request`: 4 MiB chunks rose from 1.63 to
+  2.48 MiB/s, 8 MiB chunks from 2.58 to 3.46 MiB/s, and 24 MiB chunks reached
+  3.81 MiB/s (HTTP 200 OK up to 32 MiB binary chunks). Multi-file 4×2 MiB
+  concurrent uploads measured 1.91 MiB/s (`workers=1`), 3.43 MiB/s
+  (`workers=2`), and 0.95 MiB/s (`workers=4`).
+
+End-to-end live verification against a disposable Colab CPU runtime in isolated
+state/runtime/config directories passed all checks and verified zero leaked
+assignments on cleanup:
+
+- `session ensure` and `session status` (`runtime_token_expires_at` present;
+  neither `runtime_token` nor `backend_url` exposed).
+- `session list --remote` correlation (`tracked_session_name`, `accelerator`,
+  `hardware`, `variant`, and `machine_shape`).
+- Forced proxy token rotation via controller refresh followed by `file ls` and
+  `session probe` execution readiness.
+- 9 MiB upload (`--chunk-mb 4 --progress --format=json`, `chunks=3`, exact
+  SHA-256, single-line JSON stdout and secret-free stderr progress), followed by
+  `--skip-existing` (`files_skipped=1, files_transferred=0`).
+- `--compress --recursive` directory upload + kernel extraction +
+  `file download --expected-sha256` byte parity + staging archive removal.
+- Flat wrapper `upload`/`download` JSON parity plus `REMOTE_FILE_NOT_FOUND` (404)
+  and `DOWNLOAD_FAILED` redacted timeout `details` (`error_type`, `elapsed_s`,
+  `attempts`, zero secret leaks).
+- `session intents list` (`ready` / `--state ambiguous`) and
+  `session intents reconcile --dry-run`, followed by `session stop`, `released`
+  intent verification, `controller stop`, and empty remote assignment check.

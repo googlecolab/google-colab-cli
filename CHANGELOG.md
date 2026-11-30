@@ -28,9 +28,52 @@ and is retained for attribution.
 - Durable file commands resolve text and JSON through one private profile
   connection RPC. Bounded 8 MiB Contents uploads support large files; `edit`
   aborts on transport failures and private response errors remain sanitized.
+- Allocation failures caught as `ALLOCATION_UNCERTAIN` now attach redacted
+  diagnostic `details` (`error_type`, `elapsed_s`, `status_code`, `reason`,
+  `validation_errors`), surface them in `session` text errors, and write
+  redacted controller diagnostics to `controller.log` (`BETTER_COLAB_LOG_LEVEL`).
+- Large file downloads now stream in 1 MiB chunks over `/files/<path>` into a
+  verified, atomically replaced temporary file instead of buffering full base64
+  JSON responses in memory; Contents API and control-plane HTTP requests now
+  enforce bounded timeouts and sanitize query-credential transport errors.
+- Controller-owned `KeepAliveManager` timers replace per-session helper
+  subprocesses and UUID log files for durable sessions, re-arm across controller
+  restarts, refresh idle limits on execution/batch starts, and run network pings
+  without holding session-lifecycle or SQLite locks (including legacy
+  `session.keep_alive` RPC callers).
+- Schema v5 (`runtime_token_expires_at`) tracks Colab's 3600s runtime proxy
+  token TTL and automatically rotates proxy tokens and URLs during session
+  reconciliation, `KeepAliveManager` ticks (`GET /tun/m/runtime-proxy-token`),
+  `session.connection` lookups (`session.connection.refresh`), `ContentsClient`
+  HTTP 401/403 retries, and `_KernelWorker` reconnects without interrupting
+  long-running sessions.
+- `ContentsClient` reuses a persistent pooled `requests.Session`, retries
+  transient transport/5xx errors safely (verifying remote `stat` sizes before
+  re-sending append chunks), attaches redacted `details` (`error_type`,
+  `status_code`, cleaned `reason`, `elapsed_s`, `chunk_index`,
+  `bytes_transferred`, `attempts`) to `FILE_OPERATION_FAILED` / `UPLOAD_FAILED` /
+  `DOWNLOAD_FAILED`, and unifies flat `better-colab ls|rm|upload|download|edit`
+  delegation onto `RemoteFileService`.
+- Clean HTTP 503 (`GPU_CAPACITY_UNAVAILABLE`) and transient assignment errors no
+  longer wedge session names as `ambiguous` when a post-failure listing check
+  confirms no new matching remote assignment was created.
 
 ### Added
 
+- First-class `better-colab file` command group (`ls`, `stat`, `mkdir`, `upload`,
+  `download`, `rm`), matching `BetterColabClient.file_*` typed methods,
+  `capabilities` entries, cursor-paged directory listings, recursive sync,
+  `--expected-sha256` download verification, plus `--retries`, `--timeout`,
+  `--chunk-mb`, `--skip-existing`, `--concurrency`, `--compress`, and stderr
+  `--progress`.
+- `better-colab session ensure --gpu-fallback/--retries/--backoff` patient GPU
+  acquisition, `better-colab session intents list|reconcile` for stale
+  ambiguous intent cleanup, `tracked_session_name` passive correlation and
+  normalized accelerator metadata on `session list --remote`, and
+  `runtime_token_expires_at` on `SessionHealthResult`.
+- Keep-alive observability fields (`keep_alive_active`,
+  `keep_alive_interval_seconds`, `keep_alive_last_at`, `keep_alive_error`) on
+  `SessionHealthResult` and `active_keep_alives` on `ControllerStatus`.
 - Emergency `session list --remote` / `sessions --remote` and
   `session stop --endpoint` / `stop --endpoint` bypass all local state and
   verify remote cleanup without claiming local bookkeeping was updated.

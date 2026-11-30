@@ -1,7 +1,7 @@
 ---
 title: Command reference
 version: 0.1.0
-last_updated: 2026-10-04
+last_updated: 2026-11-30
 ---
 
 # `better-colab` command reference
@@ -95,10 +95,17 @@ Durable sessions are named per profile. `session ensure` is the only command
 in the durable surface that allocates a runtime. See [sessions.md](sessions.md)
 and [recovery.md](recovery.md).
 
-### `session ensure NAME [--gpu GPU] [--tpu TPU]`
+### `session ensure NAME [--gpu GPU] [--tpu TPU] [--gpu-fallback LIST] [--retries N] [--backoff S]`
 
 Return the existing named session or allocate one. Accelerator names follow
-Colab (`T4`, `L4`, `G4`, `H100`, `A100`; `v5e1`, `v6e1`).
+Colab (`T4`, `L4`, `G4`, `H100`, `A100`; `v5e1`, `v6e1`). `--gpu-fallback`
+accepts comma-separated or repeated GPU names and cycles candidates when HTTP
+503 capacity rejections occur cleanly (`GPU_CAPACITY_UNAVAILABLE`).
+
+### `session intents list|reconcile`
+
+Inspect (`--state`) or reconcile (`[NAME] [--dry-run] [--force]`) unresolved
+`ambiguous` allocation intents against remote assignments.
 
 ### `session list [--remote]`
 
@@ -106,15 +113,18 @@ List durable sessions in the active profile after reconciling them against the
 authoritative assignment list. Server-absent rows are removed; a failed listing
 fails rather than reporting an empty result.
 
-`--remote` bypasses controller startup, local stores, and file logging.
-It returns allowlisted assignment metadata for emergency cleanup.
+`--remote` never starts the controller or opens local SQLite; when a controller
+is already running it passively includes `tracked_session_name` alongside
+`accelerator`, `hardware`, `variant`, and `machine_shape`.
 
 ### `session status NAME`
 
 Observe cached connection health without executing code. Always returns the
 seven health fields: `controller_alive`, `backend_alive`, `kernel_connected`,
 `kernel_execution_ready`, `kernel_probe_at`, `kernel_probe_latency_ms`,
-`kernel_probe_error`.
+`kernel_probe_error`. Also reports controller-owned keep-alive state
+(`keep_alive_active`, `keep_alive_interval_seconds`, `keep_alive_last_at`, and
+`keep_alive_error`) and non-secret `runtime_token_expires_at` when tracked.
 
 ### `session probe NAME [--timeout SECONDS]`
 
@@ -212,6 +222,21 @@ session. See [notebooks.md](notebooks.md).
 `status` observes the parent and its ordered children (exit 0). `wait` holds
 until terminal parent state or `--timeout` (exit 124). `cancel` cancels queued
 children and requests interrupt of running work.
+
+## Files
+
+First-class file commands resolve the active profile's durable session through
+the controller and run transfers in the foreground with streaming downloads and
+bounded 8 MiB chunked uploads. See [files.md](files.md).
+
+| Command | Behaviour |
+| --- | --- |
+| `file ls [PATH] [--session NAME] [--cursor C] [--limit N]` | List directory entries or file metadata, sorted directories-first, with cursor pagination (1–100 items). |
+| `file stat PATH [--session NAME]` | Inspect metadata (`type`, `size`, `last_modified`) via `content=0`. |
+| `file mkdir PATH [--session NAME]` | Create a remote directory and missing parent directories. |
+| `file upload LOCAL REMOTE [--session NAME] [--recursive] [--retries N] [--timeout S] [--chunk-mb N] [--skip-existing] [--concurrency N] [--compress] [--progress]` | Upload a file (`byte_size`, `sha256`, `chunks`) or directory tree over a pooled persistent HTTP session with safe chunk recovery and token refresh. |
+| `file download REMOTE LOCAL [--session NAME] [--recursive] [--expected-sha256 HASH] [--retries N] [--timeout S] [--skip-existing] [--progress]` | Stream-download a file (atomic replace, optional SHA-256 verification) or directory tree with retries and token refresh. |
+| `file rm PATH [--session NAME] [--recursive]` | Delete a remote file or directory (depth-first with `--recursive`). |
 
 ## Notebooks
 
