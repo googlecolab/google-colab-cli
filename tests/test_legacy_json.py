@@ -104,7 +104,7 @@ def test_flat_ls_json_returns_sorted_structured_items(mocker, mock_common_state)
         return_value=mock_common_state.store.get.return_value,
     )
     mock_common_state.store.get.return_value.name = "training"
-    contents = mocker.patch("colab_cli.commands.files.ContentsClient").return_value
+    contents = mocker.patch("better_colab.client.ContentsClient").return_value
     contents.list_dir.return_value = {
         "type": "directory",
         "content": [
@@ -178,3 +178,92 @@ def test_compat_install_json_suppresses_kernel_terminal_output(
     }
     assert "noisy installer output" not in result.stdout
     assert run_automation.call_args.kwargs["emit_output"] is False
+
+
+def test_flat_upload_download_delegate_with_redacted_details_and_refresh(
+    mock_common_state, mocker, tmp_path
+):
+    import requests
+    from colab_cli.contents import ContentsClient as RealContentsClient
+
+    local_src = tmp_path / "payload.bin"
+    local_src.write_bytes(b"hello flat")
+    local_dst = tmp_path / "out.bin"
+    canary_tok = "CANARY-FLAT-SECRET-999"
+    canary_url = "https://flat-canary.colab.dev"
+
+    conn1 = mocker.MagicMock(
+        name="training",
+        endpoint="ep-1",
+        url=canary_url,
+        token=canary_tok,
+        backend_url=canary_url,
+        runtime_token=canary_tok,
+    )
+    conn1.name = "training"
+    conn2 = mocker.MagicMock(
+        name="training",
+        endpoint="ep-1",
+        url=canary_url,
+        token="FRESH-FLAT-TOK",
+        backend_url=canary_url,
+        runtime_token="FRESH-FLAT-TOK",
+    )
+    conn2.name = "training"
+
+    mocker.patch(
+        "better_colab.client.BetterColabClient._session_connection",
+        return_value=conn1,
+    )
+    refresh_mock = mocker.patch(
+        "better_colab.client.BetterColabClient._refresh_session_connection",
+        return_value=conn2,
+    )
+
+    resp_401 = mocker.MagicMock(spec=requests.Response, status_code=401, reason="Unauthorized")
+    resp_401.raise_for_status.side_effect = requests.HTTPError("401", response=resp_401)
+    resp_ok = mocker.MagicMock(spec=requests.Response, status_code=200, reason="OK")
+    resp_ok.json.return_value = {"size": 10}
+    req_mock = mocker.patch(
+        "requests.Session.request",
+        side_effect=[resp_401, resp_ok],
+    )
+    mocker.patch("better_colab.client.ContentsClient", RealContentsClient)
+
+    up = runner.invoke(
+        better_app,
+        ["upload", "-s", "training", str(local_src), "content/payload.bin", "--format=json"],
+    )
+    assert up.exit_code == ExitCode.OK
+    assert _payload(up)["result"] == {
+        "session": "training",
+        "local_path": str(local_src),
+        "remote_path": "content/payload.bin",
+        "uploaded": True,
+    }
+    refresh_mock.assert_called_once_with("training", force=True)
+    assert req_mock.call_count == 2
+
+    # Error path returns UPLOAD_FAILED / DOWNLOAD_FAILED with redacted details
+    resp_503 = mocker.MagicMock(spec=requests.Response, status_code=503, reason=f"Unavailable token={canary_tok}")
+    resp_503.raise_for_status.side_effect = requests.HTTPError(
+        f"{canary_url}?colab-runtime-proxy-token={canary_tok}",
+        response=resp_503,
+    )
+    mocker.patch(
+        "requests.Session.request",
+        side_effect=[resp_503, resp_503, resp_503, resp_503],
+    )
+    mocker.patch("colab_cli.contents.time.sleep", lambda _s: None)
+    dl = runner.invoke(
+        better_app,
+        ["download", "-s", "training", "content/payload.bin", str(local_dst), "--format=json"],
+    )
+    assert dl.exit_code == ExitCode.UNAVAILABLE
+    err = _payload(dl)["error"]
+    assert err["code"] == "DOWNLOAD_FAILED"
+    assert err["details"]["error_type"] == "HTTPError"
+    assert err["details"]["status_code"] == 503
+    assert isinstance(err["details"]["elapsed_s"], float)
+    assert canary_tok not in dl.stdout
+    assert canary_url not in dl.stdout
