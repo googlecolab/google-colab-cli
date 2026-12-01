@@ -95,7 +95,7 @@ class State:
                 creds,
                 use_public_api=use_public,
                 settings_store=self.settings_store,
-                is_attached=lambda ep: self.store.is_attached_endpoint(ep),
+                is_attached=lambda endpoint: self.store.is_attached_endpoint(endpoint),
             )
         return self._client
 

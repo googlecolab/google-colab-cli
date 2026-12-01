@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import ast
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, create_autospec, mock_open, patch
 import pytest
 from typer.testing import CliRunner
 from colab_cli.cli import app
@@ -22,7 +22,7 @@ from colab_cli.commands.automation import (
     drive_propagation_failure_message,
 )
 from colab_cli.commands.automation import show_drive_auth_url
-from colab_cli.state import SessionState
+from colab_cli.state import SessionState, StateStore
 
 runner = CliRunner()
 
@@ -48,6 +48,8 @@ def mock_session():
 @pytest.fixture
 def mock_state(mocker, tmp_path):
     state = mocker.patch("colab_cli.common.state")
+    state.store = create_autospec(StateStore, instance=True)
+    state.store.is_attached_endpoint.return_value = False
     state.settings_store.path = str(tmp_path / "settings.json")
     return state
 
