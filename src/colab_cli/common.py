@@ -85,7 +85,7 @@ def exit_attached_runtime(name: str, attached_name: str) -> NoReturn:
 
 
 def _exit_only_attached(sessions: Mapping[str, SessionState]) -> NoReturn:
-    attached = [n for n, s in sessions.items() if s.attached is True]
+    attached = [n for n, s in sessions.items() if s.attached]
     first, *others = sorted(attached or sessions)
     also = f" (also attached: {', '.join(others)})" if others else ""
     remove = f", or remove it with `colab stop -s {shlex.quote(first)}`"
@@ -93,9 +93,28 @@ def _exit_only_attached(sessions: Mapping[str, SessionState]) -> NoReturn:
 
 
 def _is_attached_session(store: StateStore, s: SessionState) -> bool:
-    return (
-        s.attached is True or store.attached_name_for_endpoint(s.endpoint) is not None
-    )
+    return s.attached or store.attached_name_for_endpoint(s.endpoint) is not None
+
+
+def refuse_attached_session(
+    store: StateStore, name: str, session: SessionState
+) -> None:
+    """Exits if ``session`` or its runtime is attached locally.
+
+    Args:
+      store: Store holding session records.
+      name: Session name the caller tried to use.
+      session: Session record to check.
+
+    Raises:
+      typer.Exit: With code 1 if ``session`` is attached or shares an attached
+        endpoint.
+    """
+    if session.attached:
+        exit_ssh_only(name)
+    attached_name = store.attached_name_for_endpoint(session.endpoint)
+    if attached_name is not None:
+        exit_attached_runtime(name, attached_name)
 
 
 class State:
@@ -164,7 +183,7 @@ class State:
           typer.Exit: With code 1 if ``name`` is an attached session.
         """
         record = self.store.get(name)
-        if record is not None and record.attached is True:
+        if record is not None and record.attached:
             remove = f", remove it with `colab stop -s {shlex.quote(name)}`"
             exit_ssh_only(name, f"{remove}, or pick another name")
 
@@ -197,7 +216,7 @@ class State:
 
         Returns:
           The loaded ``SessionState``, or None when missing and
-          ``ignore_missing_session`` is True.
+          ``ignore_missing_session`` is set.
 
         Raises:
           typer.Exit: With code 1 if missing (and not ignored) or refused as
@@ -205,11 +224,7 @@ class State:
         """
         s = self.store.get(name)
         if s and not allow_attached:
-            if s.attached is True:
-                exit_ssh_only(name)
-            attached_name = self.store.attached_name_for_endpoint(s.endpoint)
-            if attached_name is not None:
-                exit_attached_runtime(name, attached_name)
+            refuse_attached_session(self.store, name, s)
         if s and (
             not s.token_expires_at
             or s.token_expires_at - datetime.now(timezone.utc) <= TOKEN_REFRESH_MARGIN
@@ -280,7 +295,7 @@ class State:
         Raises:
           typer.Exit: With code 1 if no eligible active sessions exist, multiple
             eligible sessions remain, or only attached sessions exist when
-            ``allow_attached`` is False.
+            ``allow_attached`` is false.
         """
         if session_name:
             return session_name

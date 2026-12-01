@@ -49,6 +49,7 @@ def mock_common_state(mocker, tmp_path):
 
     # Setup standard mocks for properties
     mock_state.store = create_autospec(StateStore, instance=True)
+    mock_state.store.get.return_value = None
     mock_state.store.is_attached_endpoint.return_value = False
     mock_state.store.attached_name_for_endpoint.return_value = None
     mock_state.settings_store.path = str(tmp_path / "settings.json")
