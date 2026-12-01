@@ -230,12 +230,7 @@ def test_bare_stop_releases_only_the_cli_runtime(real_state, mocker):
     assert real_state.store.get("att").attached is True
 
 
-@pytest.mark.parametrize("records", [(ATT,), (ATT, ATT2)], ids=["one", "two"])
-@pytest.mark.parametrize("command", PICK_COMMANDS)
-def test_only_attached_sessions_need_an_explicit_command(
-    real_state, tmp_path, monkeypatch, mocker, command, records
-):
-    monkeypatch.chdir(tmp_path)
+def _assert_only_attached_refusal(real_state, tmp_path, mocker, command, records):
     (tmp_path / "job.py").write_text("print(1)\n")
     _seed_store(real_state, mocker, records, ())
     contents = mocker.patch("colab_cli.contents.requests.request", autospec=True)
@@ -249,6 +244,29 @@ def test_only_attached_sessions_need_an_explicit_command(
     assert "colab stop -s att" in result.output
     _assert_no_kernel_or_contents_request(real_state, contents)
     assert (tmp_path / "sessions.json").read_bytes() == before
+    return result.output
+
+
+@pytest.mark.parametrize("command", PICK_COMMANDS)
+def test_single_attached_session_needs_explicit_command(
+    real_state, tmp_path, monkeypatch, mocker, command
+):
+    monkeypatch.chdir(tmp_path)
+    output = _assert_only_attached_refusal(
+        real_state, tmp_path, mocker, command, (ATT,)
+    )
+    assert "also attached" not in output
+
+
+@pytest.mark.parametrize("command", PICK_COMMANDS)
+def test_multiple_attached_sessions_need_explicit_command(
+    real_state, tmp_path, monkeypatch, mocker, command
+):
+    monkeypatch.chdir(tmp_path)
+    output = _assert_only_attached_refusal(
+        real_state, tmp_path, mocker, command, (ATT, ATT2)
+    )
+    assert "(also attached: att2)" in output
 
 
 def test_stale_cli_and_attached_session_need_explicit_command(real_state, mocker):
@@ -273,17 +291,19 @@ def test_bare_ssh_with_cli_and_attached_is_ambiguous(real_state, mocker):
     ssh_call.assert_not_called()
 
 
-@pytest.mark.parametrize("name", ["att", None], ids=["named", "unique"])
-def test_ssh_resolves_attached_session(real_state, mocker, name):
+@pytest.mark.parametrize(
+    "args", [["ssh", "-s", "att"], ["ssh"]], ids=["named", "unique"]
+)
+def test_ssh_resolves_attached_session(real_state, mocker, args):
     _seed_store(real_state, mocker, (ATT,), ("att-ep",))
     ssh_call = mocker.patch("subprocess.call", return_value=0, autospec=True)
 
-    args = ["ssh", "-s", name] if name else ["ssh"]
     result = runner.invoke(app, args)
 
     assert result.exit_code == 0, result.output
     ssh_call.assert_called_once()
-    assert "-s att" in ssh_call.call_args.args[0][2]
+    ssh_args = ssh_call.call_args.args[0]
+    assert any(arg.startswith("ProxyCommand=") and "-s att" in arg for arg in ssh_args)
 
 
 @pytest.mark.parametrize("command", ["status", "sessions"])

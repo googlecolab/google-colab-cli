@@ -29,6 +29,7 @@ from colab_cli.cli import app
 from colab_cli.commands import execution
 from colab_cli.commands import ssh as ssh_module
 from colab_cli.common import State
+from colab_cli.state import SessionState
 import pytest
 from typer.testing import CliRunner
 
@@ -36,10 +37,13 @@ runner = CliRunner()
 _PREFIX = f"cd {ssh_module._DEFAULT_REMOTE_DIR} 2>/dev/null; "
 
 
-def _make_session():
-    s = MagicMock(url="https://abc.colab.googleusercontent.com", token="TOK")
-    s.name = "s1"
-    return s
+def _make_session() -> SessionState:
+    return SessionState(
+        name="s1",
+        token="TOK",
+        url="https://abc.colab.googleusercontent.com",
+        endpoint="ep1",
+    )
 
 
 @pytest.fixture(autouse=True)
