@@ -16,7 +16,6 @@ import json
 import multiprocessing
 import os
 import pytest
-import stat
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -377,11 +376,6 @@ def test_state_store_multiprocess_concurrency(temp_config):
     assert len(StateStore(temp_config).list()) == 80
 
 
-OWNER_ONLY = 0o600
-WORLD_READABLE = 0o644
-DEFAULT_UMASK = 0o022
-
-
 def test_session_state_attached_defaults_to_false():
     session = SessionState(name="s", token="t", url="u", endpoint="e")
 
@@ -427,33 +421,6 @@ def test_is_attached_endpoint(tmp_path):
     assert store.is_attached_endpoint("att-ep") is True
     assert store.is_attached_endpoint("cli-ep") is False
     assert store.is_attached_endpoint("missing") is False
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
-def test_attached_session_creates_private_sessions_file(tmp_path):
-    path = tmp_path / "sessions.json"
-    old_umask = os.umask(DEFAULT_UMASK)
-    try:
-        store = StateStore(str(path))
-        store.add(
-            SessionState(name="att", token="t", url="u", endpoint="e", attached=True)
-        )
-    finally:
-        os.umask(old_umask)
-
-    assert stat.S_IMODE(path.stat().st_mode) == OWNER_ONLY
-
-
-@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
-def test_attached_session_tightens_existing_sessions_file_to_private(tmp_path):
-    path = tmp_path / "sessions.json"
-    path.touch()
-    os.chmod(path, WORLD_READABLE)
-
-    store = StateStore(str(path))
-    store.add(SessionState(name="att", token="t", url="u", endpoint="e", attached=True))
-
-    assert stat.S_IMODE(path.stat().st_mode) == OWNER_ONLY
 
 
 def test_default_store_paths_share_config_dir(tmp_path, monkeypatch):

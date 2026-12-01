@@ -23,10 +23,11 @@ disconnect (installing SIGHUP/SIGTERM/SIGINT handlers so teardown survives the
 way OpenSSH ends a ProxyCommand).
 """
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 from click import unstyle
 from colab_cli.cli import app
+from colab_cli.commands import session as session_cmd
 from colab_cli.commands import ssh as ssh_module
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState, StateStore
@@ -360,7 +361,9 @@ def test_ssh_rm_removes_attached_session_without_stopping_runtime(
     mocker.patch(
         "colab_cli.commands.session.new", side_effect=attach_on_create, autospec=True
     )
-    runtime = mocker.patch("colab_cli.commands.session.ColabRuntime", spec=ColabRuntime)
+    runtime = mocker.patch(
+        "colab_cli.commands.session.ColabRuntime", create_autospec(ColabRuntime)
+    )
     _patch_interactive(mocker)
 
     result = runner.invoke(app, ["ssh", "--rm"])
@@ -371,10 +374,7 @@ def test_ssh_rm_removes_attached_session_without_stopping_runtime(
     runtime.assert_not_called()
     mock_common_state.client.unassign.assert_not_called()
     assert store.get(name) is None
-    assert (
-        f"[colab] {name!r} wasn't created by the cli and isn't stopped,"
-        " only removed from sessions list" in result.output
-    )
+    assert session_cmd.attached_not_stopped_message(name) in result.output
 
 
 def test_ssh_rm_proxy_removes_shared_attached_endpoint(
@@ -390,7 +390,9 @@ def test_ssh_rm_proxy_removes_shared_attached_endpoint(
     mock_common_state.store = store
     mock_common_state.resolve_session.side_effect = lambda name, **_: name
     mock_common_state.get_session.side_effect = lambda name, **_: store.get(name)
-    runtime = mocker.patch("colab_cli.commands.session.ColabRuntime", spec=ColabRuntime)
+    runtime = mocker.patch(
+        "colab_cli.commands.session.ColabRuntime", create_autospec(ColabRuntime)
+    )
     mocker.patch("signal.signal", autospec=True)
     _patch_proxy(mocker)
 
@@ -401,7 +403,4 @@ def test_ssh_rm_proxy_removes_shared_attached_endpoint(
     mock_common_state.client.unassign.assert_not_called()
     assert store.get("cli2") is None
     assert store.get("nb1") is not None
-    assert (
-        "[colab] 'cli2' wasn't created by the cli and isn't stopped,"
-        " only removed from sessions list" in result.stderr
-    )
+    assert session_cmd.attached_not_stopped_message("cli2") in result.stderr

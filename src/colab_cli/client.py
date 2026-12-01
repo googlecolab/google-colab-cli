@@ -451,7 +451,7 @@ class Client:
         Raises:
           AttachedRuntimeError: If the endpoint belongs to an attached runtime.
         """
-        if self._is_attached(endpoint) is True:
+        if self._is_attached(endpoint):
             raise AttachedRuntimeError(
                 f"Refusing to unassign '{endpoint}': it is an attached runtime."
             )

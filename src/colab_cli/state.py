@@ -207,6 +207,6 @@ class StateStore(_LockedFileStore):
           matches ``endpoint``, False otherwise.
         """
         return any(
-            session.attached is True and session.endpoint == endpoint
+            session.attached and session.endpoint == endpoint
             for session in self.list().values()
         )

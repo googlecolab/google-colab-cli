@@ -316,7 +316,7 @@ def sessions_command():
         return
 
     # Build endpoint -> local-name lookup so we can lead with the friendly name.
-    name_by_endpoint = {s.endpoint: k for k, s in sessions.items()}
+    name_by_endpoint = {s.endpoint: name for name, s in sessions.items()}
     for a in assignments:
         name = name_by_endpoint.get(a.endpoint, "?")
         # `a.variant` is an int-valued AssignmentVariant (DEFAULT=0/GPU=1/TPU=2);
@@ -333,12 +333,12 @@ def sessions_command():
         )
 
 
-def _print_status_for(s: SessionState, name: str | None = None) -> None:
+def _print_status_for(s: SessionState, name: str) -> None:
     """Print one session's status line plus optional last-execution detail."""
     status = f"BUSY ({s.running})" if s.running else "IDLE"
     typer.echo(
         _format_session_line(
-            name=name if name is not None else s.name,
+            name=name,
             endpoint=s.endpoint,
             accelerator=s.accelerator,
             variant=s.variant,
@@ -373,8 +373,8 @@ def status(
     if not local_sessions:
         typer.echo("[colab] No active sessions.")
         return
-    for k, s in local_sessions.items():
-        _print_status_for(s, name=k)
+    for name, s in local_sessions.items():
+        _print_status_for(s, name=name)
 
 
 def attached_not_stopped_message(name: str) -> str:
@@ -396,11 +396,7 @@ def _stopOne(name: str, s: SessionState, *, skip_unassign: bool = False) -> bool
     """Terminate a session, or remove it locally if attached."""
     from colab_cli.common import state
 
-    if (
-        s.attached is True
-        or skip_unassign
-        or state.store.is_attached_endpoint(s.endpoint) is True
-    ):
+    if s.attached or skip_unassign or state.store.is_attached_endpoint(s.endpoint):
         state.store.remove(name)
         typer.echo(attached_not_stopped_message(name))
         return False
@@ -422,8 +418,7 @@ def _stop_by_name(name: str, *, ignore_missing: bool) -> bool:
 
     record = state.store.get(name)
     if record is not None and (
-        record.attached is True
-        or state.store.is_attached_endpoint(record.endpoint) is True
+        record.attached or state.store.is_attached_endpoint(record.endpoint)
     ):
         _stopOne(name, record)
         return True
@@ -465,14 +460,11 @@ def stop(
         if not sessions:
             typer.echo("[colab] No active sessions.")
             return
-        attached_endpoints = {
-            s.endpoint for s in sessions.values() if s.attached is True
-        }
-        stopped = sum(
-            1
-            for name, s in sessions.items()
-            if _stopOne(name, s, skip_unassign=s.endpoint in attached_endpoints)
-        )
+        attached_endpoints = {s.endpoint for s in sessions.values() if s.attached}
+        stopped = 0
+        for name, s in sessions.items():
+            if _stopOne(name, s, skip_unassign=s.endpoint in attached_endpoints):
+                stopped += 1
         if stopped:
             typer.echo(f"[colab] Stopped {stopped} session(s).")
         return
