@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-01: Extracted `assign_runtime` in `session.py` (shared by `colab new` and `colab run`) to translate exhausted `HTTP 502/503/504` and `ReadTimeout` allocation failures into actionable CLI messages (including the browser Colab Terms of Service acceptance hint for first-time/newly entitled accounts, `colab sessions`, and `COLAB_CLI_REQUEST_TIMEOUT`) with exit code 1 instead of raw tracebacks (#273).
 2026-11-23: `colab stop -s <name>` now exits 1 when the named session does not exist (or has already vanished from the backend), delegating missing-session handling to `State.get_session` (#251).
 2026-11-13: Documented `--auth {oauth2,adc}` (default `oauth2`) and required ADC `gcloud` scopes under Global Flags.
 2026-11-04: `--gpu` and `--tpu` now reject unknown values instead of silently selecting `A100` (GPU) or `v6e1` (TPU). `resolve_runtime_options()` uses the new `GPU_ACCELERATORS` / `TPU_ACCELERATORS` maps and raises a `typer.BadParameter` that names the flag and the supported list; `--help` is generated from the same maps so it cannot drift. Validation runs before any assignment request, in both `colab new` and `colab run`.
@@ -83,7 +84,13 @@ the client waits `COLAB_CLI_RETRY_BACKOFF * 2**attempt` seconds (default 10, 20,
 It then queries the same notebook hash: an existing allocation is returned directly;
 otherwise the refreshed XSRF token is used for the next POST. HTTP 412 still raises
 `TooManyAssignmentsError`; other errors are not retried. Failed initial/recovery
-GETs and exhausted POST retries propagate to the caller. There is no unlimited wait.
+GETs and exhausted POST retries propagate from `Client.assign()` to the caller.
+At the CLI layer (`assign_runtime`, shared by `colab new` and `colab run`),
+exhausted `502`/`503`/`504` responses and `ReadTimeout` errors are translated into
+actionable stderr diagnostics (including accepting Colab Terms of Service at
+`https://colab.research.google.com/`, checking `colab sessions`, and
+`COLAB_CLI_REQUEST_TIMEOUT`) and exit code `1` instead of raw tracebacks. There
+is no unlimited wait.
 
 ```bash
 COLAB_CLI_REQUEST_TIMEOUT=300 COLAB_CLI_ASSIGN_RETRIES=3 COLAB_CLI_RETRY_BACKOFF=10 \
