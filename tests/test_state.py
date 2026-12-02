@@ -534,10 +534,12 @@ def test_symlinked_settings_file_still_works(tmp_path):
 
 
 def test_store_file_checks_are_posix_only(tmp_path, monkeypatch, mocker):
+    import colab_cli.state as state_module
+
     path = tmp_path / "sessions.json"
     path.write_text("{}")
     path.chmod(WORLD_READABLE)
-    mocker.patch("colab_cli.state.filelock.ReadWriteLock")
+    mocker.patch.object(state_module.filelock, "ReadWriteLock", autospec=True)
     monkeypatch.setattr(os, "name", "nt")
     monkeypatch.delattr(os, "getuid")
 

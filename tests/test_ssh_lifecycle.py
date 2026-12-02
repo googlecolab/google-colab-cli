@@ -291,7 +291,7 @@ def test_proxy_mode_rm_stops_by_store_key_when_key_differs_from_name(
     sessions_file.write_text(
         sessions_file.read_text().replace('"inner-name": {', '"alias-key": {', 1)
     )
-    mocker.patch("signal.signal")
+    mocker.patch.object(ssh_module.signal, "signal", autospec=True)
     _patch_proxy(mocker)
 
     result = runner.invoke(app, ["ssh", "--proxy-mode", "--rm", "-s", "alias-key"])
