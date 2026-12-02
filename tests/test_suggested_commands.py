@@ -19,9 +19,10 @@ import contextlib
 import pathlib
 import re
 import shlex
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from unittest import mock
 
+from google.auth.transport.requests import AuthorizedSession
 import pytest
 import typer
 from session_fakes import fresh_session
@@ -38,13 +39,15 @@ from colab_cli.client import (
     Prod,
     RuntimeProxyInfo,
 )
+from colab_cli.commands import run as run_cmd
 from colab_cli.commands import ssh_attach
 from colab_cli.common import exit_attached_runtime, exit_ssh_only
+from colab_cli.runtime import ColabRuntime
 from colab_cli.state import AttachConflictError, attached_target, cli_command
 
 runner = CliRunner()
 SRC = pathlib.Path(state.__file__).parent
-UNPRINTABLE = ["\x1b", "\x07", "\r", "\n", "\x7f", "\x85", "\u2028"]
+UNPRINTABLE = ("\x1b", "\x07", "\r", "\n", "\x7f", "\x85", "\u2028")
 FORMATTED_VALUE = "\x00"
 HAND_BUILT = re.compile(rf"colab [a-z -]*(?:-s|--session|--attach) {FORMATTED_VALUE}")
 
@@ -88,7 +91,9 @@ def _echoed(capsys, call):
 
 def _listed_name(capsys, _real_state, _tmp_path):
     listing = [SimpleNamespace(endpoint=UNSAFE)]
-    with mock.patch.object(ssh_attach, "_list_runtimes", return_value=listing):
+    with mock.patch.object(
+        ssh_attach, "_list_runtimes", return_value=listing, autospec=True
+    ):
         return _echoed(capsys, lambda: ssh_attach.refuse_listed_name(UNSAFE))
 
 
@@ -103,7 +108,7 @@ def _only_attached(_capsys, real_state, _tmp_path):
 def _run_hint(_capsys, real_state, tmp_path):
     script = tmp_path / "job.py"
     script.write_text("print(1)\n")
-    real_state._client = mock.MagicMock()
+    real_state._client = mock.create_autospec(Client, instance=True)
     real_state._client.assign.return_value = PostAssignmentResponse(
         accelerator=Accelerator.NONE,
         endpoint=UNSAFE,
@@ -120,41 +125,47 @@ def _run_hint(_capsys, real_state, tmp_path):
 
 
 def _unassign_error(_capsys, _real_state, _tmp_path):
-    client = Client(Prod(), mock.MagicMock(), is_attached=lambda ep: ep == UNSAFE)
+    client = Client(
+        Prod(),
+        mock.create_autospec(AuthorizedSession, instance=True),
+        is_attached=lambda ep: ep == UNSAFE,
+    )
     with pytest.raises(AttachedRuntimeError) as error:
         client.unassign(UNSAFE)
     return str(error.value)
 
 
-NAME, ENDPOINT = {"<name>"}, {"<endpoint>"}
-MESSAGES = {
-    "cli-uses-endpoint": (NAME, lambda *_: _clash([(UNSAFE, "ep")], [], "ep")),
-    "cli-has-the-name": (
-        NAME | ENDPOINT,
-        lambda *_: _clash([(UNSAFE, "other")], [], UNSAFE),
-    ),
-    "attached-name": (NAME, lambda *_: _clash([], [(UNSAFE, "other")], UNSAFE)),
-    "ssh-only": (
-        NAME,
-        lambda capsys, *_: _echoed(capsys, lambda: exit_ssh_only(UNSAFE)),
-    ),
-    "attached-runtime": (
-        NAME,
-        lambda capsys, *_: _echoed(
-            capsys, lambda: exit_attached_runtime(UNSAFE, "att")
+NAME, ENDPOINT = frozenset({"<name>"}), frozenset({"<endpoint>"})
+MESSAGES = MappingProxyType(
+    {
+        "cli-uses-endpoint": (NAME, lambda *_: _clash([(UNSAFE, "ep")], [], "ep")),
+        "cli-has-the-name": (
+            NAME | ENDPOINT,
+            lambda *_: _clash([(UNSAFE, "other")], [], UNSAFE),
         ),
-    ),
-    "attached-runtime-target": (
-        NAME,
-        lambda capsys, *_: _echoed(
-            capsys, lambda: exit_attached_runtime("cli", UNSAFE)
+        "attached-name": (NAME, lambda *_: _clash([], [(UNSAFE, "other")], UNSAFE)),
+        "ssh-only": (
+            NAME,
+            lambda capsys, *_: _echoed(capsys, lambda: exit_ssh_only(UNSAFE)),
         ),
-    ),
-    "only-attached": (NAME, _only_attached),
-    "run-hint": (NAME | ENDPOINT, _run_hint),
-    "listed-name": (NAME | ENDPOINT, _listed_name),
-    "unassign-attached": (ENDPOINT, _unassign_error),
-}
+        "attached-runtime": (
+            NAME,
+            lambda capsys, *_: _echoed(
+                capsys, lambda: exit_attached_runtime(UNSAFE, "att")
+            ),
+        ),
+        "attached-runtime-target": (
+            NAME,
+            lambda capsys, *_: _echoed(
+                capsys, lambda: exit_attached_runtime("cli", UNSAFE)
+            ),
+        ),
+        "only-attached": (NAME, _only_attached),
+        "run-hint": (NAME | ENDPOINT, _run_hint),
+        "listed-name": (NAME | ENDPOINT, _listed_name),
+        "unassign-attached": (ENDPOINT, _unassign_error),
+    }
+)
 
 
 @pytest.mark.parametrize("placeholders, message", MESSAGES.values(), ids=MESSAGES)
@@ -169,7 +180,7 @@ def test_messages_hide_unprintable_store_values(
 
 
 def _setup_run_assign(real_state):
-    real_state._client = mock.MagicMock()
+    real_state._client = mock.create_autospec(Client, instance=True)
     real_state._client.assign.return_value = PostAssignmentResponse(
         accelerator=Accelerator.NONE,
         endpoint="ep1",
@@ -188,21 +199,27 @@ def _setup_forgot(real_state, mocker):
             real_state.store.add(fresh_session("att", "ep1", True))
         return []
 
-    runtime = mocker.patch("colab_cli.commands.run.ColabRuntime").return_value
+    runtime = mocker.patch.object(
+        run_cmd, "ColabRuntime", autospec=ColabRuntime
+    ).return_value
     runtime.execute_code.side_effect = add_attached
 
 
 def _setup_kept(real_state, mocker):
     _setup_run_assign(real_state)
-    runtime = mocker.patch("colab_cli.commands.run.ColabRuntime").return_value
+    runtime = mocker.patch.object(
+        run_cmd, "ColabRuntime", autospec=ColabRuntime
+    ).return_value
     runtime.execute_code.return_value = []
     real_state._client.unassign.side_effect = AttachedRuntimeError("attached")
 
 
-TEARDOWN_CASES = {
-    "forgot": (_setup_forgot, "Forgot session '<name>'"),
-    "kept": (_setup_kept, "Kept session '<name>'"),
-}
+TEARDOWN_CASES = MappingProxyType(
+    {
+        "forgot": (_setup_forgot, "Forgot session '<name>'"),
+        "kept": (_setup_kept, "Kept session '<name>'"),
+    }
+)
 
 
 @pytest.mark.parametrize("setup, phrase", TEARDOWN_CASES.values(), ids=TEARDOWN_CASES)

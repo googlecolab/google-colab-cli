@@ -186,7 +186,7 @@ class State:
         return self._client
 
     @property
-    def existing_client(self) -> Optional[Client]:
+    def existing_client(self) -> Client | None:
         """The client if one was built, without signing in to build one."""
         return self._client
 
@@ -204,7 +204,7 @@ class State:
             remove = f", remove it with {cli_command('stop', name)}"
             exit_ssh_only(name, f"{remove}, or pick another name")
 
-    def prune_session(self, name: str, attached: Optional[bool] = None) -> None:
+    def prune_session(self, name: str, attached: bool | None = None) -> None:
         """Removes a session from local state.
 
         Args:
@@ -218,7 +218,7 @@ class State:
             del self._sessions[name]
         self.history.log_event(name, "session_terminated", {"reason": "pruned"})
 
-    def _refresh_or_prune(self, name: str, s: SessionState) -> Optional[SessionState]:
+    def _refresh_or_prune(self, name: str, s: SessionState) -> SessionState | None:
         if (
             s.token_expires_at
             and s.token_expires_at - datetime.now(timezone.utc) > TOKEN_REFRESH_MARGIN
@@ -239,8 +239,8 @@ class State:
         *,
         ignore_missing_session: bool = False,
         allow_attached: bool = False,
-        record: Optional[SessionState] = None,
-    ) -> Optional[SessionState]:
+        record: SessionState | None = None,
+    ) -> SessionState | None:
         """Load a session, refreshing its runtime proxy token if it's near expiry.
 
         A session is missing if it's unknown locally or its assignment is gone

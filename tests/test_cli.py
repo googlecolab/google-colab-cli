@@ -16,16 +16,20 @@ import io
 import json
 import logging
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, call, create_autospec, patch
 
 import click
+import google.auth
+from google.auth.credentials import Credentials
 from keyring.errors import KeyringError
 import pytest
 import requests
 import typer
 from typer.testing import CliRunner
 
+from colab_cli import cli as cli_module
 from colab_cli.auth import AuthProvider
 from colab_cli.cli import app
 from colab_cli.client import (
@@ -228,12 +232,14 @@ def test_cli_sessions_orphaned_assignment_marked(mock_client, mock_common_state)
 def test_cli_sessions_no_assignments(
     mock_client, mock_common_state, mocker, tokeninfo, account
 ):
-    mocker.patch("colab_cli.cli.auto_update.run_background_check")
+    mocker.patch.object(cli_module.auto_update, "run_background_check", autospec=True)
     mock_common_state.sync_sessions.return_value = ({}, [])
     mock_client.colab_domain = "https://colab.example.test"
-    credentials = MagicMock(token="cli-token", valid=True)
+    credentials = create_autospec(Credentials, instance=True)
+    credentials.token = "cli-token"
+    credentials.valid = True
     mock_client.session.credentials = credentials
-    urlopen = mocker.patch("urllib.request.urlopen")
+    urlopen = mocker.patch.object(urllib.request, "urlopen", autospec=True)
     if isinstance(tokeninfo, Exception):
         urlopen.side_effect = tokeninfo
     else:
@@ -256,9 +262,12 @@ def test_cli_sessions_no_assignments(
 
 def test_cli_sessions_after_failed_sign_in(real_state, mocker):
     real_state._client = None
-    creds = MagicMock(valid=False)
+    creds = create_autospec(Credentials, instance=True)
+    creds.valid = False
     creds.refresh.side_effect = OSError("offline")
-    default = mocker.patch("google.auth.default", return_value=(creds, None))
+    default = mocker.patch.object(
+        google.auth, "default", return_value=(creds, None), autospec=True
+    )
 
     result = runner.invoke(app, ["--auth=adc", "sessions"])
 

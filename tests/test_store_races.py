@@ -53,9 +53,9 @@ def test_rm_reads_store_once_and_keeps_attached(
 ):
     store = _store_for(real_state, tmp_path, mocker, "job-ep", "nb-ep")
     store.add(fakes.fresh_session(*JOB))
-    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
-    mocker.patch.object(ssh_module, "_install_rm_signal_handlers")
-    mocker.patch.object(websocket.WebSocket, "connect")
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk", autospec=True)
+    mocker.patch.object(ssh_module, "_install_rm_signal_handlers", autospec=True)
+    mocker.patch.object(websocket.WebSocket, "connect", autospec=True)
     real_get, reads = store.get, []
 
     def get_then_attach(name):
@@ -69,8 +69,12 @@ def test_rm_reads_store_once_and_keeps_attached(
         ssh_module,
         "_bridge_proxy_mode",
         side_effect=lambda _ws: (
-            mocker.patch.object(store, "get", side_effect=get_then_attach) and 0
+            mocker.patch.object(
+                store, "get", side_effect=get_then_attach, autospec=True
+            )
+            and 0
         ),
+        autospec=True,
     )
 
     result = runner.invoke(app, ["ssh", "--proxy-mode", "--rm", "-s", "job"])
@@ -102,7 +106,7 @@ def test_prune_keeps_concurrent_attached_record(real_state, tmp_path, mocker):
 
 def _install_pre_listing(local_state, mocker, write_fn):
     write_fn()
-    mocker.patch.object(websocket.WebSocket, "connect")
+    mocker.patch.object(websocket.WebSocket, "connect", autospec=True)
 
 
 def _install_during_listing(local_state, mocker, write_fn):
@@ -115,12 +119,15 @@ def _install_during_listing(local_state, mocker, write_fn):
         "request",
         wraps=local_state.client.session.request,
         side_effect=write_on_request,
+        autospec=True,
     )
-    mocker.patch.object(websocket.WebSocket, "connect")
+    mocker.patch.object(websocket.WebSocket, "connect", autospec=True)
 
 
 def _install_during_handshake(local_state, mocker, write_fn):
-    mocker.patch.object(websocket.WebSocket, "connect", side_effect=write_fn)
+    mocker.patch.object(
+        websocket.WebSocket, "connect", side_effect=write_fn, autospec=True
+    )
 
 
 @pytest.mark.parametrize(
@@ -135,8 +142,10 @@ def _install_during_handshake(local_state, mocker, write_fn):
 )
 def test_attach_refuses_clash_under_lock(real_state, tmp_path, mocker, record, install):
     store = _store_for(real_state, tmp_path, mocker, "att-ep")
-    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
-    bridge = mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk", autospec=True)
+    bridge = mocker.patch.object(
+        ssh_module, "_bridge_proxy_mode", return_value=0, autospec=True
+    )
     written = []
 
     def write(*_args, **_kwargs):
@@ -213,7 +222,9 @@ def test_concurrent_attached_saves_serialize_under_lock(tmp_path, mocker):
     def save(ep):
         StateStore(path).save_attached(fakes.fresh_session(ep, ep, True))
 
-    mocker.patch.object(state_module, "attached_target", meet)
+    mocker.patch.object(
+        state_module, "attached_target", side_effect=meet, autospec=True
+    )
     with ThreadPoolExecutor(2) as pool:
         list(pool.map(save, ("a", "b"), timeout=5))
     assert barrier.broken
