@@ -77,6 +77,9 @@ def mock_common_state(mocker, tmp_path):
     mock_state.refuse_attached_name.side_effect = lambda name: (
         State.refuse_attached_name(mock_state, name)
     )
+    mock_state.set_config_path.side_effect = lambda config: State.set_config_path(
+        mock_state, config
+    )
 
     # Default behavior for sync_sessions
     mock_state.sync_sessions.return_value = ({}, [])

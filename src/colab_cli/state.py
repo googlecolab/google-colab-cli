@@ -304,7 +304,7 @@ class StateStore(_LockedFileStore):
             sessions = self._load_raw(f)
             return sessions.get(name)
 
-    def remove(self, name: str, *, attached: Optional[bool] = None) -> None:
+    def remove(self, name: str, *, attached: bool | None = None) -> None:
         """Removes session ``name`` if its ``attached`` flag matches.
 
         Args:

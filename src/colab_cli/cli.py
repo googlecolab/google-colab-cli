@@ -119,10 +119,7 @@ def callback(
     Colab CLI global configuration.
     """
     state.client_oauth_config = client_oauth_config
-    if config != state.config_path:
-        state._store = None
-        state._sessions = None
-    state.config_path = config
+    state.set_config_path(config)
     state.logtostderr = logtostderr
     state.auth_provider = auth
     state.use_public_api = public_api

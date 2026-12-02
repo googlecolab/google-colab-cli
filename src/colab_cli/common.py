@@ -135,6 +135,13 @@ class State:
         self._history = None
         self._sessions = None
 
+    def set_config_path(self, config: str | None) -> None:
+        """Updates ``config_path``, invalidating cached stores when it changes."""
+        if config != self.config_path:
+            self._store = None
+            self._sessions = None
+            self.config_path = config
+
     @property
     def store(self):
         if self._store is None:
@@ -371,7 +378,7 @@ def update_matching_state(
     name: str,
     session: SessionState,
     *,
-    log: Optional[logging.Logger] = None,
+    log: logging.Logger | None = None,
 ) -> None:
     """Saves ``session`` under ``name`` when its stored record matches.
 

@@ -15,7 +15,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 from types import MappingProxyType
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import pytest
 import typer.main
@@ -36,6 +36,7 @@ from colab_cli.client import (
     Accelerator,
     AssignmentVariant,
     AttachedRuntimeError,
+    Client,
     PostAssignmentResponse,
     RuntimeProxyInfo,
 )
@@ -465,9 +466,14 @@ def test_cleanup_retry_hint_quotes_the_name(real_state, tmp_path, mocker):
 
 def _fake_run_client(real_state, tmp_path):
     real_state._store = StateStore(str(tmp_path / "sessions.json"))
-    client = real_state._client = MagicMock()
+    client = real_state._client = create_autospec(Client, instance=True)
     info = RuntimeProxyInfo(token="t", tokenExpiresInSeconds=3600, url="https://run-ep")
-    client.assign.return_value = MagicMock(endpoint="run-ep", runtime_proxy_info=info)
+    client.assign.return_value = PostAssignmentResponse(
+        accelerator=Accelerator.NONE,
+        endpoint="run-ep",
+        runtimeProxyInfo=info,
+        variant=AssignmentVariant.DEFAULT,
+    )
     script = tmp_path / "job.py"
     script.write_text("print(1)\n")
     return client, script

@@ -60,10 +60,12 @@ REAL_RESOLVE_PUBKEY = ssh_module._resolve_pubkey
 
 @pytest.fixture
 def ws_connect(mocker):
-    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
-    mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
-    mocker.patch.object(ssh_module, "_run_interactive_ssh", return_value=0)
-    return mocker.patch.object(websocket.WebSocket, "connect")
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk", autospec=True)
+    mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0, autospec=True)
+    mocker.patch.object(
+        ssh_module, "_run_interactive_ssh", return_value=0, autospec=True
+    )
+    return mocker.patch.object(websocket.WebSocket, "connect", autospec=True)
 
 
 _IMPORTED_GLOBALS = {m: dict(vars(m)) for m in (ssh_module, ssh_attach)}
@@ -90,7 +92,7 @@ def _requested(local_state):
 
 
 def _query(connect):
-    return parse_qs(urlparse(connect.call_args.args[0]).query)
+    return parse_qs(urlparse(connect.call_args.args[1]).query)
 
 
 def _store_files(tmp_path):
@@ -103,7 +105,7 @@ def test_attach_bridges_a_listed_runtime(real_state, tmp_path, mocker, ws_connec
     result = runner.invoke(app, list(ATTACH_ARGV))
 
     assert result.exit_code == 0, result.output
-    assert urlparse(ws_connect.call_args.args[0]).netloc == "att-ep"
+    assert urlparse(ws_connect.call_args.args[1]).netloc == "att-ep"
     query = _query(ws_connect)
     assert query["colab-runtime-proxy-token"] == ["token-att-ep"]
     assert query["colab-client-agent"] == [CLI_AGENT, "ssh-mode-proxy", "ssh-attach"]
@@ -758,7 +760,7 @@ def test_attach_sends_only_the_listing_and_one_ssh_websocket(
 
     assert result.exit_code == code, result.output
     assert _requested(real_state) == ["assignments"]
-    paths = [urlparse(c.args[0]).path for c in ws_connect.call_args_list]
+    paths = [urlparse(c.args[1]).path for c in ws_connect.call_args_list]
     assert paths == (["/colab/ssh"] if code == 0 else [])
     assert tokeninfo.call_count == credentials.refresh.call_count == lookups
     for guard in guards:
@@ -1144,27 +1146,41 @@ def test_attached_forwarding_stays_off_with_a_tty_or_key(
     assert argv[start : host - 1] == [*NO_FORWARDING, *key]
 
 
-@SHELL_AND_COMMAND
-def test_ssh_base_args_hardens_shared_attached_endpoint(
-    real_state, tmp_path, mocker, cmd
-):
+def _shared_attached_session(real_state, tmp_path, mocker):
     _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT, SHARED])
     shared = real_state.store.get("cli2")
     assert shared is not None and shared.attached is False
     assert real_state.store.is_attached_endpoint(shared.endpoint) is True
-    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    return shared
 
-    if cmd:
-        rc = ssh_module._run_remote_command(shared, None, cmd[1:])
-        mode = "cmd"
-    else:
-        rc = ssh_module._run_interactive_shell(shared, None, created=False, rm=False)
-        mode = "interactive"
+
+def test_interactive_shell_hardens_shared_attached_endpoint(
+    real_state, tmp_path, mocker
+):
+    shared = _shared_attached_session(real_state, tmp_path, mocker)
+    spawn = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=0, autospec=True
+    )
+
+    rc = ssh_module._run_interactive_shell(shared, None, created=False, rm=False)
 
     assert rc == 0
     argv = spawn.call_args.args[0]
+    host = argv.index("root@colab-runtime")
     start = argv.index("LogLevel=ERROR") + 1
-    assert argv[start : start + len(NO_FORWARDING)] == NO_FORWARDING
+    assert argv[start : host - 1] == NO_FORWARDING
 
-    args = ssh_module._ssh_base_args(shared, None, mode)
-    assert args[args.index("LogLevel=ERROR") + 1 :] == NO_FORWARDING
+
+def test_remote_command_hardens_shared_attached_endpoint(real_state, tmp_path, mocker):
+    shared = _shared_attached_session(real_state, tmp_path, mocker)
+    spawn = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=0, autospec=True
+    )
+
+    rc = ssh_module._run_remote_command(shared, None, ["ls"])
+
+    assert rc == 0
+    argv = spawn.call_args.args[0]
+    host = argv.index("root@colab-runtime")
+    start = argv.index("LogLevel=ERROR") + 1
+    assert argv[start : host - 1] == NO_FORWARDING

@@ -185,7 +185,9 @@ def _resolve_session(name: Optional[str]) -> tuple[str, SessionState]:
         attached_name = state.store.attached_name_for_endpoint(record.endpoint)
         if attached_name is not None:
             exit_attached_runtime(resolved, attached_name)
-    s = state.get_session(resolved, ignore_missing_session=True, allow_attached=True)
+    s = state.get_session(
+        resolved, ignore_missing_session=True, allow_attached=True, record=record
+    )
     if not s:
         typer.echo(
             f"[colab] session '{resolved}' not found. "
@@ -911,7 +913,7 @@ def _run_attach(
     return _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
 
 
-def _refuse_stored_force(session: Optional[str]) -> None:
+def _refuse_stored_force(session: str | None) -> None:
     if session is None:
         return
     from colab_cli.common import state

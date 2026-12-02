@@ -244,8 +244,8 @@ def _stop_run_session(
     # Best-effort runtime close (keeps remote kernel alive for --keep).
     try:
         runtime.stop()
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("Ignoring runtime close error: %s", exc)
 
     if not keep:
         cleanup_ok = _teardown(name, s, reason=reason)
@@ -341,7 +341,7 @@ def run_command(
         ),
     ],
     script_args: Annotated[
-        Optional[List[str]],
+        list[str] | None,
         typer.Argument(
             help=(
                 "Arguments forwarded to the script as sys.argv[1:]. "
@@ -350,7 +350,7 @@ def run_command(
         ),
     ] = None,
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             "-s",
             "--session",
@@ -361,7 +361,7 @@ def run_command(
         ),
     ] = None,
     tpu: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             help=(
                 "TPU accelerator variant. Supported: "
@@ -370,7 +370,7 @@ def run_command(
         ),
     ] = None,
     gpu: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             help=(
                 "GPU accelerator variant. Supported: "
@@ -400,14 +400,14 @@ def run_command(
         ),
     ] = False,
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option(
             "--timeout",
             help="Seconds to wait without output before failing (0 for no limit)",
         ),
     ] = 30.0,
     env: Annotated[
-        Optional[List[str]],
+        list[str] | None,
         typer.Option(
             "--env",
             help=(
@@ -416,7 +416,7 @@ def run_command(
             ),
         ),
     ] = None,
-):
+) -> None:
     """Run a Python script on a fresh Colab VM, then release the VM
 
     Designed to be used as a shebang interpreter, e.g.
