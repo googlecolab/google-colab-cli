@@ -393,7 +393,8 @@ def _stopOne(name: str, s: SessionState) -> None:
 
 def stop(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        Optional[str],
+        typer.Option("-s", "--session", help="Session name or endpoint"),
     ] = None,
     allSessions: Annotated[
         bool, typer.Option("--all", help="Stop all active sessions")
@@ -413,8 +414,25 @@ def stop(
         return
 
     name = state.resolve_session(session)
-    s = state.get_session(name)
-    _stopOne(name, s)
+    s = state.get_session(name, ignore_missing_session=True)
+    if s is not None:
+        _stopOne(name, s)
+        typer.echo("[colab] Session terminated.")
+        return
+
+    match = next(
+        (a for a in state.client.list_assignments() if a.endpoint == name), None
+    )
+    if match is None:
+        typer.echo(f"[colab] Session '{name}' not found.")
+        raise typer.Exit(1)
+
+    typer.echo(f"[colab] Stopping session '{name}'...")
+    state.client.unassign(match.endpoint)
+    for local_name, local_s in state.store.list().items():
+        if local_s.endpoint == match.endpoint:
+            state.store.remove(local_name)
+    state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
     typer.echo("[colab] Session terminated.")
 
 

@@ -31,6 +31,7 @@ See docs/05_run_command.md for the full design.
 """
 
 import datetime
+import logging
 import os
 import uuid
 from typing import List, Optional
@@ -41,8 +42,6 @@ from typing_extensions import Annotated
 from colab_cli.client import (
     HIGH_MEM_ONLY_ACCELERATORS,
     PostAssignmentResponse,
-    Shape,
-    TooManyAssignmentsError,
 )
 from colab_cli.commands.execution import (
     _build_env_prelude,
@@ -59,6 +58,8 @@ from colab_cli.commands.session import (
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState
 from colab_cli.utils import is_terminal_error
+
+logger = logging.getLogger(__name__)
 
 
 def _build_script_payload(
@@ -387,9 +388,9 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
     """Best-effort full session teardown: ask the remote kernel to shut down,
     unassign the VM, and remove local state.
 
-    Mirrors `commands.session.stop` but with a richer history event reason and
-    swallowing all errors (we don't want a teardown failure to mask the user's
-    exit code).
+    Errors are logged rather than raised so a teardown failure never masks the
+    script's exit code. Local state is only removed after `unassign` succeeds
+    so the session remains addressable via `colab stop`.
     """
     from colab_cli.common import state
 
@@ -405,8 +406,14 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
 
     try:
         state.client.unassign(s.endpoint)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Failed to unassign session '%s' (%s): %s", name, s.endpoint, e)
+        typer.echo(
+            f"[colab] Failed to stop session '{name}' ({e}). "
+            f"Run `colab stop -s {name}` to retry.",
+            err=True,
+        )
+        return
 
     try:
         state.store.remove(name)
