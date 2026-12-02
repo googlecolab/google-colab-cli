@@ -202,6 +202,7 @@ def test_setup_logging_uses_settings_store_directory(tmp_path, monkeypatch):
         setup_logging(False)
         logging.getLogger("colab_cli.test").info("hello-from-settings-dir")
     finally:
-        root_logger.handlers[0].close()
+        for handler in root_logger.handlers:
+            handler.close()
 
     assert "hello-from-settings-dir" in (settings_dir / "colab.log").read_text()
