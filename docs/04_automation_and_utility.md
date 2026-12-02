@@ -1,5 +1,6 @@
 ---
 log:
+2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
 2026-11-13: `_get_adc_credentials` in `auth.py` now catches `DefaultCredentialsError` from `google.auth.default()` so missing local ADC prints the 4-scope `gcloud auth application-default login` command and exits 1 instead of surfacing `google-auth`'s stock unscoped setup message. Updated scope documentation to clarify that both `colaboratory` and `userinfo.email` are required by `colab.research.google.com`.
 2026-11-07: Optimized `_get_adc_credentials` in `auth.py` to stub `google.auth._cloud_sdk.get_project_id` around `google.auth.default()`. When ADC user credentials lack a `quota_project_id`, `google-auth` otherwise spawns `gcloud config get-value project` on every CLI invocation to resolve a `project_id` that `_get_adc_credentials` immediately discards (`_`).
@@ -211,23 +212,22 @@ How each provider supplies the scopes:
 -   **Manual-check**: `colab update` forces a check and prints the status.
 -   **Implementation**:
     -   Fetches a PyPI-style JSON document from a configurable `update_url`
-        (default: `https://pypi.org/pypi/google-colab-cli/json`) and reads
-        `info.version`.
-    -   Compares the fetched version with the current CLI version using
-        PEP 440 / semantic versioning, falling back to string equality when a
-        version is unparseable.
+        (default: `https://pypi.org/pypi/google-colab-cli/json`)
+    -   Selects latest stable public releases (`_parse_stable_version`) from
+        `releases` with fallback to `info`.
+    -   Compares the candidate with the current CLI version.
     -   Persists the following fields in `~/.config/colab-cli/settings.json`:
         -   `update_url`: source configuration.
         -   `last_check`: timestamp of the last fetch (drives the daily
             throttle).
         -   `enable_update_check`: master switch for both the daily fetch and
             the cached banner.
-        -   `latest_version`: highest version observed during the most
-            recent successful check. Updated whenever a strictly-newer
-            version is observed (never downgraded), and preserved verbatim
-            across failed checks so transient network issues do not erase
-            the cache.
--   **Notification**: If a new version is found, a non-intrusive message is
+        -   `latest_version`: highest stable version observed during the most
+            recent successful check. Updated whenever a strictly-newer stable
+            version is observed (never downgraded), preserved across failed
+            checks when valid, and self-healed (cleared or replaced) if a stale
+            prerelease or invalid string is present.
+-   **Notification**: If a new stable version is found, a non-intrusive message is
     printed to the console with a `Run 'pip install --upgrade google-colab-cli' to
     update.` hint. On Linux and macOS platforms where `--install` self-update is supported,
     an additional hint `You can run 'colab update --install' to upgrade in place.`
@@ -236,7 +236,7 @@ How each provider supplies the scopes:
 -   **Self-install (`--install`)**: An opt-in `--install` flag (default
     `False`) makes `colab update` upgrade the CLI in place (**Linux and macOS**).
     It detects how the CLI was installed:
-    - If `sys.executable` contains `/uv/tools` (indicating it was installed via
+    - If `sys.executable` contains `/uv/tools/` (indicating it was installed via
       `uv tool install`), it runs `uv tool install -U google-colab-cli`.
     - Otherwise, runs `pip install -U google-colab-cli` using `sys.executable`
       to ensure the upgrade lands in the same interpreter.

@@ -1,11 +1,11 @@
 ---
 name: colab-operator
-description: Operate Google Colab environments via the `colab` CLI. Use when asked to create or manage GPU/TPU sessions, run Python/shell on a remote Colab VM, sync files, automate environment setup (packages, auth, Drive), or export session history.
+description: Operate Google Colab environments via the `colab` CLI. Use when asked to create or manage CPU, GPU or TPU sessions, run Python/shell on a remote Colab VM, sync files, automate environment setup (packages, auth, Drive), or export session history.
 ---
 
 # Skill: Colab Session Operator
 
-Operate Google Colab environments via the `colab` CLI: provision GPU/TPU sessions, run Python/shell on the VM, sync files, and capture work as notebooks.
+Operate Google Colab environments via the `colab` CLI: provision CPU, GPU or TPU sessions, run Python/shell on the VM, sync files, and capture work as notebooks.
 
 ## Installation
 
@@ -13,7 +13,7 @@ If the user does not already have the `colab` tool installed, it can be acquired
 by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 
 ## When to activate
-- Creating or managing TPU/GPU sessions.
+- Creating or managing CPU, GPU or TPU sessions.
 - Running Python or shell on a remote Colab VM.
 - Syncing files between local and remote.
 - Automating environment setup (packages, auth, Drive).

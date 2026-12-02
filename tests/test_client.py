@@ -404,7 +404,8 @@ def test_client_assign_url_includes_shape_hm(client, mock_session):
     assert "shape=hm" in post_url
 
 
-def test_client_assign_url_omits_shape_for_standard(client, mock_session):
+@pytest.mark.parametrize("shape", [None, Shape.STANDARD])
+def test_client_assign_url_omits_shape_for_standard(client, mock_session, shape):
     get_resp = MagicMock()
     get_resp.ok = True
     get_resp.text = ")]}'\n" + json.dumps(
@@ -426,10 +427,12 @@ def test_client_assign_url_omits_shape_for_standard(client, mock_session):
     )
     mock_session.request.side_effect = [get_resp, post_resp]
 
-    client.assign(uuid.uuid4())
+    client.assign(uuid.uuid4(), shape=shape)
 
     get_url = mock_session.request.call_args_list[0].args[1]
     assert "shape=" not in get_url
+    post_url = mock_session.request.call_args_list[1].args[1]
+    assert "shape=" not in post_url
 
 
 @pytest.mark.parametrize(
@@ -464,9 +467,10 @@ def test_post_assignment_response_parses_machine_shape(raw_shape, expected_shape
         (Accelerator.T4, True, Shape.HIGH_RAM),
         (Accelerator.A100, True, Shape.HIGH_RAM),
         (Accelerator.NONE, True, Shape.HIGH_RAM),
-        (Accelerator.L4, True, None),
-        (Accelerator.V5E1, True, None),
-        (Accelerator.T4, False, None),
+        (Accelerator.L4, True, Shape.STANDARD),
+        (Accelerator.V5E1, True, Shape.STANDARD),
+        (Accelerator.V6E1, True, Shape.STANDARD),
+        (Accelerator.T4, False, Shape.STANDARD),
     ],
 )
 def test_resolve_assign_shape(accelerator, high_mem, expected):

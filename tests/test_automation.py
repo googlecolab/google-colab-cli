@@ -291,6 +291,8 @@ def test_drivefs_hook_replies_after_successful_propagation(
     out = capsys.readouterr().out
     assert "Credentials propagated" in out
     wsclient.stdin_channel.send.assert_called_once()
+
+
 @patch("colab_cli.commands.automation.open_url_in_browser", return_value=True)
 def test_show_drive_auth_url_opens_browser(mock_open, capsys):
     """The consent URL is printed and handed to the browser opener."""
