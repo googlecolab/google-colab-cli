@@ -1138,3 +1138,19 @@ def test_attached_forwarding_stays_off_with_a_tty_or_key(
     assert argv[host - 1] == ("-t" if tty or not cmd else "-T")
     start = argv.index("LogLevel=ERROR") + 1
     assert argv[start : host - 1] == [*NO_FORWARDING, *key]
+
+
+def test_ssh_base_args_hardens_shared_attached_endpoint(real_state, tmp_path, mocker):
+    _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT, SHARED])
+    shared = real_state.store.get("cli2")
+    assert shared is not None and shared.attached is False
+    assert real_state.store.is_attached_endpoint(shared.endpoint) is True
+
+    args = ssh_module._ssh_base_args(shared, None, "interactive")
+
+    start = args.index("LogLevel=ERROR") + 1
+    expected = [
+        item for opt in ssh_module._ATTACHED_SSH_OPTIONS for item in ("-o", opt)
+    ]
+    assert args[start:] == expected
+    assert len(ssh_module._ATTACHED_SSH_OPTIONS) == 7

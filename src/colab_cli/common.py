@@ -211,6 +211,21 @@ class State:
             del self._sessions[name]
         self.history.log_event(name, "session_terminated", {"reason": "pruned"})
 
+    def _refresh_or_prune(self, name: str, s: SessionState) -> Optional[SessionState]:
+        if (
+            s.token_expires_at
+            and s.token_expires_at - datetime.now(timezone.utc) > TOKEN_REFRESH_MARGIN
+        ):
+            return s
+        by_endpoint = {a.endpoint: a for a in self.client.list_assignments()}
+        if s.endpoint in by_endpoint:
+            _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
+            self.store.update_matching(name, s)
+            return s
+        kind = s.attached if isinstance(s.attached, bool) else None
+        self.prune_session(name, kind)
+        return None
+
     def get_session(
         self,
         name: str,
@@ -243,20 +258,10 @@ class State:
             ssh-only.
         """
         s = record if record is not None else self.store.get(name)
-        if s and not allow_attached:
-            refuse_attached_session(self.store, name, s)
-        if s and (
-            not s.token_expires_at
-            or s.token_expires_at - datetime.now(timezone.utc) <= TOKEN_REFRESH_MARGIN
-        ):
-            by_endpoint = {a.endpoint: a for a in self.client.list_assignments()}
-            if s.endpoint in by_endpoint:
-                _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
-                self.store.update_matching(name, s)
-            else:
-                kind = s.attached if isinstance(s.attached, bool) else None
-                self.prune_session(name, kind)
-                s = None
+        if s is not None:
+            if not allow_attached:
+                refuse_attached_session(self.store, name, s)
+            s = self._refresh_or_prune(name, s)
 
         if s is None and not ignore_missing_session:
             typer.echo(f"[colab] Session '{name}' not found.")
