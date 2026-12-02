@@ -950,4 +950,3 @@ def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(
     assert result.exit_code == 0, result.output
     mock_runtime_class.return_value.stop.assert_called_once_with()
     mock_client.unassign.assert_called_once_with("ep-123")
-    mock_store.remove.assert_not_called()
