@@ -97,8 +97,8 @@ def resolve_runtime_options(
     tpu: Optional[str] = None,
     *,
     high_mem: bool = False,
-) -> tuple[Variant, Accelerator, Optional[Shape]]:
-    """Map CLI flags to backend variant, accelerator, and optional shape."""
+) -> tuple[Variant, Accelerator, Shape]:
+    """Map CLI flags to backend variant, accelerator, and machine shape."""
     if tpu:
         variant = Variant.TPU
         accelerator = _parse_accelerator(tpu, TPU_ACCELERATORS, "--tpu")
@@ -224,9 +224,7 @@ def new(
         ),
         variant=variant.value,
         accelerator=accelerator.value,
-        machine_shape=(
-            Shape.HIGH_RAM.name if shape == Shape.HIGH_RAM else Shape.STANDARD.name
-        ),
+        machine_shape=shape.name,
     )
 
     state.store.add(s)

@@ -103,17 +103,15 @@ def resolve_assign_shape(
     accelerator: Optional[Accelerator],
     *,
     high_mem: bool = False,
-) -> Optional[Shape]:
-    """Map CLI intent to the shape query param for /tun/m/assign.
+) -> Shape:
+    """Map CLI intent to the machine shape for /tun/m/assign.
 
     Returns ``Shape.HIGH_RAM`` when high memory was requested and the
-    accelerator supports a choice; otherwise ``None`` (omit the URL param).
+    accelerator supports a choice; otherwise ``Shape.STANDARD``.
     """
-    if not high_mem:
-        return None
-    if accelerator in HIGH_MEM_ONLY_ACCELERATORS:
-        return None
-    return Shape.HIGH_RAM
+    if high_mem and accelerator not in HIGH_MEM_ONLY_ACCELERATORS:
+        return Shape.HIGH_RAM
+    return Shape.STANDARD
 
 
 def shape_display_label(shape: Union[Shape, str, int, None]) -> str:
