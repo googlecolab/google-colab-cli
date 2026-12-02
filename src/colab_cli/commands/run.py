@@ -399,7 +399,7 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
         # The script may have outlived the proxy token.
         fresh = state.get_session(name, ignore_missing_session=True)
         if (
-            fresh
+            fresh is not None
             and not fresh.attached
             and not state.store.is_attached_endpoint(fresh.endpoint)
         ):
