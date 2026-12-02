@@ -900,8 +900,12 @@ def test_attached_session_gets_generic_advice_on_other_statuses(
     result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "att"])
 
     assert result.exit_code == 1
-    generic = ssh_module._explain_handshake_failure(403, b"")
-    assert result.output == f"[colab] {generic}\n"
+    expected = (
+        "[colab] Forbidden (HTTP 403): the server refused this request; the "
+        "runtime-proxy token may lack permission for this action. (A runtime "
+        "without SSH enabled returns 404, not 403.)\n"
+    )
+    assert result.output == expected
 
 
 SECRET_RECORDS = {
@@ -1140,17 +1144,27 @@ def test_attached_forwarding_stays_off_with_a_tty_or_key(
     assert argv[start : host - 1] == [*NO_FORWARDING, *key]
 
 
-def test_ssh_base_args_hardens_shared_attached_endpoint(real_state, tmp_path, mocker):
+@SHELL_AND_COMMAND
+def test_ssh_base_args_hardens_shared_attached_endpoint(
+    real_state, tmp_path, mocker, cmd
+):
     _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT, SHARED])
     shared = real_state.store.get("cli2")
     assert shared is not None and shared.attached is False
     assert real_state.store.is_attached_endpoint(shared.endpoint) is True
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
 
-    args = ssh_module._ssh_base_args(shared, None, "interactive")
+    if cmd:
+        rc = ssh_module._run_remote_command(shared, None, cmd[1:])
+        mode = "cmd"
+    else:
+        rc = ssh_module._run_interactive_shell(shared, None, created=False, rm=False)
+        mode = "interactive"
 
-    start = args.index("LogLevel=ERROR") + 1
-    expected = [
-        item for opt in ssh_module._ATTACHED_SSH_OPTIONS for item in ("-o", opt)
-    ]
-    assert args[start:] == expected
-    assert len(ssh_module._ATTACHED_SSH_OPTIONS) == 7
+    assert rc == 0
+    argv = spawn.call_args.args[0]
+    start = argv.index("LogLevel=ERROR") + 1
+    assert argv[start : start + len(NO_FORWARDING)] == NO_FORWARDING
+
+    args = ssh_module._ssh_base_args(shared, None, mode)
+    assert args[args.index("LogLevel=ERROR") + 1 :] == NO_FORWARDING

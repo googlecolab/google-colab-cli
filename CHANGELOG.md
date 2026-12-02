@@ -42,11 +42,14 @@ below corresponds to a tag of the same name.
   refused on attached sessions, `--rm` is ignored, an endpoint or name a CLI
   session uses is refused in favor of `colab ssh -s NAME`, and an endpoint that
   an attached session of another runtime already uses as its name is refused
-  with `colab stop -s NAME`. Handshake 401, 404,
+  with `colab stop -s NAME`.   Handshake 401, 404,
   429 and 502 failures on attached sessions give attach-specific advice without
-  suggesting `colab new`, `colab stop` or `--force`. An `ssh` command or
-  `Host` block of your own that runs `colab ssh --proxy-mode --attach` as its
-  ProxyCommand keeps its own forwarding settings.
+  suggesting `colab new`, `colab stop` or `--force`. `colab ssh` shells and
+  `-- CMD` force agent, X11, and port forwarding, Kerberos credential
+  delegation, tunnel devices, and connection sharing off for attached sessions
+  and records sharing an attached endpoint; an `ssh` command or `Host` block of
+  your own that runs `colab ssh --proxy-mode --attach` as its ProxyCommand
+  keeps its own forwarding settings.
 - **ssh:** `colab ssh [-s NAME] -- CMD` runs one command on an existing runtime and exits with its status. Output is byte-exact when piped (a PTY only when stdin and stdout are terminals), and it never creates a runtime. Its handshake is tagged `ssh-mode-cmd`.
 - **sessions:** Track sessions attached to runtimes the CLI did not create
   in `sessions.json`, refuse unassignment for attached endpoints, make
@@ -60,12 +63,13 @@ below corresponds to a tag of the same name.
   attached session before any request and point to `colab ssh -s NAME`,
   including `colab url`; commands that load an existing session, `colab url`
   and `colab ssh` also refuse a CLI session whose runtime is attached and point
-  to `colab stop -s NAME`. Shells and commands that `colab ssh` starts on an
-  attached session pass `-o ForwardAgent=no -o ForwardX11=no -o ControlMaster=no
-  -o ControlPath=none -o ClearAllForwardings=yes -o GSSAPIDelegateCredentials=no
-  -o Tunnel=no` to `ssh`, so forwarding, credential delegation, tunnel devices
-  and connection sharing set in `~/.ssh/config` do not apply to them; this
-  covers only the `ssh` that `colab ssh` starts.
+  to `colab stop -s NAME`.   Shells and commands that `colab ssh` starts on an
+  attached session or a record sharing an attached endpoint pass
+  `-o ForwardAgent=no -o ForwardX11=no -o ControlMaster=no -o ControlPath=none
+  -o ClearAllForwardings=yes -o GSSAPIDelegateCredentials=no -o Tunnel=no` to
+  `ssh`, so agent, X11, and port forwarding, Kerberos credential delegation,
+  tunnel devices, and connection sharing set in `~/.ssh/config` do not apply
+  to them; this covers only the `ssh` that `colab ssh` starts.
 - **sessions:** Without `-s`, the unique-session pick skips attached sessions,
   and when only attached sessions are stored (or remain after stale ones are
   pruned) it refuses and names `colab ssh -s NAME` and `colab stop -s NAME`, so
