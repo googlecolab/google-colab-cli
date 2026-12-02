@@ -140,6 +140,198 @@ def _strip_shebang(body: str) -> str:
     return body
 
 
+def _create_run_session(
+    name: str,
+    *,
+    gpu: Optional[str],
+    tpu: Optional[str],
+    high_mem: bool,
+) -> SessionState:
+    """Allocates and persists a fresh Colab runtime for ``colab run``."""
+    from colab_cli.common import state
+
+    state.refuse_attached_name(name)
+    variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
+
+    if high_mem and accelerator in HIGH_MEM_ONLY_ACCELERATORS:
+        typer.echo(
+            "[colab] --high-mem ignored: this accelerator only offers one "
+            "machine shape.",
+            err=True,
+        )
+
+    typer.echo(f"[colab] Creating session '{name}'...", err=True)
+    res = assign_runtime(
+        state.client, variant=variant, accelerator=accelerator, shape=shape
+    )
+
+    if isinstance(res, PostAssignmentResponse):
+        token = res.runtime_proxy_info.token
+        url = res.runtime_proxy_info.url
+        endpoint = res.endpoint
+    else:
+        token = (
+            res.runtime_proxy_info.token
+            if hasattr(res, "runtime_proxy_info")
+            else getattr(res, "runtime_proxy_token", "")
+        )
+        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
+        endpoint = res.endpoint
+
+    s = SessionState(
+        name=name,
+        token=token,
+        url=url,
+        endpoint=endpoint,
+        token_expires_at=(
+            res.runtime_proxy_info.expires_at()
+            if hasattr(res, "runtime_proxy_info")
+            else None
+        ),
+        variant=variant.value,
+        accelerator=accelerator.value,
+        machine_shape=shape.name,
+    )
+
+    state.store.add(s)
+    state.history.log_event(
+        name,
+        "session_created",
+        {
+            "endpoint": endpoint,
+            "variant": variant.value,
+            "accelerator": accelerator.value,
+            "machine_shape": s.machine_shape,
+            "via": "run",
+        },
+    )
+    return s
+
+
+def _prepare_run_working_dir(runtime: ColabRuntime, name: str) -> None:
+    """Initializes ``/content`` as the working directory on the remote kernel."""
+    from colab_cli.common import state
+
+    try:
+        runtime.execute_code(
+            "import os; os.makedirs('/content', exist_ok=True); os.chdir('/content')"
+        )
+    except Exception as e:
+        if is_terminal_error(e):
+            typer.echo(
+                f"[colab] Session '{name}' appears to be lost (404/401).",
+                err=True,
+            )
+            state.prune_session(name, attached=False)
+            raise typer.Exit(1)
+        raise
+
+
+def _stop_run_session(
+    runtime: ColabRuntime,
+    name: str,
+    s: SessionState,
+    *,
+    keep: bool,
+    reason: str,
+    exit_code: int,
+) -> int:
+    """Clears running state, closes the client runtime, and tears down unless kept."""
+    from colab_cli.common import update_matching_state
+
+    s.running = None
+    update_matching_state(name, s, log=logger)
+    # Best-effort runtime close (keeps remote kernel alive for --keep).
+    try:
+        runtime.stop()
+    except Exception:
+        pass
+
+    if not keep:
+        cleanup_ok = _teardown(name, s, reason=reason)
+        if not cleanup_ok and exit_code == 0:
+            return 1
+    return exit_code
+
+
+def _execute_run_script(
+    name: str,
+    s: SessionState,
+    script: str,
+    script_args: List[str],
+    env_vars: dict[str, str],
+    *,
+    timeout: Optional[float],
+    keep: bool,
+) -> tuple[int, str]:
+    """Executes ``script`` in ``s``'s kernel and tears down unless ``keep`` is set."""
+    from colab_cli.common import state, update_matching_state
+
+    exit_code = 0
+    cleanup_reason = "run_completed"
+
+    def on_started(kid):
+        s.kernel_id = kid
+        update_matching_state(name, s, log=logger)
+
+    def on_sess_started(sid):
+        s.session_id = sid
+        update_matching_state(name, s, log=logger)
+
+    runtime = ColabRuntime(
+        s.url,
+        s.token,
+        kernel_id=s.kernel_id,
+        session_id=s.session_id,
+        on_kernel_started=on_started,
+        on_session_started=on_sess_started,
+    )
+
+    try:
+        # Same /content prelude as `colab exec` for consistency.
+        _prepare_run_working_dir(runtime, name)
+
+        payload = _build_script_payload(script, script_args, env_vars)
+        s.running = f"run({os.path.basename(script)})"
+        s.last_execution = (
+            script,
+            None,
+            datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        )
+        update_matching_state(name, s, log=logger)
+
+        try:
+            outputs = runtime.execute_code(
+                payload, output_hook=_make_script_output_hook(), timeout=timeout
+            )
+        except Exception:
+            # Genuine transport-level failure. Cleanup still happens via the
+            # outer finally; surface non-zero exit so callers/CI notice.
+            exit_code = 1
+            cleanup_reason = "run_failed"
+            raise
+        else:
+            exit_code = _exit_code_from_outputs(outputs)
+            if exit_code != 0:
+                cleanup_reason = "run_failed"
+            state.history.log_event(
+                name,
+                "execution",
+                {"code": payload, "outputs": outputs, "via": "run"},
+            )
+    finally:
+        exit_code = _stop_run_session(
+            runtime,
+            name,
+            s,
+            keep=keep,
+            reason=cleanup_reason,
+            exit_code=exit_code,
+        )
+
+    return exit_code, cleanup_reason
+
+
 def run_command(
     ctx: typer.Context,
     script: Annotated[
@@ -234,8 +426,6 @@ def run_command(
     so a single executable .py file can rent a GPU, run, and clean up after
     itself.
     """
-    from colab_cli.common import state, update_matching_state
-
     script_args = script_args or []
     script_args, inline_env = _extract_env_args_from_script_args(script_args)
     env_vars = _parse_env_vars([*(env or []), *inline_env])
@@ -247,143 +437,18 @@ def run_command(
         raise typer.Exit(2)
 
     name = session or f"run-{uuid.uuid4().hex[:6]}"
-    state.refuse_attached_name(name)
-    variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
-
-    if high_mem and accelerator in HIGH_MEM_ONLY_ACCELERATORS:
-        typer.echo(
-            "[colab] --high-mem ignored: this accelerator only offers one "
-            "machine shape.",
-            err=True,
-        )
-
-    typer.echo(f"[colab] Creating session '{name}'...", err=True)
-    res = assign_runtime(
-        state.client, variant=variant, accelerator=accelerator, shape=shape
-    )
-
-    if isinstance(res, PostAssignmentResponse):
-        token = res.runtime_proxy_info.token
-        url = res.runtime_proxy_info.url
-        endpoint = res.endpoint
-    else:
-        token = (
-            res.runtime_proxy_info.token
-            if hasattr(res, "runtime_proxy_info")
-            else getattr(res, "runtime_proxy_token", "")
-        )
-        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
-        endpoint = res.endpoint
-
-    s = SessionState(
-        name=name,
-        token=token,
-        url=url,
-        endpoint=endpoint,
-        token_expires_at=(
-            res.runtime_proxy_info.expires_at()
-            if hasattr(res, "runtime_proxy_info")
-            else None
-        ),
-        variant=variant.value,
-        accelerator=accelerator.value,
-        machine_shape=shape.name,
-    )
-
-    state.store.add(s)
-    state.history.log_event(
-        name,
-        "session_created",
-        {
-            "endpoint": endpoint,
-            "variant": variant.value,
-            "accelerator": accelerator.value,
-            "machine_shape": s.machine_shape,
-            "via": "run",
-        },
-    )
+    s = _create_run_session(name, gpu=gpu, tpu=tpu, high_mem=high_mem)
     typer.echo(f"[colab] Session READY ({name}). Executing {script}...", err=True)
 
-    # ----- Execute the script -------------------------------------------------
-    exit_code = 0
-    cleanup_reason = "run_completed"
-
-    def on_started(kid):
-        s.kernel_id = kid
-        update_matching_state(name, s, log=logger)
-
-    def on_sess_started(sid):
-        s.session_id = sid
-        update_matching_state(name, s, log=logger)
-
-    runtime = ColabRuntime(
-        s.url,
-        s.token,
-        kernel_id=s.kernel_id,
-        session_id=s.session_id,
-        on_kernel_started=on_started,
-        on_session_started=on_sess_started,
+    exit_code, _ = _execute_run_script(
+        name,
+        s,
+        script,
+        script_args,
+        env_vars,
+        timeout=timeout,
+        keep=keep,
     )
-
-    try:
-        # Same /content prelude as `colab exec` for consistency.
-        try:
-            runtime.execute_code(
-                "import os; os.makedirs('/content', exist_ok=True); "
-                "os.chdir('/content')"
-            )
-        except Exception as e:
-            if is_terminal_error(e):
-                typer.echo(
-                    f"[colab] Session '{name}' appears to be lost (404/401).",
-                    err=True,
-                )
-                state.prune_session(name, attached=False)
-                raise typer.Exit(1)
-            raise
-
-        payload = _build_script_payload(script, script_args, env_vars)
-        s.running = f"run({os.path.basename(script)})"
-        s.last_execution = (
-            script,
-            None,
-            datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        )
-        update_matching_state(name, s, log=logger)
-
-        try:
-            outputs = runtime.execute_code(
-                payload, output_hook=_make_script_output_hook(), timeout=timeout
-            )
-        except Exception:
-            # Genuine transport-level failure. Cleanup still happens via the
-            # outer finally; surface non-zero exit so callers/CI notice.
-            exit_code = 1
-            cleanup_reason = "run_failed"
-            raise
-        else:
-            exit_code = _exit_code_from_outputs(outputs)
-            if exit_code != 0:
-                cleanup_reason = "run_failed"
-            state.history.log_event(
-                name,
-                "execution",
-                {"code": payload, "outputs": outputs, "via": "run"},
-            )
-    finally:
-        s.running = None
-        update_matching_state(name, s, log=logger)
-        # Best-effort runtime close (keeps remote kernel alive for --keep).
-        try:
-            runtime.stop()
-        except Exception:
-            pass
-
-        if not keep:
-            cleanup_ok = _teardown(name, s, reason=cleanup_reason)
-            if not cleanup_ok and exit_code == 0:
-                exit_code = 1
-
     if exit_code != 0:
         raise typer.Exit(exit_code)
 

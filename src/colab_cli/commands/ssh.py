@@ -592,6 +592,8 @@ def _ssh_base_args(
     and connection sharing from ``~/.ssh/config`` are turned off on the
     command line.
     """
+    from colab_cli.common import state
+
     args = [
         "ssh",
         "-o",
@@ -603,7 +605,10 @@ def _ssh_base_args(
         "-o",
         "LogLevel=ERROR",
     ]
-    if session.attached is True:
+    if (
+        session.attached is True
+        or state.store.is_attached_endpoint(session.endpoint) is True
+    ):
         for option in _ATTACHED_SSH_OPTIONS:
             args.extend(["-o", option])
     if identity:
@@ -906,6 +911,22 @@ def _run_attach(
     return _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
 
 
+def _refuse_stored_force(session: Optional[str]) -> None:
+    if session is None:
+        return
+    from colab_cli.common import state
+
+    stored = state.store.get(session)
+    if stored is not None:
+        ssh_attach.refuse_force_on_attached(stored)
+
+
+def _apply_force(force: bool, s: SessionState) -> None:
+    if force:
+        ssh_attach.refuse_force_on_attached(s)
+        _killStaleSshd(s)
+
+
 def ssh(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
@@ -1053,18 +1074,12 @@ def ssh(
                 cmd=cmd,
             )
         )
-    if force and session is not None:
-        from colab_cli.common import state
-
-        stored = state.store.get(session)
-        if stored is not None:
-            ssh_attach.refuse_force_on_attached(stored)
+    if force:
+        _refuse_stored_force(session)
     if cmd:
         with contextlib.redirect_stdout(sys.stderr):
             key, s = _resolve_session(session)
-        if force:
-            ssh_attach.refuse_force_on_attached(s)
-            _killStaleSshd(s)
+        _apply_force(force, s)
         _warn_accelerator_ignored(gpu, tpu, False, high_mem=high_mem)
         if rm:
             typer.echo("[colab] --rm ignored with -- CMD.", err=True)
@@ -1077,18 +1092,14 @@ def ssh(
         )
     if proxy_mode:
         key, s, created = _select_proxy_session(session, gpu, tpu, high_mem=high_mem)
-        if force:
-            ssh_attach.refuse_force_on_attached(s)
-            _killStaleSshd(s)
+        _apply_force(force, s)
         _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
         raise typer.Exit(
             code=_run_proxy_bridge(s, identity, rm, ssh_mode, session_key=key)
         )
 
     key, s, created = _select_interactive_session(session, gpu, tpu, high_mem=high_mem)
-    if force:
-        ssh_attach.refuse_force_on_attached(s)
-        _killStaleSshd(s)
+    _apply_force(force, s)
     _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
     raise typer.Exit(
         code=_run_interactive_shell(s, identity, created, rm, session_key=key)
