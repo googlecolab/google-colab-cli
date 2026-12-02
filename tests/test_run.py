@@ -929,15 +929,21 @@ def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(
     script_path,
 ):
     mock_client.assign.return_value = assign_response
-    mock_runtime_class.return_value.execute_code.return_value = []
     mock_store.is_attached_endpoint.return_value = False
-    mock_store.get.return_value = SessionState(
-        name="job1",
-        token="t",
-        url="http://u",
-        endpoint="ep-123",
-        attached=True,
-    )
+    mock_store.get.return_value = None
+
+    def mark_attached_during_run(code, **kwargs):
+        if "hello from script" in code:
+            mock_store.get.return_value = SessionState(
+                name="job1",
+                token="t",
+                url="http://u",
+                endpoint="ep-123",
+                attached=True,
+            )
+        return []
+
+    mock_runtime_class.return_value.execute_code.side_effect = mark_attached_during_run
 
     result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
 
