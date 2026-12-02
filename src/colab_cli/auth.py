@@ -127,9 +127,9 @@ def _check_linux_keyring_locked(
                 if collection_path
                 else secretstorage.Collection(bus)
             )
-            if collection.is_locked() and not (
-                cancel_event is not None and cancel_event.is_set()
-            ):
+            if collection.is_locked():
+                if cancel_event is not None and cancel_event.is_set():
+                    return
                 label = collection.get_label() or collection.collection_path
                 msg = (
                     f"Keyring '{label}' is locked; waiting on unlock prompt for "
