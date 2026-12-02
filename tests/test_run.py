@@ -20,11 +20,13 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from typer.testing import CliRunner
 
 from colab_cli.cli import app
 from colab_cli.client import (
     Accelerator,
+    ColabRequestError,
     PostAssignmentResponse,
     RuntimeProxyInfo,
     TooManyAssignmentsError,
@@ -159,6 +161,47 @@ def test_run_412_shows_friendly_error_and_exits(
 
     assert result.exit_code != 0
     assert "precondition" in result.output.lower()
+    mock_client.unassign.assert_not_called()
+    mock_store.add.assert_not_called()
+
+
+def test_run_503_shows_friendly_error_and_exits(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    script_path,
+):
+    response = MagicMock()
+    response.status_code = 503
+    response.reason = "Service Unavailable"
+    mock_client.assign.side_effect = ColabRequestError(
+        "unavailable", request=MagicMock(), response=response
+    )
+
+    result = runner.invoke(app, ["run", "--gpu", "G4", str(script_path)])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "HTTP 503" in result.output
+    assert "terms of service" in result.output.lower()
+    mock_client.unassign.assert_not_called()
+    mock_store.add.assert_not_called()
+
+
+def test_run_read_timeout_shows_friendly_error_and_exits(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    script_path,
+):
+    mock_client.assign.side_effect = requests.exceptions.ReadTimeout("timed out")
+
+    result = runner.invoke(app, ["run", "--gpu", "A100", str(script_path)])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "timed out" in result.output.lower()
+    assert "colab sessions" in result.output
     mock_client.unassign.assert_not_called()
     mock_store.add.assert_not_called()
 

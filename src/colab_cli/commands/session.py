@@ -13,12 +13,15 @@
 # limitations under the License.
 
 import uuid
-from typing import Optional
+from typing import Optional, Union
+
+import requests
 import typer
 from typing_extensions import Annotated
 
 from colab_cli.client import (
     Accelerator,
+    Assignment,
     ColabRequestError,
     HIGH_MEM_ONLY_ACCELERATORS,
     PostAssignmentResponse,
@@ -113,6 +116,64 @@ def resolve_runtime_options(
     return variant, accelerator, shape
 
 
+def assign_runtime(
+    client,
+    *,
+    variant: Variant,
+    accelerator: Accelerator,
+    shape: Optional[Shape],
+) -> Union[PostAssignmentResponse, Assignment]:
+    """Allocate a runtime via ``client.assign`` with actionable error handling."""
+    try:
+        return client.assign(
+            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
+        )
+    except TooManyAssignmentsError:
+        typer.echo(
+            "[colab] Allocation refused (precondition failed). This can mean "
+            "too many active sessions, or a temporary usage or capacity "
+            "limit for the requested runtime. Run `colab stop` to free up a "
+            "session, wait and retry, or try a different accelerator.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    except requests.exceptions.ReadTimeout:
+        hardware = _hardware_label(accelerator.value)
+        typer.echo(
+            f"[colab] Allocation request for {hardware} timed out. "
+            "Run `colab sessions` to check if an assignment succeeded on the "
+            "server, or set COLAB_CLI_REQUEST_TIMEOUT to allow a longer wait.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    except ColabRequestError as e:
+        status = get_status_code(e)
+        if status == 400 and accelerator != Accelerator.NONE:
+            typer.echo(
+                f"[colab] Backend rejected accelerator '{accelerator.value}'. "
+                "You may not have quota or entitlement for this accelerator on "
+                "your account. Try a different one (e.g. --gpu T4) or omit "
+                "--gpu/--tpu for a CPU runtime.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        if status in (502, 503, 504):
+            hardware = _hardware_label(accelerator.value)
+            shape_hint = " or omit --high-mem" if shape == Shape.HIGH_RAM else ""
+            typer.echo(
+                f"[colab] Backend returned HTTP {status} while allocating "
+                f"{hardware}. If this is a newly entitled or first-time Colab "
+                "account, open https://colab.research.google.com/ once in a "
+                "browser to accept the Colab Terms of Service. Otherwise, "
+                "capacity for this runtime may be temporarily unavailable; "
+                f"wait and retry, try another accelerator{shape_hint}, or "
+                "check `colab sessions`.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        raise
+
+
 def new(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
@@ -163,39 +224,9 @@ def new(
         )
 
     typer.echo(f"[colab] Creating session '{name}'...")
-    try:
-        res = state.client.assign(
-            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
-        )
-    except TooManyAssignmentsError:
-        # The Colab backend returns 412 when it refuses the assignment. This
-        # usually means too many active sessions, or a temporary usage or
-        # capacity limit for the requested runtime. Translate that to a
-        # friendly, actionable message instead of a raw traceback.
-        typer.echo(
-            "[colab] Allocation refused (precondition failed). This can mean "
-            "too many active sessions, or a temporary usage or capacity "
-            "limit for the requested runtime. Run `colab stop` to free up a "
-            "session, wait and retry, or try a different accelerator.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-    except ColabRequestError as e:
-        # The Colab backend returns 400 when the caller is not entitled to the
-        # requested accelerator (e.g. no A100 quota). Translate that to a
-        # friendly, actionable message instead of a raw traceback. We only
-        # interpret it this way when an accelerator was actually requested;
-        # otherwise we re-raise so the user sees the real cause.
-        if get_status_code(e) == 400 and accelerator != Accelerator.NONE:
-            typer.echo(
-                f"[colab] Backend rejected accelerator '{accelerator.value}'. "
-                "You may not have quota or entitlement for this accelerator on "
-                "your account. Try a different one (e.g. --gpu T4) or omit "
-                "--gpu/--tpu for a CPU runtime.",
-                err=True,
-            )
-            raise typer.Exit(code=1)
-        raise
+    res = assign_runtime(
+        state.client, variant=variant, accelerator=accelerator, shape=shape
+    )
 
     if isinstance(res, PostAssignmentResponse):
         token = res.runtime_proxy_info.token

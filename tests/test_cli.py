@@ -19,6 +19,7 @@ from unittest.mock import MagicMock, call, patch
 import click
 from keyring.errors import KeyringError
 import pytest
+import requests
 import typer
 from typer.testing import CliRunner
 
@@ -743,6 +744,59 @@ def test_cli_new_412_without_accelerator_shows_friendly_error(mock_client, mock_
 
     assert result.exit_code != 0
     assert "precondition" in result.output.lower()
+    mock_store.add.assert_not_called()
+
+
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_cli_new_transient_http_error_shows_friendly_error(
+    mock_client, mock_store, status
+):
+    response = MagicMock()
+    response.status_code = status
+    response.reason = "Service Unavailable"
+    mock_client.assign.side_effect = ColabRequestError(
+        "unavailable", request=MagicMock(), response=response
+    )
+
+    result = runner.invoke(app, ["new", "--gpu", "G4"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert f"HTTP {status}" in result.output
+    assert "G4" in result.output
+    assert "https://colab.research.google.com/" in result.output
+    assert "terms of service" in result.output.lower()
+    assert "colab sessions" in result.output
+    mock_store.add.assert_not_called()
+
+
+def test_cli_new_503_high_mem_mentions_high_mem_fallback(mock_client, mock_store):
+    response = MagicMock()
+    response.status_code = 503
+    response.reason = "Service Unavailable"
+    mock_client.assign.side_effect = ColabRequestError(
+        "unavailable", request=MagicMock(), response=response
+    )
+
+    result = runner.invoke(app, ["new", "--gpu", "A100", "--high-mem"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "--high-mem" in result.output
+    mock_store.add.assert_not_called()
+
+
+def test_cli_new_read_timeout_shows_friendly_error(mock_client, mock_store):
+    mock_client.assign.side_effect = requests.exceptions.ReadTimeout("timed out")
+
+    result = runner.invoke(app, ["new", "--gpu", "A100"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "timed out" in result.output.lower()
+    assert "A100" in result.output
+    assert "colab sessions" in result.output
+    assert "COLAB_CLI_REQUEST_TIMEOUT" in result.output
     mock_store.add.assert_not_called()
 
 
