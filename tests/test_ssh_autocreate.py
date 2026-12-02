@@ -60,12 +60,13 @@ def _patch_interactive(mocker):
     return mocker.patch.object(ssh_module, "_run_interactive_ssh", return_value=0)
 
 
-def _patch_proxy(mocker):
+def _patch_proxy(mocker, *, patch_bridge: bool = True):
     mocker.patch.object(
         ssh_module, "_resolve_pubkey", return_value="ssh-ed25519 AAAA u@h"
     )
     mocker.patch.object(ssh_module, "_connect_websocket", return_value=MagicMock())
-    mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
+    if patch_bridge:
+        mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
 
 
 # --- bare `colab ssh`: create / reuse / ambiguous ---------------------------
@@ -392,7 +393,7 @@ def test_ssh_rm_proxy_removes_shared_attached_endpoint(
         "colab_cli.commands.session.ColabRuntime", create_autospec(ColabRuntime)
     )
     mocker.patch("signal.signal", autospec=True)
-    _patch_proxy(mocker)
+    _patch_proxy(mocker, patch_bridge=False)
 
     def attach_during_bridge(*_, **__):
         store.add(
@@ -407,7 +408,10 @@ def test_ssh_rm_proxy_removes_shared_attached_endpoint(
         return 0
 
     mocker.patch.object(
-        ssh_module, "_bridge_proxy_mode", side_effect=attach_during_bridge
+        ssh_module,
+        "_bridge_proxy_mode",
+        side_effect=attach_during_bridge,
+        autospec=True,
     )
 
     result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "cli2", "--rm"])
