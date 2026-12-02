@@ -165,7 +165,7 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
     raise typer.Exit(code=2)
 
 
-def _resolve_session(name: Optional[str]) -> tuple[str, SessionState]:
+def _resolve_session(name: str | None) -> tuple[str, SessionState]:
     """Resolves the named session, or exits with an actionable message.
 
     Args:
@@ -508,10 +508,10 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
 
 def _proxy_command(
     session: SessionState,
-    identity: Optional[str],
+    identity: str | None,
     mode: str,
     *,
-    session_key: Optional[str] = None,
+    session_key: str | None = None,
 ) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
@@ -582,10 +582,10 @@ _ATTACHED_SSH_OPTIONS = (
 
 def _ssh_base_args(
     session: SessionState,
-    identity: Optional[str],
+    identity: str | None,
     mode: str,
     *,
-    session_key: Optional[str] = None,
+    session_key: str | None = None,
 ) -> list[str]:
     """Builds the shared ``ssh`` invocation (ProxyCommand + hardening).
 
@@ -625,9 +625,9 @@ def _ssh_base_args(
 
 def _run_interactive_ssh(
     session: SessionState,
-    identity: Optional[str],
+    identity: str | None,
     *,
-    session_key: Optional[str] = None,
+    session_key: str | None = None,
 ) -> int:
     """Spawns an interactive ``ssh`` that uses this CLI as its ProxyCommand.
 
@@ -660,10 +660,10 @@ def _run_interactive_ssh(
 
 def _run_remote_command(
     session: SessionState,
-    identity: Optional[str],
+    identity: str | None,
     cmd: list[str],
     *,
-    session_key: Optional[str] = None,
+    session_key: str | None = None,
 ) -> int:
     """Runs CMD in ``/content`` over ``ssh`` and returns ssh's exit code.
 
@@ -846,11 +846,11 @@ def _run_proxy_bridge(
 
 def _run_interactive_shell(
     s: SessionState,
-    identity: Optional[str],
+    identity: str | None,
     created: bool,
     rm: bool,
     *,
-    session_key: Optional[str] = None,
+    session_key: str | None = None,
 ) -> int:
     """Runs the interactive ssh shell, honoring ``--rm`` on exit.
 
@@ -882,15 +882,15 @@ def _run_attach(
     attach: str,
     *,
     proxy_mode: bool,
-    session: Optional[str],
-    identity: Optional[str],
-    gpu: Optional[str],
-    tpu: Optional[str],
+    session: str | None,
+    identity: str | None,
+    gpu: str | None,
+    tpu: str | None,
     high_mem: bool,
     rm: bool,
     force: bool,
     ssh_mode: str,
-    cmd: Optional[list[str]],
+    cmd: list[str] | None,
 ) -> int:
     """Validates attach options and runs the shell, command, or bridge."""
     ssh_attach.check_options(

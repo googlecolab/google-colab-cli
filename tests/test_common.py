@@ -224,3 +224,32 @@ def test_exit_attached_runtime_names_ssh_and_stop(capsys):
     assert exc.value.exit_code == 1
     assert "`colab ssh -s 'nb 1'`" in err
     assert "`colab stop -s 'cli 2'`" in err
+
+
+def test_set_config_path_same_path_preserves_caches(tmp_path):
+    path = str(tmp_path / "sessions.json")
+    st = State()
+    st.config_path = path
+    cached_store = st._store = StateStore(path)
+    cached_sessions = st._sessions = {}
+
+    st.set_config_path(path)
+
+    assert st.config_path == path
+    assert st._store is cached_store
+    assert st._sessions is cached_sessions
+
+
+def test_set_config_path_different_path_resets_caches(tmp_path):
+    first = str(tmp_path / "first.json")
+    second = str(tmp_path / "second.json")
+    st = State()
+    st.config_path = first
+    st._store = StateStore(first)
+    st._sessions = {}
+
+    st.set_config_path(second)
+
+    assert st.config_path == second
+    assert st._store is None
+    assert st._sessions is None

@@ -17,9 +17,12 @@ import io
 import json
 import shlex
 import socket
-from unittest.mock import MagicMock
+from types import MappingProxyType
+from unittest.mock import MagicMock, create_autospec
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
+from google.auth.credentials import Credentials
 import jupyter_kernel_client
 import pytest
 import websocket
@@ -68,7 +71,9 @@ def ws_connect(mocker):
     return mocker.patch.object(websocket.WebSocket, "connect", autospec=True)
 
 
-_IMPORTED_GLOBALS = {m: dict(vars(m)) for m in (ssh_module, ssh_attach)}
+_IMPORTED_GLOBALS = MappingProxyType(
+    {m: MappingProxyType(dict(vars(m))) for m in (ssh_module, ssh_attach)}
+)
 
 
 @pytest.fixture(autouse=True)
@@ -130,7 +135,9 @@ def test_attach_saves_the_listed_variant_and_shape(
             token="t", tokenExpiresInSeconds=3600, url="https://att-ep"
         ),
     )
-    mocker.patch.object(real_state.client, "list_assignments", return_value=[listed])
+    mocker.patch.object(
+        real_state.client, "list_assignments", return_value=[listed], autospec=True
+    )
 
     result = runner.invoke(app, list(ATTACH_ARGV))
 
@@ -184,7 +191,7 @@ def test_missing_key_on_attach_leaves_the_store(
     real_state, tmp_path, mocker, ws_connect
 ):
     _listing(real_state, tmp_path, mocker, "att-ep", records=(ATT,))
-    mocker.patch.object(ssh_module, "_resolve_pubkey", REAL_RESOLVE_PUBKEY)
+    mocker.patch.object(ssh_module, "_resolve_pubkey", new=REAL_RESOLVE_PUBKEY)
     before = _session_bytes(tmp_path)
 
     result = runner.invoke(app, list(ATTACH_ARGV))
@@ -198,12 +205,13 @@ def test_on_connect_error_closes_websocket_without_bridging(
     real_state, tmp_path, mocker, ws_connect
 ):
     _listing(real_state, tmp_path, mocker, "att-ep")
-    close = mocker.patch.object(websocket.WebSocket, "close")
-    bridge = mocker.patch.object(ssh_module, "_bridge_proxy_mode")
+    close = mocker.patch.object(websocket.WebSocket, "close", autospec=True)
+    bridge = ssh_module._bridge_proxy_mode
     mocker.patch.object(
         real_state.store,
         "save_attached",
         side_effect=StoreFileError("sessions.json", "it is damaged"),
+        autospec=True,
     )
 
     result = runner.invoke(app, list(ATTACH_ARGV))
@@ -342,8 +350,8 @@ def test_attach_takes_no_session_shape_or_force(
     real_state, tmp_path, mocker, ws_connect, argv
 ):
     _listing(real_state, tmp_path, mocker, "att-ep")
-    kill_sshd = mocker.patch.object(ssh_module, "_killStaleSshd")
-    spawn = mocker.patch.object(ssh_module.subprocess, "call")
+    kill_sshd = mocker.patch.object(ssh_module, "_killStaleSshd", autospec=True)
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", autospec=True)
 
     result = runner.invoke(app, argv)
 
@@ -364,14 +372,18 @@ def _setup_attach_shell_test(real_state, tmp_path, mocker, listed, records, spaw
     _listing(real_state, tmp_path, mocker, *(listed or []), records=records)
     if listed is None:
         use_guarded_client(real_state, mocker)
-    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
-    mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
-    mocker.patch.object(websocket.WebSocket, "connect")
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk", autospec=True)
+    mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0, autospec=True)
+    mocker.patch.object(websocket.WebSocket, "connect", autospec=True)
     refusal = AssertionError("attach never creates a runtime")
-    mocker.patch.object(session_cmd, "new", side_effect=refusal)
-    mocker.patch.object(ssh_module, "_auto_create_session", side_effect=refusal)
+    mocker.patch.object(session_cmd, "new", side_effect=refusal, autospec=True)
+    mocker.patch.object(
+        ssh_module, "_auto_create_session", side_effect=refusal, autospec=True
+    )
     guards = _block_other_traffic(mocker)
-    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=spawn_code)
+    spawn = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=spawn_code, autospec=True
+    )
     return guards, spawn
 
 
@@ -491,7 +503,9 @@ def test_attached_record_shell_and_command_child_follows_listing(
 @SHELL_AND_COMMAND
 def test_attach_shell_and_command_ignore_rm_once(real_state, tmp_path, mocker, cmd):
     _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
-    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    spawn = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=0, autospec=True
+    )
     before = _session_bytes(tmp_path)
 
     result = runner.invoke(app, ["ssh", "--attach", "att-ep", "--rm", *cmd])
@@ -506,7 +520,9 @@ def test_attach_shell_and_command_ignore_rm_once(real_state, tmp_path, mocker, c
 @SHELL_AND_COMMAND
 def test_bare_ssh_on_a_sole_attached_record_attaches(real_state, tmp_path, mocker, cmd):
     _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
-    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    spawn = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=0, autospec=True
+    )
 
     result = runner.invoke(app, ["ssh", *cmd])
 
@@ -540,8 +556,8 @@ def test_force_on_stored_attached_session_is_refused(
     real_state, tmp_path, mocker, ws_connect, argv
 ):
     _listing(real_state, tmp_path, mocker, "att-ep", records=[ATT])
-    kill_sshd = mocker.patch.object(ssh_module, "_killStaleSshd")
-    spawn = mocker.patch.object(ssh_module.subprocess, "call")
+    kill_sshd = mocker.patch.object(ssh_module, "_killStaleSshd", autospec=True)
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", autospec=True)
 
     result = runner.invoke(app, argv)
 
@@ -602,7 +618,9 @@ def test_unlisted_endpoint_names_the_account(
     real_state, tmp_path, mocker, ws_connect, tokeninfo, account
 ):
     _listing(real_state, tmp_path, mocker, "other-ep")
-    credentials = MagicMock(token=None, valid=False)
+    credentials = create_autospec(Credentials, instance=True)
+    credentials.token = None
+    credentials.valid = False
 
     def refresh_token(_request):
         credentials.token = "cli-token"
@@ -610,7 +628,7 @@ def test_unlisted_endpoint_names_the_account(
     credentials.refresh.side_effect = refresh_token
     real_state.client.session.credentials = credentials
     real_state.client.colab_domain = "https://colab.example.test"
-    urlopen = mocker.patch("urllib.request.urlopen")
+    urlopen = mocker.patch.object(urllib.request, "urlopen", autospec=True)
     if isinstance(tokeninfo, Exception):
         urlopen.side_effect = tokeninfo
     else:
@@ -644,8 +662,13 @@ def _block_other_traffic(mocker) -> list[MagicMock]:
         (jupyter_kernel_client.KernelClient, "__init__"),
     ]
     refusal = OSError("network use outside the test's fakes")
-    guards = [mocker.patch.object(o, a, side_effect=refusal) for o, a in blocked]
-    guards.extend(mocker.patch.object(o, a, return_value=None) for o, a in built)
+    guards = [
+        mocker.patch.object(o, a, side_effect=refusal, autospec=True)
+        for o, a in blocked
+    ]
+    guards.extend(
+        mocker.patch.object(o, a, return_value=None, autospec=True) for o, a in built
+    )
     return guards
 
 
@@ -748,10 +771,16 @@ def test_attach_sends_only_the_listing_and_one_ssh_websocket(
     _listing(real_state, tmp_path, mocker, *(listed or []), records=others)
     if listed is None:
         use_guarded_client(real_state, mocker)
-    credentials = MagicMock(token="cli-token", valid=False)
+    credentials = create_autospec(Credentials, instance=True)
+    credentials.token = "cli-token"
+    credentials.valid = False
     real_state.client.session.credentials = credentials
-    tokeninfo = mocker.patch.object(ssh_attach, "token_info")
-    tokeninfo.return_value = {"email": "me@example.com"}
+    tokeninfo = mocker.patch.object(
+        ssh_attach,
+        "token_info",
+        return_value={"email": "me@example.com"},
+        autospec=True,
+    )
     kept = {name: real_state.store.get(name) for name, _, _ in others}
     guards = _block_other_traffic(mocker)
     argv = _child_argv("cmd") if child else list(ATTACH_ARGV)
@@ -777,33 +806,37 @@ def test_sync_never_stores_a_runtime_it_does_not_know(real_state, tmp_path, mock
     assert _store_files(tmp_path) == ["sessions.json"]
 
 
-ATTACHED_ADVICE = {
-    (401, b""): [
-        "Run `colab status` to refresh saved tokens",
-        "reconnect it in the notebook",
-    ],
-    (404, b""): ["a past runtime version", "SSH is not enabled", "disconnected"],
-    (429, b""): ["Already-active SSH session (HTTP 429)", "Disconnect it"],
-    (429, b'{"error":"already-active-session","limit":2}'): [
-        "2 of 2 SSH sessions in use",
-    ],
-    (502, b""): ["SSH server did not answer", "Try again"],
-}
+ATTACHED_ADVICE = MappingProxyType(
+    {
+        (401, b""): (
+            "Run `colab status` to refresh saved tokens",
+            "reconnect it in the notebook",
+        ),
+        (404, b""): ("a past runtime version", "SSH is not enabled", "disconnected"),
+        (429, b""): ("Already-active SSH session (HTTP 429)", "Disconnect it"),
+        (429, b'{"error":"already-active-session","limit":2}'): (
+            "2 of 2 SSH sessions in use",
+        ),
+        (502, b""): ("SSH server did not answer", "Try again"),
+    }
+)
 FORBIDDEN_ON_ATTACH = ("colab new", "colab stop", "--attach", "--force")
-ATTACHED_ENTRY_POINTS = {
-    "attach": lambda: ([CLI, ATT], list(ATTACH_ARGV)),
-    "shell-child": lambda: ([CLI, ATT], _child_argv("interactive")),
-    "command-child": lambda: ([CLI, ATT], _child_argv("cmd")),
-    "stored-name": lambda: ([CLI, ATT], ["ssh", "--proxy-mode", "-s", "att"]),
-    "bare-sole-attached": lambda: ([ATT], ["ssh", "--proxy-mode"]),
-}
-CLI_ADVICE = [
+ATTACHED_ENTRY_POINTS = MappingProxyType(
+    {
+        "attach": lambda: ([CLI, ATT], list(ATTACH_ARGV)),
+        "shell-child": lambda: ([CLI, ATT], _child_argv("interactive")),
+        "command-child": lambda: ([CLI, ATT], _child_argv("cmd")),
+        "stored-name": lambda: ([CLI, ATT], ["ssh", "--proxy-mode", "-s", "att"]),
+        "bare-sole-attached": lambda: ([ATT], ["ssh", "--proxy-mode"]),
+    }
+)
+CLI_ADVICE = (
     (401, b"", "colab new"),
     (404, b"", "colab new"),
     (429, b"", "--force"),
     (429, b'{"error":"already-active-session","limit":2}', "--force"),
     (502, b"", "colab new"),
-]
+)
 
 
 def _assert_attached_advice(output: str, status: int, body: bytes) -> None:
@@ -910,16 +943,20 @@ def test_attached_session_gets_generic_advice_on_other_statuses(
     assert result.output == expected
 
 
-SECRET_RECORDS = {
-    "endpoint": ("mine", "att-ep", False),
-    "name": ("att-ep", "mine-ep", False),
-    "attached-name": ("att-ep", "mine-ep", True),
-}
-SECRET_ARGVS = {
-    "proxy": list(ATTACH_ARGV),
-    "shell": ["ssh", "--attach", "att-ep"],
-    "command": ["ssh", "--attach", "att-ep", "--", "ls"],
-}
+SECRET_RECORDS = MappingProxyType(
+    {
+        "endpoint": ("mine", "att-ep", False),
+        "name": ("att-ep", "mine-ep", False),
+        "attached-name": ("att-ep", "mine-ep", True),
+    }
+)
+SECRET_ARGVS = MappingProxyType(
+    {
+        "proxy": ATTACH_ARGV,
+        "shell": ("ssh", "--attach", "att-ep"),
+        "command": ("ssh", "--attach", "att-ep", "--", "ls"),
+    }
+)
 
 
 def _secret_record(kind: str) -> SessionState:
@@ -952,9 +989,9 @@ def test_attach_never_shows_or_logs_secrets(
 ):
     _listing(real_state, tmp_path, mocker, *listed)
     ws_connect.side_effect = failure
-    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0, autospec=True)
 
-    result = runner.invoke(app, argv)
+    result = runner.invoke(app, list(argv))
 
     _assert_no_attach_secrets(result, tmp_path, listed)
 
@@ -965,9 +1002,9 @@ def test_attach_listing_error_never_shows_or_logs_secrets(
 ):
     _listing(real_state, tmp_path, mocker)
     use_guarded_client(real_state, mocker)
-    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0, autospec=True)
 
-    result = runner.invoke(app, argv)
+    result = runner.invoke(app, list(argv))
 
     _assert_no_attach_secrets(result, tmp_path)
 
@@ -983,9 +1020,9 @@ def test_attach_stored_clash_never_shows_or_logs_secrets(
 ):
     _listing(real_state, tmp_path, mocker, "att-ep")
     real_state.store.add(_secret_record(kind))
-    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0, autospec=True)
 
-    result = runner.invoke(app, argv)
+    result = runner.invoke(app, list(argv))
 
     _assert_no_attach_secrets(result, tmp_path, ["att-ep"])
 
@@ -1006,9 +1043,9 @@ def test_attach_listing_clash_never_shows_or_logs_secrets(
         return real_req(method, url, **kwargs)
 
     real_state.client.session.request = add_clash_before_request
-    mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    mocker.patch.object(ssh_module.subprocess, "call", return_value=0, autospec=True)
 
-    result = runner.invoke(app, argv)
+    result = runner.invoke(app, list(argv))
 
     _assert_no_attach_secrets(result, tmp_path, ["att-ep"])
 
@@ -1065,7 +1102,7 @@ def test_ssh_refuses_cli_session_sharing_an_attached_runtime(
     expired = fresh_session(*SHARED)
     expired.token_expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
     real_state.store.add(expired)
-    spawn = mocker.patch.object(ssh_module.subprocess, "call")
+    spawn = mocker.patch.object(ssh_module.subprocess, "call", autospec=True)
 
     result = runner.invoke(app, argv)
 
@@ -1078,7 +1115,7 @@ def test_ssh_refuses_cli_session_sharing_an_attached_runtime(
     spawn.assert_not_called()
 
 
-NO_FORWARDING = [
+NO_FORWARDING = tuple(
     item
     for opt in (
         "ForwardAgent=no",
@@ -1090,18 +1127,22 @@ NO_FORWARDING = [
         "Tunnel=no",
     )
     for item in ("-o", opt)
-]
-FORWARDING_ENTRIES = {
-    "typed-attach": (["--attach", "att-ep"], [], True),
-    "stored-name": (["-s", "att"], [CLI, ATT], True),
-    "bare-sole-attached": ([], [ATT], True),
-    "cli-session": (["-s", "cli"], [CLI, ATT], False),
-}
-ARGV_SHAPES = {
-    "command-tty": (["--", "ls"], True, []),
-    "shell-key": ([], False, ["-i", "/k"]),
-    "command-key": (["--", "ls"], False, ["-i", "/k"]),
-}
+)
+FORWARDING_ENTRIES = MappingProxyType(
+    {
+        "typed-attach": (("--attach", "att-ep"), (), True),
+        "stored-name": (("-s", "att"), (CLI, ATT), True),
+        "bare-sole-attached": ((), (ATT,), True),
+        "cli-session": (("-s", "cli"), (CLI, ATT), False),
+    }
+)
+ARGV_SHAPES = MappingProxyType(
+    {
+        "command-tty": (("--", "ls"), True, ()),
+        "shell-key": ((), False, ("-i", "/k")),
+        "command-key": (("--", "ls"), False, ("-i", "/k")),
+    }
+)
 
 
 @SHELL_AND_COMMAND
@@ -1111,14 +1152,16 @@ def test_attached_sessions_turn_forwarding_off(
 ):
     target, records, attached = FORWARDING_ENTRIES[entry]
     _listing(real_state, tmp_path, mocker, "att-ep", "cli-ep", records=records)
-    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    spawn = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=0, autospec=True
+    )
 
     result = runner.invoke(app, ["ssh", *target, *cmd])
 
     assert result.exit_code == 0, result.output
     argv = spawn.call_args.args[0]
     head = argv[: argv.index("root@colab-runtime")]
-    windows = [head[i : i + len(NO_FORWARDING)] for i in range(len(head))]
+    windows = [tuple(head[i : i + len(NO_FORWARDING)]) for i in range(len(head))]
     assert (NO_FORWARDING in windows) is attached
     assert ("ForwardAgent=no" in argv) is attached
 
@@ -1131,10 +1174,11 @@ def test_attached_forwarding_stays_off_with_a_tty_or_key(
     target, records, _ = FORWARDING_ENTRIES[entry]
     cmd, tty, key = ARGV_SHAPES[shape]
     _listing(real_state, tmp_path, mocker, "att-ep", "cli-ep", records=records)
-    mocker.patch.object(execution, "is_stdin_tty", return_value=tty)
-    mocker.patch.object(execution, "is_stdout_tty", return_value=tty)
-    mocker.patch("colab_cli.auto_update.run_background_check")
-    spawn = mocker.patch.object(ssh_module.subprocess, "call", return_value=0)
+    mocker.patch.object(execution, "is_stdin_tty", return_value=tty, autospec=True)
+    mocker.patch.object(execution, "is_stdout_tty", return_value=tty, autospec=True)
+    spawn = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=0, autospec=True
+    )
 
     result = runner.invoke(app, ["ssh", *target, *key, *cmd])
 
@@ -1168,7 +1212,7 @@ def test_interactive_shell_hardens_shared_attached_endpoint(
     argv = spawn.call_args.args[0]
     host = argv.index("root@colab-runtime")
     start = argv.index("LogLevel=ERROR") + 1
-    assert argv[start : host - 1] == NO_FORWARDING
+    assert tuple(argv[start : host - 1]) == NO_FORWARDING
 
 
 def test_remote_command_hardens_shared_attached_endpoint(real_state, tmp_path, mocker):
@@ -1183,4 +1227,4 @@ def test_remote_command_hardens_shared_attached_endpoint(real_state, tmp_path, m
     argv = spawn.call_args.args[0]
     host = argv.index("root@colab-runtime")
     start = argv.index("LogLevel=ERROR") + 1
-    assert argv[start : host - 1] == NO_FORWARDING
+    assert tuple(argv[start : host - 1]) == NO_FORWARDING

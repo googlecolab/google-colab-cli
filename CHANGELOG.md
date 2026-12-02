@@ -59,7 +59,7 @@ below corresponds to a tag of the same name.
   including `colab url`; commands that load an existing session, `colab url`
   and `colab ssh` also refuse a CLI session whose runtime is attached and point
   to `colab stop -s NAME`. Shells and commands that `colab ssh` starts on an
-  attached session or a record sharing an attached endpoint pass
+  attached session pass
   `-o ForwardAgent=no -o ForwardX11=no -o ControlMaster=no -o ControlPath=none
   -o ClearAllForwardings=yes -o GSSAPIDelegateCredentials=no -o Tunnel=no` to
   `ssh`, so agent, X11, and port forwarding, Kerberos credential delegation,

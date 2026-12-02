@@ -15,7 +15,7 @@
 from datetime import datetime, timedelta, timezone
 import json
 from types import MappingProxyType
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import create_autospec
 
 import pytest
 import typer.main
@@ -45,6 +45,7 @@ from colab_cli.commands import execution as execution_cmd
 from colab_cli.commands import run as run_cmd
 from colab_cli.commands import session as session_cmd
 from colab_cli.repl import ColabREPL
+from colab_cli.runtime import ColabRuntime
 from colab_cli.state import StateStore, StoreFileError
 
 runner = CliRunner()
@@ -350,7 +351,7 @@ def test_unsafe_store_file_is_a_one_line_error(real_state, tmp_path):
 
 def test_attached_runtime_error_is_a_one_line_error(real_state, mocker):
     refusal = AttachedRuntimeError("Refusing to unassign 'att-ep'")
-    mocker.patch.object(real_state, "sync_sessions", side_effect=refusal)
+    mocker.patch.object(real_state, "sync_sessions", side_effect=refusal, autospec=True)
 
     result = runner.invoke(app, ["status"])
 
@@ -406,6 +407,7 @@ def _stub_assign(real_state, mocker, endpoint: str, expires_in: int = 3600) -> N
             ),
             variant=AssignmentVariant.DEFAULT,
         ),
+        autospec=True,
     )
 
 
@@ -524,7 +526,7 @@ def test_run_handles_attached_runtime_refusal_during_cleanup(
 
 def test_run_does_not_readd_pruned_session(real_state, tmp_path, mocker):
     _, script = _fake_run_client(real_state, tmp_path)
-    mocker.patch("colab_cli.commands.run.is_terminal_error", return_value=True)
+    mocker.patch.object(run_cmd, "is_terminal_error", return_value=True, autospec=True)
     run_cmd.ColabRuntime.return_value.execute_code.side_effect = RuntimeError("404")
 
     result = runner.invoke(app, ["run", "-s", "job", str(script)])
@@ -664,7 +666,7 @@ def test_restart_kernel_warns_on_store_error(real_state, tmp_path, mocker, caplo
 
 def test_repl_execute_runs_when_sessions_file_damaged(real_state, tmp_path, caplog):
     (tmp_path / "sessions.json").write_text("not json")
-    runtime = MagicMock()
+    runtime = create_autospec(ColabRuntime, instance=True)
     runtime.execute_code.return_value = [{"text": "2\n"}]
     repl_inst = ColabREPL(runtime, session_name="cli")
 
