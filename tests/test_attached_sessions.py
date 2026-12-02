@@ -50,10 +50,21 @@ runner = CliRunner()
 
 ATTACHED_ALLOWED = frozenset({"ssh", "stop", "sessions", "status"})
 SESSION_INDEPENDENT = frozenset(
-    (
-        "help readme README skill SKILL version update whoami test-public-api "
-        "pay usage log logout"
-    ).split()
+    {
+        "help",
+        "readme",
+        "README",
+        "skill",
+        "SKILL",
+        "version",
+        "update",
+        "whoami",
+        "test-public-api",
+        "pay",
+        "usage",
+        "log",
+        "logout",
+    }
 )
 ARGLESS = (
     "auth",

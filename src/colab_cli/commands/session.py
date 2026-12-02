@@ -34,7 +34,7 @@ from colab_cli.client import (
 )
 from colab_cli.commands.ssh_attach import no_runtime_message
 from colab_cli.utils import get_status_code
-from colab_cli.state import SessionState
+from colab_cli.state import SessionState, StateStore
 from colab_cli.runtime import ColabRuntime
 
 logger = logging.getLogger(__name__)
@@ -397,7 +397,7 @@ def attached_not_stopped_message(name: str) -> str:
     )
 
 
-def _remove_record(store, name: str, attached) -> None:
+def _remove_record(store: StateStore, name: str, attached: bool | None) -> None:
     kw = {"attached": attached} if isinstance(attached, bool) else {}
     store.remove(name, **kw)
 

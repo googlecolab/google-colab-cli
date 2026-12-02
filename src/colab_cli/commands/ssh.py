@@ -587,10 +587,10 @@ def _ssh_base_args(
 ) -> list[str]:
     """Builds the shared ``ssh`` invocation (ProxyCommand + hardening).
 
-    Attached sessions connect to runtimes the CLI did not create, so agent,
-    X11 and port forwarding, Kerberos credential delegation, tunnel devices
-    and connection sharing from ``~/.ssh/config`` are turned off on the
-    command line.
+    Attached sessions and records sharing an attached endpoint connect to
+    runtimes the CLI did not create, so agent, X11 and port forwarding,
+    Kerberos credential delegation, tunnel devices and connection sharing from
+    ``~/.ssh/config`` are turned off on the command line.
     """
     from colab_cli.common import state
 
@@ -799,7 +799,7 @@ def _run_proxy_bridge(
     mode: str = _DEFAULT_SSH_MODE,
     on_connect: Callable[[], None] | None = None,
     *,
-    session_key: Optional[str] = None,
+    session_key: str | None = None,
 ) -> int:
     """Runs the ``--proxy-mode`` WebSocket-stdio bridge, honoring ``--rm``.
 

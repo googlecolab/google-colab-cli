@@ -143,8 +143,8 @@ def _strip_shebang(body: str) -> str:
 def _create_run_session(
     name: str,
     *,
-    gpu: Optional[str],
-    tpu: Optional[str],
+    gpu: str | None,
+    tpu: str | None,
     high_mem: bool,
 ) -> SessionState:
     """Allocates and persists a fresh Colab runtime for ``colab run``."""
@@ -258,12 +258,12 @@ def _execute_run_script(
     name: str,
     s: SessionState,
     script: str,
-    script_args: List[str],
+    script_args: list[str],
     env_vars: dict[str, str],
     *,
-    timeout: Optional[float],
+    timeout: float | None,
     keep: bool,
-) -> tuple[int, str]:
+) -> int:
     """Executes ``script`` in ``s``'s kernel and tears down unless ``keep`` is set."""
     from colab_cli.common import state, update_matching_state
 
@@ -329,7 +329,7 @@ def _execute_run_script(
             exit_code=exit_code,
         )
 
-    return exit_code, cleanup_reason
+    return exit_code
 
 
 def run_command(
@@ -440,7 +440,7 @@ def run_command(
     s = _create_run_session(name, gpu=gpu, tpu=tpu, high_mem=high_mem)
     typer.echo(f"[colab] Session READY ({name}). Executing {script}...", err=True)
 
-    exit_code, _ = _execute_run_script(
+    exit_code = _execute_run_script(
         name,
         s,
         script,

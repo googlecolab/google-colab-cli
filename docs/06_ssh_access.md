@@ -1,7 +1,7 @@
 ---
 log:
 2026-12-04: `colab ssh` no longer sends an `Origin` header on the `/colab/ssh` upgrade (`suppress_origin=True`); the runtime rejects an upgrade that carries one with HTTP 403.
-2026-12-02: Documented attached-session SSH option hardening (`ForwardAgent=no`, `ForwardX11=no`, `ControlMaster=no`, `ControlPath=none`, `ClearAllForwardings=yes`, `GSSAPIDelegateCredentials=no`, `Tunnel=no`) for interactive shells and `-- CMD` (including records sharing an attached endpoint), plus proxy URL masking in logs and unprintable handshake-body sanitization.
+2026-12-02: Documented attached-session SSH option hardening (`ForwardAgent=no`, `ForwardX11=no`, `ControlMaster=no`, `ControlPath=none`, `ClearAllForwardings=yes`, `GSSAPIDelegateCredentials=no`, `Tunnel=no`) for interactive shells and `-- CMD` (including records sharing an attached endpoint), plus masking of runtime-proxy tokens and `url` fields in logged JSON/dict output as `REDACTED` and unprintable handshake-body sanitization.
 2026-11-27: Fixed `colab ssh` under Git for Windows' MSYS `ssh` (`/usr/bin/ssh` in Git Bash): ProxyCommand path arguments now use forward slashes on Windows (bash stripped the backslashes, failing with `D:Projects...python.exe: not found`), and `UserKnownHostsFile` is `/dev/null` when `ssh.exe` is an MSYS/Cygwin build (it wrote the host key to a `./nul` file). Native Windows OpenSSH keeps `nul`. Verified live from Git Bash and PowerShell (OpenSSH_for_Windows 9.5), and `integration/repro_windows_ssh/test.py` passed.
 2026-11-23: Updated `integration/repro_windows_ssh/test.py` to check cached OAuth2 credentials via the OS `keyring` (`KEYRING_SERVICE_NAME` / `KEYRING_USERNAME`) instead of the removed `TOKEN_CONFIG_PATH`, and added portable import and prerequisite-skip regression tests in `tests/test_windows_ssh.py`.
 2026-11-19: `colab ssh --proxy-mode -s NAME` with a NAME that is not stored lists the account's runtimes before it creates one: a NAME that is one of them, or a failed listing, exits 1 and creates nothing.
@@ -103,9 +103,10 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    `&colab-client-agent=colab-cli&colab-client-agent=ssh-mode-<mode>`: `interactive`
    for plain `colab ssh`, `cmd` for `colab ssh -- CMD`, `proxy` for a
    user-written `ProxyCommand` or an IDE. An attached session also appends
-   `&colab-client-agent=ssh-attach`. Runtime-proxy URLs and tokens are masked in
-   logs (`REDACTED`) and omitted from error output, and non-printable characters
-   in failed HTTP handshake response bodies are replaced with `?` before display.
+   `&colab-client-agent=ssh-attach`. Runtime-proxy tokens and `url` fields in
+   logged JSON/dict output are masked as `REDACTED` and omitted from error
+   output, and non-printable characters in failed HTTP handshake response
+   bodies are replaced with `?` before display.
 3. **Interactive shell**: Spawns the system `ssh` binary with the CLI re-invoked
    as its own `ProxyCommand` (`python -m colab_cli.cli ssh --proxy-mode --colab-internal-mode interactive`), so the
    WebSocket bridge and the interactive shell share one code path. It forces a

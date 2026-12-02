@@ -28,7 +28,8 @@ SHARED = ("cli2", "att-ep", False)
 
 
 class _FakeRequest:
-    headers: dict[str, str] = {}
+    def __init__(self):
+        self.headers: dict[str, str] = {}
 
 
 class _FakeResponse:

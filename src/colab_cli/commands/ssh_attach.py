@@ -151,7 +151,20 @@ def check_options(
     rm: bool,
     force: bool = False,
 ) -> None:
-    """Refuses ``colab ssh`` options that ``--attach`` cannot honor."""
+    """Refuses ``colab ssh`` options that ``--attach`` cannot honor.
+
+    Args:
+      session: Session name passed via ``-s/--session``.
+      gpu: GPU accelerator passed via ``--gpu``.
+      tpu: TPU accelerator passed via ``--tpu``.
+      high_mem: Whether ``--high-mem`` was passed.
+      rm: Whether ``--rm`` was passed; emits a warning without exiting.
+      force: Whether ``--force`` was passed.
+
+    Raises:
+      typer.Exit: Code 2 when ``session`` is not None or any of ``gpu``,
+        ``tpu``, ``high_mem``, or ``force`` is truthy.
+    """
     if session is not None or gpu or tpu or high_mem or force:
         typer.echo(
             "[colab] --attach names the runtime itself; it takes no -s, "
