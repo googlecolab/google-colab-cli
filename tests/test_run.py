@@ -919,3 +919,29 @@ def test_teardown_keeps_record_and_prints_retry_hint_when_unassign_fails(
     assert store.get("job1") is not None
     assert "[colab] Failed to stop session 'job1' (network error)." in result.stderr
     assert "Run `colab stop -s job1` to retry." in result.stderr
+
+
+def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+    mock_store.is_attached_endpoint.return_value = False
+    mock_store.get.return_value = SessionState(
+        name="job1",
+        token="t",
+        url="http://u",
+        endpoint="ep-123",
+        attached=True,
+    )
+
+    result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_runtime_class.return_value.stop.assert_called_once_with()
+    mock_client.unassign.assert_called_once_with("ep-123")
+    mock_store.remove.assert_not_called()

@@ -392,11 +392,11 @@ def attached_not_stopped_message(name: str) -> str:
     )
 
 
-def _stopOne(name: str, s: SessionState, *, skip_unassign: bool = False) -> bool:
+def _stopOne(name: str, s: SessionState, *, attached_endpoint: bool = False) -> bool:
     """Terminate a session, or remove it locally if attached."""
     from colab_cli.common import state
 
-    if s.attached or skip_unassign or state.store.is_attached_endpoint(s.endpoint):
+    if s.attached or attached_endpoint or state.store.is_attached_endpoint(s.endpoint):
         state.store.remove(name)
         typer.echo(attached_not_stopped_message(name))
         return False
@@ -463,7 +463,7 @@ def stop(
         attached_endpoints = {s.endpoint for s in sessions.values() if s.attached}
         stopped = 0
         for name, s in sessions.items():
-            if _stopOne(name, s, skip_unassign=s.endpoint in attached_endpoints):
+            if _stopOne(name, s, attached_endpoint=s.endpoint in attached_endpoints):
                 stopped += 1
         if stopped:
             typer.echo(f"[colab] Stopped {stopped} session(s).")
