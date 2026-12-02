@@ -211,23 +211,22 @@ How each provider supplies the scopes:
 -   **Manual-check**: `colab update` forces a check and prints the status.
 -   **Implementation**:
     -   Fetches a PyPI-style JSON document from a configurable `update_url`
-        (default: `https://pypi.org/pypi/google-colab-cli/json`) and reads
-        `info.version`.
-    -   Compares the fetched version with the current CLI version using
-        PEP 440 / semantic versioning, falling back to string equality when a
-        version is unparseable.
+        (default: `https://pypi.org/pypi/google-colab-cli/json`)
+    -   Selects latest stable public releases (`_parse_stable_version`) from
+        `releases` with fallback to `info`.
+    -   Compares the candidate with the current CLI version.
     -   Persists the following fields in `~/.config/colab-cli/settings.json`:
         -   `update_url`: source configuration.
         -   `last_check`: timestamp of the last fetch (drives the daily
             throttle).
         -   `enable_update_check`: master switch for both the daily fetch and
             the cached banner.
-        -   `latest_version`: highest version observed during the most
-            recent successful check. Updated whenever a strictly-newer
-            version is observed (never downgraded), and preserved verbatim
-            across failed checks so transient network issues do not erase
-            the cache.
--   **Notification**: If a new version is found, a non-intrusive message is
+        -   `latest_version`: highest stable version observed during the most
+            recent successful check. Updated whenever a strictly-newer stable
+            version is observed (never downgraded), preserved across failed
+            checks when valid, and self-healed (cleared or replaced) if a stale
+            prerelease or invalid string is present.
+-   **Notification**: If a new stable version is found, a non-intrusive message is
     printed to the console with a `Run 'pip install --upgrade google-colab-cli' to
     update.` hint. On Linux and macOS platforms where `--install` self-update is supported,
     an additional hint `You can run 'colab update --install' to upgrade in place.`
@@ -236,7 +235,7 @@ How each provider supplies the scopes:
 -   **Self-install (`--install`)**: An opt-in `--install` flag (default
     `False`) makes `colab update` upgrade the CLI in place (**Linux and macOS**).
     It detects how the CLI was installed:
-    - If `sys.executable` contains `/uv/tools` (indicating it was installed via
+    - If `sys.executable` contains `/uv/tools/` (indicating it was installed via
       `uv tool install`), it runs `uv tool install -U google-colab-cli`.
     - Otherwise, runs `pip install -U google-colab-cli` using `sys.executable`
       to ensure the upgrade lands in the same interpreter.
