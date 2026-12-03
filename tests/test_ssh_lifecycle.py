@@ -142,7 +142,9 @@ def test_proxy_select_routes_create_output_to_stderr(mocker, capsys):
     --proxy-mode stdout IS the ssh byte stream."""
     sess = _make_session("newname")
     mocker.patch.object(ssh_module, "_session_exists", return_value=False)
-    mocker.patch.object(ssh_module, "_resolve_session", return_value=("newname", sess))
+    mocker.patch.object(
+        ssh_module, "_resolve_session", return_value=("newname", sess), autospec=True
+    )
     mocker.patch("colab_cli.commands.session.new")
 
     key, s, created = ssh_module._select_proxy_session("newname", "T4", None)

@@ -18,6 +18,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import create_autospec
 
+import colab_cli.common as common_module
 from colab_cli.auth import get_credentials as _real_get_credentials
 from colab_cli.state import SessionState
 
@@ -113,7 +114,7 @@ def use_guarded_client(local_state, mocker, http_session=None):
     credentials = create_autospec(
         _real_get_credentials, return_value=http_session or RecordingSession()
     )
-    mocker.patch("colab_cli.common.get_credentials", new=credentials)
+    mocker.patch.object(common_module, "get_credentials", new=credentials)
 
 
 def unassigned_endpoints(local_state) -> set[str]:
