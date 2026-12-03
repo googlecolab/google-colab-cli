@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from enum import Enum
 import json
 import logging
+import re
 from typing import Dict, List, Optional, Union
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 import uuid
@@ -141,6 +142,13 @@ class Assignment(BaseModel):
 
 XSSI_PREFIX = ")]}'\n"
 TUN_ENDPOINT = "/tun/m"
+_ENDPOINT_RE = re.compile(r"[A-Za-z0-9_-]{1,256}")
+
+
+def _validate_endpoint(endpoint: str) -> str:
+    if not isinstance(endpoint, str) or not _ENDPOINT_RE.fullmatch(endpoint):
+        raise ValueError("Invalid assignment endpoint")
+    return endpoint
 
 
 class ColabRequestError(Exception):
@@ -177,7 +185,11 @@ class Client:
         **kwargs,
     ):
         parsed_endpoint = urlparse(endpoint)
-        if parsed_endpoint.hostname in urlparse(self.colab_domain).hostname:
+        colab_hostname = urlparse(self.colab_domain).hostname
+        if (
+            parsed_endpoint.hostname
+            and parsed_endpoint.hostname == colab_hostname
+        ):
             if params is None:
                 params = {}
             params["authuser"] = "0"
@@ -234,6 +246,7 @@ class Client:
 
     def refresh_runtime_proxy_info(self, endpoint: str) -> Optional[RuntimeProxyInfo]:
         """Mint a fresh runtime proxy token (and URL) for an active assignment."""
+        endpoint = _validate_endpoint(endpoint)
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/runtime-proxy-token")
         headers = {COLAB_TUNNEL_HEADER["key"]: COLAB_TUNNEL_HEADER["value"]}
         params = {"endpoint": endpoint, "port": "8080"}
@@ -273,6 +286,7 @@ class Client:
         )
 
     def unassign(self, endpoint: str):
+        endpoint = _validate_endpoint(endpoint)
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/unassign/{endpoint}")
         resp = self._issue_request(url, schema=GetUnassignRequest)
         headers = {COLAB_XSRF_TOKEN_HEADER["key"]: resp.token}
@@ -349,6 +363,7 @@ class Client:
         timeout is therefore treated as success; only an actual HTTP error
         response (4xx/5xx, e.g. 404 for a deleted assignment) is surfaced.
         """
+        endpoint = _validate_endpoint(endpoint)
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/{endpoint}/keep-alive/")
         headers = {COLAB_TUNNEL_HEADER["key"]: COLAB_TUNNEL_HEADER["value"]}
         try:

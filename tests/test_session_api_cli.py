@@ -770,3 +770,29 @@ def test_session_intents_cli_list_and_reconcile(mocker):
     assert reconciled.exit_code == 0
     assert json.loads(reconciled.stdout)["result"]["cleared"] == ["stuck"]
     rec_mock.assert_called_once_with(name=None, force=False, dry_run=False)
+
+
+def test_ensure_session_redacts_sensitive_reason_phrase(mocker, client):
+    client._allocation_settle_seconds = 0.0
+    client._sleep = lambda _s: None
+    canary = "SECRET-CANARY"
+    control = mocker.patch.object(client, "_control_client").return_value
+    control.list_assignments.side_effect = [[], []]
+    control.assign.side_effect = ColabRequestError(
+        f"503 {canary}",
+        request=SimpleNamespace(),
+        response=SimpleNamespace(
+            status_code=503,
+            reason=f"https://evil.example/?token={canary}",
+        ),
+        response_body=canary,
+    )
+
+    with pytest.raises(BetterColabError) as raised:
+        client.ensure_session("training", gpu="A100")
+
+    wire = raised.value.error.to_wire()
+    assert wire["code"] == "GPU_CAPACITY_UNAVAILABLE"
+    assert wire["details"]["status_code"] == 503
+    assert "reason" not in wire["details"]
+    assert canary not in json.dumps(wire)

@@ -378,3 +378,18 @@ def test_refresh_runtime_proxy_info_falls_back_to_list_assignments_when_url_miss
     assert info.token == "partial-token"
     assert info.url == "https://8080-m-s-fallback.prod.colab.dev"
     assert info.token_expires_in_seconds == 3600
+
+
+@pytest.mark.parametrize(
+    "bad_endpoint",
+    ["../assign?foo=1", "ep/bad", "ep?x=1", ""],
+)
+def test_client_rejects_unsafe_endpoints(client, mock_session, bad_endpoint):
+    with pytest.raises(ValueError):
+        client.unassign(bad_endpoint)
+    with pytest.raises(ValueError):
+        client.keep_alive_assignment(bad_endpoint)
+    with pytest.raises(ValueError):
+        client.refresh_runtime_proxy_info(bad_endpoint)
+
+    mock_session.request.assert_not_called()

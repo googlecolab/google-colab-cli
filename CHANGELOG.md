@@ -57,6 +57,11 @@ and is retained for attribution.
 - Clean HTTP 503 (`GPU_CAPACITY_UNAVAILABLE`) and transient assignment errors no
   longer wedge session names as `ambiguous` when a post-failure listing check
   confirms no new matching remote assignment was created.
+- Security hardening across Contents and control-plane clients: all
+  `ContentsClient` requests enforce `allow_redirects=False` and reject path
+  traversal segments, `colab_cli.client.Client` validates assignment endpoint
+  identifiers and matches `colab_domain` hostnames strictly, and allocation
+  error diagnostics filter sensitive HTTP reason phrases with `_clean_reason`.
 
 ### Added
 

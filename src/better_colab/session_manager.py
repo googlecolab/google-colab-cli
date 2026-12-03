@@ -9,6 +9,7 @@ import time
 import uuid
 from typing import Any
 
+from colab_cli.contents import _clean_reason
 from colab_cli.utils import get_status_code
 from pydantic import ValidationError
 import requests
@@ -133,11 +134,9 @@ def _allocation_error_details(
         if status_code is not None:
             details["status_code"] = status_code
     response = getattr(error, "response", None)
-    reason = getattr(response, "reason", None)
-    if isinstance(reason, str):
-        reason = reason.strip()[:120]
-        if reason:
-            details["reason"] = reason
+    reason = _clean_reason(getattr(response, "reason", None))
+    if reason is not None:
+        details["reason"] = reason
     if isinstance(error, ValidationError):
         details["validation_errors"] = [
             f"{'.'.join(str(part) for part in item.get('loc', ()))}:{item.get('type', '')}"

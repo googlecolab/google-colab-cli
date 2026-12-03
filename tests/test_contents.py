@@ -64,6 +64,7 @@ def test_list_dir(mock_request, client):
         "https://fake-endpoint.colab.dev/api/contents/content",
         params={"authuser": "0", "colab-runtime-proxy-token": "test-token"},
         json=None,
+        allow_redirects=False,
         timeout=DEFAULT_TIMEOUT,
     )
     assert res["type"] == "directory"
@@ -83,6 +84,7 @@ def test_rm_file(mock_request, client):
         "https://fake-endpoint.colab.dev/api/contents/content/file.txt",
         params={"authuser": "0", "colab-runtime-proxy-token": "test-token"},
         json=None,
+        allow_redirects=False,
         timeout=DEFAULT_TIMEOUT,
     )
 
@@ -129,6 +131,7 @@ def test_download_file(mock_request, client, tmp_path):
             "content": "0",
         },
         "json": None,
+        "allow_redirects": False,
         "timeout": DEFAULT_TIMEOUT,
     }
     assert mock_request.call_args_list[1].args == (
@@ -175,6 +178,7 @@ def test_upload_file(mock_request, client, tmp_path):
             "content": expected_b64,
             "chunk": 1,
         },
+        allow_redirects=False,
         timeout=DEFAULT_TIMEOUT,
     )
 
@@ -549,3 +553,49 @@ def test_download_retries_transient_error_and_refreshes_401(session, tmp_path):
     assert dest.read_bytes() == payload
     assert meta["byte_size"] == len(payload)
     assert events and events[-1].bytes_transferred == len(payload)
+
+
+def test_raw_request_rejects_redirect_without_token_leak(session):
+    http_session = MagicMock(spec=requests.Session)
+    redirect_resp = MagicMock(
+        spec=Response,
+        status_code=302,
+        reason="Redirect to https://evil.example/?leak=1",
+        headers={"Location": "https://evil.example/?leak=1"},
+    )
+    http_session.request.return_value = redirect_resp
+
+    client = ContentsClient(
+        session,
+        retries=2,
+        http_session=http_session,
+        sleep=lambda _s: None,
+    )
+    with pytest.raises(requests.HTTPError) as raised:
+        client.list_dir("content")
+
+    http_session.request.assert_called_once()
+    diag = raised.value.diagnostic_details
+    assert diag["status_code"] == 302
+    assert "reason" not in diag
+    assert "test-token" not in str(raised.value)
+    assert "evil.example" not in str(raised.value)
+    assert "evil.example" not in repr(diag)
+
+
+def test_contents_client_rejects_unsafe_remote_paths(session, tmp_path):
+    http_session = MagicMock(spec=requests.Session)
+    local = tmp_path / "payload.bin"
+    local.write_bytes(b"abc")
+    client = ContentsClient(session, retries=0, http_session=http_session)
+
+    with pytest.raises(ValueError):
+        client.list_dir("../etc/passwd")
+    with pytest.raises(ValueError):
+        client.stat("a/./b")
+    with pytest.raises(ValueError):
+        client.upload(str(local), "a\\b")
+    with pytest.raises(ValueError):
+        client.download("a\x00b", str(tmp_path / "out.bin"))
+
+    http_session.request.assert_not_called()

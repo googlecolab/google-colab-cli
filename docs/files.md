@@ -1,7 +1,7 @@
 ---
 title: File management
 version: 0.1.0
-last_updated: 2026-11-30
+last_updated: 2026-12-03
 ---
 
 # File management (`file`, `ls`, `rm`, `upload`, `download`, `edit`)
@@ -38,7 +38,10 @@ operations over `ContentsClient`:
 
 - **Metadata and directories:** `ContentsClient.stat` queries
   `/api/contents/<path>?content=0` and `ContentsClient.mkdir` sends `PUT` with
-  `{"type": "directory"}` (excluding `content`). All Contents and Colab control
+  `{"type": "directory"}` (excluding `content`). All Contents requests validate
+  remote paths against traversal (`.`, `..`, backslashes, null bytes) and
+  set `allow_redirects=False` (treating 3xx responses as sanitized errors so
+  proxy-token query credentials cannot be redirected). All Contents and Colab control
   requests enforce bounded HTTP timeouts (`(15.0, 120.0)` seconds default for Contents,
   `(15.0, 60.0)` default for control-plane RPCs, `10` seconds for keep-alive) and
   reuse a persistent pooled `requests.Session` (HTTP keep-alive across chunks).

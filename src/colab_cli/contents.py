@@ -75,6 +75,16 @@ class ChecksumMismatchError(ValueError):
         self.actual = actual
 
 
+def _quote_remote_path(path: str) -> str:
+    """Validate and URL-quote a remote path without allowing traversal."""
+    if not isinstance(path, str) or "\x00" in path or "\\" in path:
+        raise ValueError("Remote path contains unsupported characters")
+    segments = [segment for segment in path.strip("/").split("/") if segment]
+    if any(segment in {".", ".."} for segment in segments):
+        raise ValueError("Remote path must not contain '.' or '..' segments")
+    return quote("/".join(segments), safe="/")
+
+
 def _clean_reason(reason: Any) -> str | None:
     if not isinstance(reason, str):
         return None
@@ -310,7 +320,7 @@ class ContentsClient:
         allow_auth_retry: bool = True,
     ):
         # Quote the path, but don't encode slashes so directory paths stay intact
-        quoted_path = quote(path.strip("/"), safe="/")
+        quoted_path = _quote_remote_path(path)
         max_retries = self.retries if blind_retries is None else blind_retries
         started = time.monotonic()
         attempts = 0
@@ -322,17 +332,31 @@ class ContentsClient:
             base_url, token, auth_gen = self._auth_snapshot()
             url = f"{base_url}/api/contents/{quoted_path}"
             req_params = self._auth_params(params, token=token)
+            redirect_error: requests.HTTPError | None = None
             try:
                 response = self._session.request(
                     method,
                     url,
                     params=req_params,
                     json=json_data,
+                    allow_redirects=False,
                     timeout=self.timeout,
                 )
-                if get_status_code(response) == 404:
+                status = get_status_code(response)
+                if status == 404:
                     raise FileNotFoundError(f"File or directory not found: {path}")
-                response.raise_for_status()
+                if isinstance(status, int) and 300 <= status < 400:
+                    redirect_error = requests.HTTPError(
+                        f"Unexpected redirect during Contents request (HTTP {status})",
+                        response=response,
+                    )
+                    redirect_error.diagnostic_details = _build_diagnostic_details(
+                        redirect_error,
+                        elapsed_s=time.monotonic() - started,
+                        attempts=attempts,
+                    )
+                else:
+                    response.raise_for_status()
             except requests.RequestException as error:
                 status = get_status_code(error)
                 if (
@@ -354,6 +378,8 @@ class ContentsClient:
                     attempts=attempts,
                 ) from None
 
+            if redirect_error is not None:
+                raise redirect_error
             if method == "DELETE":
                 return None
             return response.json()
@@ -637,7 +663,7 @@ class ContentsClient:
 
             expected_size = meta.get("size")
             total_bytes = expected_size if isinstance(expected_size, int) else 0
-            quoted_path = quote(remote_path.strip("/"), safe="/")
+            quoted_path = _quote_remote_path(remote_path)
             base_url, token, auth_gen = self._auth_snapshot()
             files_url = f"{base_url}/files/{quoted_path}"
             req_params = self._auth_params({"download": "1"}, token=token)
