@@ -36,7 +36,7 @@ from unittest.mock import MagicMock, patch
 
 from colab_cli.auth import AuthProvider
 from colab_cli.cli import app
-from colab_cli.commands import session as session_cmd, ssh as ssh_module
+from colab_cli.commands import session as session_cmd, ssh as ssh_module, ssh_errors
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -240,7 +240,7 @@ def test_resolve_pubkey_default_scan_key_order(
     ],
 )
 def test_explain_handshake_failure_mapping(status, body, must_contain):
-    out = ssh_module._explain_handshake_failure(status, body)
+    out = ssh_errors.explain_handshake_failure(status, body)
     assert must_contain in out
 
 
@@ -281,7 +281,7 @@ _LIMIT_4_TEXT = (
 )
 def test_explain_handshake_failure_session_limit(limit, expected):
     body = b"%s%d}" % (_LIMIT_BODY_PREFIX, limit)
-    out = ssh_module._explain_handshake_failure(429, body)
+    out = ssh_errors.explain_handshake_failure(429, body)
     assert out == expected
 
 
@@ -327,7 +327,7 @@ def test_explain_handshake_failure_session_limit(limit, expected):
     ],
 )
 def test_explain_handshake_failure_429_without_usable_limit(body):
-    out = ssh_module._explain_handshake_failure(429, body)
+    out = ssh_errors.explain_handshake_failure(429, body)
     assert out == _FALLBACK_429
 
 
@@ -335,13 +335,13 @@ def test_explain_handshake_failure_session_limit_past_200_char_snippet():
     pad = b"x" * 200
     body = b'{"error":"already-active-session","pad":"%s","limit":2}' % pad
     assert body.index(b'"limit"') > 200
-    out = ssh_module._explain_handshake_failure(429, body)
+    out = ssh_errors.explain_handshake_failure(429, body)
     assert out == _LIMIT_2_TEXT
 
 
 def test_explain_handshake_failure_session_limit_invalid_utf8_elsewhere():
     body = b'{"error":"already-active-session","pad":"\xff","limit":2}'
-    out = ssh_module._explain_handshake_failure(429, body)
+    out = ssh_errors.explain_handshake_failure(429, body)
     assert out == _LIMIT_2_TEXT
 
 
@@ -349,7 +349,7 @@ def test_explain_handshake_failure_decodes_str_body():
     """A str resp_body is tolerated by the caller's normalization."""
     # _connect_websocket encodes str bodies before calling this; assert the
     # decode path here handles bytes with invalid utf-8 too.
-    out = ssh_module._explain_handshake_failure(400, b"\xff\xfe bad")
+    out = ssh_errors.explain_handshake_failure(400, b"\xff\xfe bad")
     assert "HTTP 400" in out
 
 
@@ -683,6 +683,116 @@ def test_proxy_command_keeps_global_options(
     ]
 
 
+@pytest.mark.parametrize(
+    ("auth", "config", "global_args"),
+    [
+        pytest.param(AuthProvider.OAUTH2, None, [], id="defaults"),
+        pytest.param(AuthProvider.ADC, None, ["--auth", "adc"], id="auth"),
+        pytest.param(
+            AuthProvider.OAUTH2,
+            "rel/s.json",
+            ["--config", os.path.abspath("rel/s.json")],
+            id="config",
+        ),
+    ],
+)
+def test_cli_argv_prefix_adds_only_non_default_global_options(
+    mock_common_state, auth, config, global_args
+):
+    mock_common_state.auth_provider = auth
+    mock_common_state.config_path = config
+
+    prefix = ssh_module.cli_argv_prefix()
+
+    assert prefix == [sys.executable, "-m", "colab_cli.cli", *global_args]
+
+
+def _interactive_ssh_argv(mocker, session, identity):
+    mocker.patch.object(ssh_module.sys, "platform", "linux")
+    call = mocker.patch("subprocess.call", return_value=0)
+    ssh_module._run_interactive_ssh(session, identity)
+    return call.call_args.args[0]
+
+
+@pytest.mark.parametrize(
+    ("config", "name", "expected"),
+    [
+        pytest.param("/tmp/a%rb.json", "s", "--config /tmp/a%%rb.json", id="config-r"),
+        pytest.param("/tmp/a%xb.json", "s", "--config /tmp/a%%xb.json", id="config-x"),
+        pytest.param(None, "s%h", "-s s%%h", id="session-h"),
+    ],
+)
+def test_interactive_ssh_doubles_percent_in_the_proxy_command(
+    mock_common_state, mocker, config, name, expected
+):
+    mock_common_state.config_path = config
+    session = _make_session(name=name)
+
+    argv = _interactive_ssh_argv(mocker, session, None)
+
+    proxy = ssh_module._proxy_command(session, None, "interactive")
+    assert argv[argv.index("-o") + 1] == f"ProxyCommand={proxy.replace('%', '%%')}"
+    assert expected in argv[argv.index("-o") + 1]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX key path")
+def test_interactive_ssh_passes_a_percent_key_as_an_escaped_identity_file(
+    mock_common_state, mocker, tmp_path
+):
+    key = tmp_path / 'k%r "x\\y'
+
+    argv = _interactive_ssh_argv(mocker, _make_session(name="s"), str(key))
+
+    escaped = str(key).replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%")
+    assert f'IdentityFile="{escaped}"' in argv
+    assert "-i" not in argv
+    assert shlex.quote(str(key)).replace("%", "%%") in argv[argv.index("-o") + 1]
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32" or shutil.which("ssh") is None, reason="needs POSIX ssh"
+)
+def test_openssh_reads_the_escaped_proxy_command_and_key_back(
+    mock_common_state, mocker, tmp_path
+):
+    mock_common_state.config_path = "/tmp/a%rb%xc.json"
+    key = tmp_path / 'k%r "x\\y'
+    session = _make_session(name="s%h")
+    argv = _interactive_ssh_argv(mocker, session, str(key))
+    config = tmp_path / "config"
+    config.write_text(
+        f"Host *\n  IdentityFile {tmp_path}/id\n  IdentitiesOnly yes\n"
+        f"  UserKnownHostsFile {tmp_path}/known_hosts\n"
+    )
+
+    resolved = subprocess.run(
+        [
+            shutil.which("ssh"),
+            "-G",
+            "-o",
+            "BatchMode=yes",
+            "-F",
+            str(config),
+            *argv[1 : argv.index("-t")],
+            "h",
+        ],
+        env={
+            "HOME": str(tmp_path),
+            "PATH": os.defpath,
+            "SSH_ASKPASS_REQUIRE": "never",
+        },
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.split("\n")
+
+    proxy = ssh_module._proxy_command(session, str(key), "interactive")
+    assert f"proxycommand {proxy.replace('%', '%%')}" in resolved
+    assert f"identityfile {str(key).replace('%', '%%')}" in resolved
+
+
 # --- --force flag -----------------------------------------------------------
 
 
@@ -779,7 +889,8 @@ def _generate_calls(keygen):
 
 def _ssh_identity(mock_common_state, call):
     argv = call.call_args.args[0]
-    key = argv[argv.index("-i") + 1]
+    option = next(a for a in argv if a.startswith("IdentityFile="))
+    key = option.removeprefix('IdentityFile="').removesuffix('"').replace("%%", "%")
     session = mock_common_state.store.get.return_value
     proxy = ssh_module._proxy_command(session, key, "interactive")
     assert argv[argv.index("-o") + 1] == f"ProxyCommand={proxy}"
@@ -922,7 +1033,8 @@ def test_ssh_identity_reads_pub_directly_without_keygen(
 
     assert (result.exit_code, proxy_result.exit_code) == (0, 0)
     argv = call.call_args.args[0]
-    assert argv[argv.index("-i") + 1] == arg
+    assert "-i" not in argv
+    assert f'IdentityFile="{arg}"' in argv
     assert _header(connect) == "ssh-ed25519 AAAApub user@host"
     mock_run.assert_not_called()
 
@@ -959,7 +1071,8 @@ def test_ssh_identity_derives_pubkey_via_ssh_keygen(
 
     assert (result.exit_code, proxy_result.exit_code) == (0, 0)
     argv = call.call_args.args[0]
-    assert argv[argv.index("-i") + 1] == str(tmp_path / priv_name)
+    assert "-i" not in argv
+    assert f'IdentityFile="{tmp_path / priv_name}"' in argv
     assert _header(connect) == "ssh-ed25519 AAAAderived user@host"
     mock_run.assert_called_once_with(
         ["ssh-keygen", "-y", "-f", str(tmp_path / priv_name)],
@@ -1104,7 +1217,7 @@ def test_ssh_without_ed25519_key_generates_one_then_reuses_it(
     assert sorted(p.name for p in set(after) - set(before)) == [KEY, f"{KEY}.pub"]
     assert _snapshot(home / ".ssh") == after
     assert ("RSA keys" in result.stderr) is expect_rsa_notice
-    assert result.stderr.count(f"IdentityFile {ssh_module._COLAB_KEY}") == 1
+    assert result.stderr.count(f"IdentityFile {ssh_module.COLAB_KEY}") == 1
     assert str(home) not in result.stderr
     assert result.stdout == reuse.stdout == reuse.stderr == ""
 
@@ -1524,7 +1637,8 @@ def test_ssh_cmd_uses_the_colab_key(mock_common_state, mocker, monkeypatch, tmp_
     argv = call.call_args.args[0]
     child = shlex.split(argv[argv.index("-o") + 1].removeprefix("ProxyCommand="))
     assert result.exit_code == 0, result.output
-    assert ("-i", key) in zip(argv, argv[1:])
+    assert "-i" not in argv
+    assert f'IdentityFile="{key}"' in argv
     assert ("--identity", key) in zip(child, child[1:])
 
 
@@ -1604,7 +1718,7 @@ def test_proxy_mode_generation_keeps_stdout_clean(
     assert result.stdout == ""
     assert "keygen-noise" not in capfd.readouterr().out
     assert _header(connect) == "ssh-ed25519 AAAAnoisy colab-cli"
-    assert result.stderr.count(f"IdentityFile {ssh_module._COLAB_KEY}") == 1
+    assert result.stderr.count(f"IdentityFile {ssh_module.COLAB_KEY}") == 1
     assert str(home) not in result.stderr
 
 
@@ -1618,8 +1732,8 @@ def test_proxy_mode_hints_when_it_reuses_the_colab_key(
     assert result.exit_code == 0, result.output
     assert _generate_calls(keygen) == []
     assert result.stderr.count("\n") == 1
-    assert f"IdentityFile {ssh_module._COLAB_KEY}" in result.stderr
-    assert f"--identity {ssh_module._COLAB_KEY} to silence" in result.stderr
+    assert f"IdentityFile {ssh_module.COLAB_KEY}" in result.stderr
+    assert f"--identity {ssh_module.COLAB_KEY} to silence" in result.stderr
 
 
 def test_proxy_mode_with_explicit_colab_key_prints_no_hint(
