@@ -21,6 +21,10 @@ below corresponds to a tag of the same name.
 ### Added
 
 - **ssh:** `colab ssh [-s NAME] -- CMD` runs one command on an existing runtime and exits with its status. Output is byte-exact when piped (a PTY only when stdin and stdout are terminals), and it never creates a runtime. Its handshake is tagged `ssh-mode-cmd`.
+- **ssh:** `colab ssh` uses `~/.ssh/colab_cli_ed25519` when it exists, ahead of `id_ed25519` and `id_ecdsa`, for the interactive shell, `-- CMD` and `--proxy-mode`.
+- **ssh:** Without `--identity` or a usable key, `colab ssh` creates `~/.ssh/colab_cli_ed25519` on first use and reuses it, and tells users with only an RSA key why it did not use that key.
+- **ssh:** `colab ssh` names the `IdentityFile` line to add to `~/.ssh/config`
+  whenever it creates or, in `--proxy-mode`, picks `~/.ssh/colab_cli_ed25519`.
 
 ### Removed
 
@@ -44,6 +48,12 @@ below corresponds to a tag of the same name.
   older versions may contain credentials and can be deleted; if other users
   could read an old log, revoke the CLI's access in your Google Account and
   sign in again.
+- **ssh:** `colab ssh` now checks its key before creating a runtime: a missing
+  `--identity` file, an empty `--identity` value, or an empty `.pub` with no
+  private key, or a blocked default key write, exits 2 before creating a
+  runtime.
+- **ssh:** Parallel first runs, such as several ProxyCommands started at once,
+  share one generated key instead of failing.
 
 ## [0.7.1] - 2026-09-14
 
