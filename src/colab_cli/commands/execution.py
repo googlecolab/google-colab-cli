@@ -26,6 +26,7 @@ from typing import List, Optional
 from typing_extensions import Annotated
 
 from colab_cli.runtime import ColabRuntime
+from colab_cli.state import SessionState
 from colab_cli.utils import handle_image, is_terminal_error, render_display_data
 
 _console = Console()
@@ -33,6 +34,14 @@ logger = logging.getLogger(__name__)
 
 TITLE_REGEX = re.compile(r"^\s*#\s*@title\s+(.*)", re.MULTILINE)
 ENV_KEY_REGEX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_INIT_WORKDIR_CODE = (
+    "import os; os.makedirs('/content', exist_ok=True); os.chdir('/content')"
+)
+_INIT_EXEC_WORKDIR_CODE = (
+    "import os, warnings; "
+    "warnings.filterwarnings('ignore', message='To exit: use'); "
+    "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
+)
 
 
 def is_stdin_tty() -> bool:
@@ -213,6 +222,44 @@ def _make_script_output_hook(output_image: Optional[str] = None):
     return hook
 
 
+def _start_runtime(
+    name: str,
+    s: SessionState,
+    *,
+    init_code: str = _INIT_WORKDIR_CODE,
+) -> ColabRuntime:
+    """Builds a ``ColabRuntime`` for ``name`` and initializes its ``/content`` dir."""
+    from colab_cli.common import state, update_matching_state
+
+    def on_started(kid):
+        s.kernel_id = kid
+        update_matching_state(name, s, log=logger)
+
+    def on_sess_started(sid):
+        s.session_id = sid
+        update_matching_state(name, s, log=logger)
+
+    runtime = ColabRuntime(
+        s.url,
+        s.token,
+        kernel_id=s.kernel_id,
+        session_id=s.session_id,
+        on_kernel_started=on_started,
+        on_session_started=on_sess_started,
+    )
+    try:
+        runtime.execute_code(init_code)
+    except Exception as e:
+        if is_terminal_error(e):
+            typer.echo(
+                f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
+            )
+            state.prune_session(name, attached=False)
+            raise typer.Exit(1)
+        raise
+    return runtime
+
+
 def exec_command(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
@@ -275,36 +322,7 @@ def exec_command(
     if not any(b["code"].strip() for b in code_blocks):
         raise typer.Exit(0)
 
-    def on_started(kid):
-        s.kernel_id = kid
-        update_matching_state(name, s, log=logger)
-
-    def on_sess_started(sid):
-        s.session_id = sid
-        update_matching_state(name, s, log=logger)
-
-    runtime = ColabRuntime(
-        s.url,
-        s.token,
-        kernel_id=s.kernel_id,
-        session_id=s.session_id,
-        on_kernel_started=on_started,
-        on_session_started=on_sess_started,
-    )
-    try:
-        runtime.execute_code(
-            "import os, warnings; "
-            "warnings.filterwarnings('ignore', message='To exit: use'); "
-            "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
-        )
-    except Exception as e:
-        if is_terminal_error(e):
-            typer.echo(
-                f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
-            )
-            state.prune_session(name, attached=False)
-            raise typer.Exit(1)
-        raise e
+    runtime = _start_runtime(name, s, init_code=_INIT_EXEC_WORKDIR_CODE)
 
     try:
         is_nb = file and file.endswith(".ipynb")
@@ -380,34 +398,7 @@ def repl(
     name = state.resolve_session(session)
     s = state.get_session(name)
 
-    def on_started(kid):
-        s.kernel_id = kid
-        update_matching_state(name, s, log=logger)
-
-    def on_sess_started(sid):
-        s.session_id = sid
-        update_matching_state(name, s, log=logger)
-
-    runtime = ColabRuntime(
-        s.url,
-        s.token,
-        kernel_id=s.kernel_id,
-        session_id=s.session_id,
-        on_kernel_started=on_started,
-        on_session_started=on_sess_started,
-    )
-    try:
-        runtime.execute_code(
-            "import os; os.makedirs('/content', exist_ok=True); os.chdir('/content')"
-        )
-    except Exception as e:
-        if is_terminal_error(e):
-            typer.echo(
-                f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
-            )
-            state.prune_session(name, attached=False)
-            raise typer.Exit(1)
-        raise e
+    runtime = _start_runtime(name, s)
 
     if not is_stdin_tty():
         code = sys.stdin.read()

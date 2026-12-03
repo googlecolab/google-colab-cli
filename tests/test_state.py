@@ -560,7 +560,7 @@ def test_unfixable_store_file_mode_is_refused(tmp_path, mocker):
     path = tmp_path / "sessions.json"
     path.write_text("{}")
     path.chmod(WORLD_READABLE)
-    mocker.patch.object(os, "chmod", side_effect=OSError("read-only"))
+    mocker.patch.object(os, "chmod", side_effect=OSError("read-only"), autospec=True)
 
     with pytest.raises(StoreFileError, match="cannot be made private"):
         StateStore(str(path)).list()

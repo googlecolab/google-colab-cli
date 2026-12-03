@@ -378,11 +378,36 @@ class StateStore(_LockedFileStore):
         return self.attached_name_for_endpoint(endpoint) is not None
 
     def check_attach(self, endpoint: str) -> str:
-        """Validates ``endpoint`` against the store and returns its name."""
+        """Validates ``endpoint`` against the store and returns its name.
+
+        Args:
+          endpoint: Colab runtime endpoint identifier to attach.
+
+        Returns:
+          The local session name to use for ``endpoint``.
+
+        Raises:
+          AttachConflictError: If ``endpoint`` clashes with a stored CLI or
+            attached session.
+          StoreFileError: If the store file is unsafe, unreadable, or damaged.
+        """
         return attached_target(self.list(), endpoint)[1]
 
     def save_attached(self, record: SessionState) -> SessionState:
-        """Re-checks clashes and saves ``record`` under the store lock."""
+        """Re-checks clashes and saves ``record`` under the store lock.
+
+        Args:
+          record: Attached ``SessionState`` to persist.
+
+        Returns:
+          The persisted ``SessionState`` with its resolved name and
+          ``attached=True``.
+
+        Raises:
+          AttachConflictError: If ``record.endpoint`` clashes with a stored
+            CLI or attached session.
+          StoreFileError: If the store file is unsafe, unreadable, or damaged.
+        """
         with self._lock_exclusive() as f:
             sessions = self._load_raw(f)
             key, name = attached_target(sessions, record.endpoint)
