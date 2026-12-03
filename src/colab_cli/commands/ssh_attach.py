@@ -60,7 +60,17 @@ def handshake_advice(
     *,
     limit: int | None = None,
 ) -> str | None:
-    """Returns handshake failure advice for an attached session, or None."""
+    """Returns handshake failure advice for an attached session, or None.
+
+    Args:
+      status: HTTP status code returned by the SSH handshake, or None.
+      session: Session record used for the handshake, or None.
+      limit: Optional maximum concurrent SSH sessions allowed on the runtime.
+
+    Returns:
+      An actionable advice string when ``session`` is attached and ``status``
+      has a matching message, or None otherwise.
+    """
     if session is None or session.attached is not True or status is None:
         return None
     if status == 429 and limit is not None:
@@ -93,7 +103,16 @@ def _account(client: Client) -> str:
 
 
 def no_runtime_message(client: Client | None, endpoint: str | None = None) -> str:
-    """Returns the message for an empty listing, or one without ``endpoint``."""
+    """Returns the message for an empty listing, or one without ``endpoint``.
+
+    Args:
+      client: Authenticated Colab client used for the listing, or None.
+      endpoint: Optional runtime endpoint identifier that was not found.
+
+    Returns:
+      A user-facing message describing the account, Colab site, and missing
+      runtime or empty listing.
+    """
     what = f"runtime '{endpoint}'" if endpoint else "runtimes"
     if client is None:
         account, domain = _UNNAMED_ACCOUNT, Prod().domain
@@ -180,7 +199,14 @@ def check_options(
 
 
 def refuse_force_on_attached(session: SessionState) -> None:
-    """Exits with code 2 when ``--force`` targets an attached session."""
+    """Exits with code 2 when ``--force`` targets an attached session.
+
+    Args:
+      session: Session record targeted by the command.
+
+    Raises:
+      typer.Exit: Code 2 when ``session.attached`` is True.
+    """
     if session.attached is True:
         typer.echo(
             "[colab] --force cannot be used on an attached session: the CLI "

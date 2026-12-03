@@ -1136,7 +1136,7 @@ def test_cli_logout_adc_prints_gcloud_hint(mock_common_state, mocker):
 
 
 def _real_stop_state(tmp_path, mocker):
-    mocker.patch("colab_cli.cli.auto_update.run_background_check", autospec=True)
+    mocker.patch.object(cli_module.auto_update, "run_background_check", autospec=True)
     local_state = State()
     local_state._settings_store = SettingsStore(str(tmp_path / "settings.json"))
     local_state._store = StateStore(str(tmp_path / "sessions.json"))

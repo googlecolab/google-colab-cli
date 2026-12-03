@@ -518,8 +518,8 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> bool:
 
     try:
         state.store.remove(name, attached=False)
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.warning("Could not remove session state: %s", exc)
 
     try:
         state.history.log_event(name, "session_terminated", {"reason": reason})
