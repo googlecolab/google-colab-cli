@@ -114,12 +114,11 @@ def test_history_files_are_made_private_when_only_read(home):
 @pytest.mark.parametrize(
     "relative", [name for name in _PRIVATE_FILES if name != "sessions.json"]
 )
-def test_chmod_failure_is_not_fatal(home, monkeypatch, relative):
+def test_chmod_failure_is_not_fatal(home, mocker, relative):
     path = home / relative
     path.parent.mkdir(parents=True, exist_ok=True)
     path.touch(WORLD_READABLE)
-    chmod = MagicMock(side_effect=PermissionError)
-    monkeypatch.setattr(os, "chmod", chmod)
+    chmod = mocker.patch.object(os, "chmod", side_effect=PermissionError, autospec=True)
 
     _PRIVATE_FILES[relative](home)
 

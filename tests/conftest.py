@@ -20,6 +20,7 @@ import keyring.backends.null
 import pytest
 import typer
 
+from colab_cli import auto_update
 from colab_cli.auth import AuthProvider
 from colab_cli.client import Prod
 from colab_cli.common import State
@@ -102,7 +103,7 @@ def real_state(tmp_path, monkeypatch, mocker):
     from colab_cli.state import SettingsStore, StateStore
 
     monkeypatch.setenv("HOME", str(tmp_path))
-    mocker.patch("colab_cli.cli.auto_update.run_background_check", autospec=True)
+    mocker.patch.object(auto_update, "run_background_check", autospec=True)
     local_state = State()
     local_state._settings_store = SettingsStore(str(tmp_path / "settings.json"))
     local_state._store = StateStore(str(tmp_path / "sessions.json"))

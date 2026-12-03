@@ -14,6 +14,7 @@
 
 from datetime import datetime, timedelta, timezone
 import json
+import subprocess
 from types import MappingProxyType
 from unittest.mock import create_autospec
 
@@ -44,6 +45,7 @@ from colab_cli.commands import automation as automation_cmd
 from colab_cli.commands import execution as execution_cmd
 from colab_cli.commands import run as run_cmd
 from colab_cli.commands import session as session_cmd
+from colab_cli import contents
 from colab_cli.repl import ColabREPL
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import StateStore, StoreFileError
@@ -116,7 +118,7 @@ def test_attached_session_is_ssh_only(
     (tmp_path / "job.py").write_text("print(1)\n")
     real_state.store.add(fresh_session(*ATT))
     real_state.store.add(fresh_session(*CLI))
-    contents = mocker.patch("colab_cli.contents.requests.request", autospec=True)
+    contents_request = mocker.patch.object(contents.requests, "request", autospec=True)
     before = (tmp_path / "sessions.json").read_bytes()
 
     args = [command, "-s", "att", *ATTACHED_REFUSED[command]]
@@ -124,7 +126,7 @@ def test_attached_session_is_ssh_only(
 
     assert result.exit_code == 1, result.output
     assert "colab ssh -s att" in result.output
-    _assert_no_kernel_or_contents_request(real_state, contents)
+    _assert_no_kernel_or_contents_request(real_state, contents_request)
     assert (tmp_path / "sessions.json").read_bytes() == before
 
 
@@ -138,7 +140,7 @@ def test_cli_session_on_an_attached_runtime_is_refused(
     (tmp_path / "job.py").write_text("print(1)\n")
     real_state.store.add(fresh_session(*ATT))
     real_state.store.add(fresh_session(*SHARED))
-    contents = mocker.patch("colab_cli.contents.requests.request", autospec=True)
+    contents_request = mocker.patch.object(contents.requests, "request", autospec=True)
     before = (tmp_path / "sessions.json").read_bytes()
 
     args = [command, "-s", "cli2", *ATTACHED_REFUSED[command]]
@@ -147,7 +149,7 @@ def test_cli_session_on_an_attached_runtime_is_refused(
     assert result.exit_code == 1, result.output
     assert "colab ssh -s att" in result.output
     assert "colab stop -s cli2" in result.output
-    _assert_no_kernel_or_contents_request(real_state, contents)
+    _assert_no_kernel_or_contents_request(real_state, contents_request)
     assert (tmp_path / "sessions.json").read_bytes() == before
 
 
@@ -252,7 +254,7 @@ def test_bare_stop_releases_only_the_cli_runtime(real_state, mocker):
 def _assert_only_attached_refusal(real_state, tmp_path, mocker, command, records):
     (tmp_path / "job.py").write_text("print(1)\n")
     _seed_store(real_state, mocker, records, ())
-    contents = mocker.patch("colab_cli.contents.requests.request", autospec=True)
+    contents_request = mocker.patch.object(contents.requests, "request", autospec=True)
     before = (tmp_path / "sessions.json").read_bytes()
 
     args = [command, *ATTACHED_REFUSED.get(command, ())]
@@ -261,7 +263,7 @@ def _assert_only_attached_refusal(real_state, tmp_path, mocker, command, records
     assert result.exit_code == 1, result.output
     assert "colab ssh -s att" in result.output
     assert "colab stop -s att" in result.output
-    _assert_no_kernel_or_contents_request(real_state, contents)
+    _assert_no_kernel_or_contents_request(real_state, contents_request)
     assert (tmp_path / "sessions.json").read_bytes() == before
     return result.output
 
@@ -301,7 +303,7 @@ def test_stale_cli_and_attached_session_need_explicit_command(real_state, mocker
 
 def test_bare_ssh_with_cli_and_attached_is_ambiguous(real_state, mocker):
     _seed_store(real_state, mocker, (ATT, CLI), BOTH_ASSIGNED)
-    ssh_call = mocker.patch("subprocess.call", return_value=0, autospec=True)
+    ssh_call = mocker.patch.object(subprocess, "call", return_value=0, autospec=True)
 
     result = runner.invoke(app, ["ssh"])
 
@@ -315,7 +317,7 @@ def test_bare_ssh_with_cli_and_attached_is_ambiguous(real_state, mocker):
 )
 def test_ssh_resolves_attached_session(real_state, mocker, args):
     _seed_store(real_state, mocker, (ATT,), ("att-ep",))
-    ssh_call = mocker.patch("subprocess.call", return_value=0, autospec=True)
+    ssh_call = mocker.patch.object(subprocess, "call", return_value=0, autospec=True)
 
     result = runner.invoke(app, args)
 
