@@ -412,7 +412,7 @@ def test_real_status_mapping_via_loopback(
     ws_server_factory, capsys, status, reason, body, must_contain
 ):
     """A real HTTP error from the server -> real WebSocketBadStatusException ->
-    `_explain_handshake_failure` -> actionable stderr + exit code 1.
+    `ssh_errors.explain_handshake_failure` -> actionable stderr + exit code 1.
 
     Exercises the genuine error path (including websocket-client reading the
     Content-Length body into resp_body), which the mocked suite only reaches by

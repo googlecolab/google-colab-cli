@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import signal
 from unittest.mock import MagicMock
 
 import keyring
@@ -72,6 +73,16 @@ def mock_common_state(mocker):
     mocker.patch("colab_cli.commands.run.ColabRuntime")
 
     return mock_state
+
+
+@pytest.fixture(autouse=True)
+def restore_signal_handlers():
+    """Undoes handlers a ``--proxy-mode`` bridge installs in the test process."""
+    names = [n for n in ("SIGHUP", "SIGTERM", "SIGINT") if hasattr(signal, n)]
+    saved = {getattr(signal, n): signal.getsignal(getattr(signal, n)) for n in names}
+    yield
+    for sig, handler in saved.items():
+        signal.signal(sig, handler)
 
 
 @pytest.fixture(autouse=True)
