@@ -235,6 +235,7 @@ def test_client_assign_new(client, mock_session):
     assert mock_session.request.call_count == 2
     last_call_args = mock_session.request.call_args_list[1]
     assert last_call_args.kwargs["headers"]["X-Goog-Colab-Token"] == "xsrf_token"
+    assert last_call_args.kwargs["data"] == b"{}"
 
 
 def test_client_assign_412_raises_too_many_assignments(client, mock_session):
@@ -278,7 +279,46 @@ def test_client_unassign(client, mock_session):
     assert (
         last_call_args.kwargs["headers"]["X-Goog-Colab-Token"] == "unassign_xsrf_token"
     )
+    assert last_call_args.kwargs["data"] == b"{}"
     assert "unassign/my_endpoint" in last_call_args.args[1]
+
+
+def test_post_without_body_defaults_to_minimal_json_body(client, mock_session):
+    resp = MagicMock()
+    resp.ok = True
+    resp.text = ""
+    mock_session.request.return_value = resp
+
+    client._issue_request("https://colab.research.google.com/test", method="POST")
+    assert mock_session.request.call_args.kwargs["data"] == b"{}"
+
+
+def test_post_with_explicit_body_is_not_overwritten(client, mock_session):
+    resp = MagicMock()
+    resp.ok = True
+    resp.text = ""
+    mock_session.request.return_value = resp
+
+    client._issue_request(
+        "https://colab.research.google.com/test", method="POST", json={"k": "v"}
+    )
+    assert "data" not in mock_session.request.call_args.kwargs
+    assert mock_session.request.call_args.kwargs["json"] == {"k": "v"}
+
+    client._issue_request(
+        "https://colab.research.google.com/test", method="POST", data=b"raw"
+    )
+    assert mock_session.request.call_args.kwargs["data"] == b"raw"
+
+
+def test_get_does_not_attach_default_post_body(client, mock_session):
+    resp = MagicMock()
+    resp.ok = True
+    resp.text = ""
+    mock_session.request.return_value = resp
+
+    client._issue_request("https://colab.research.google.com/test", method="GET")
+    assert "data" not in mock_session.request.call_args.kwargs
 
 
 def test_client_assign_existing(client, mock_session):

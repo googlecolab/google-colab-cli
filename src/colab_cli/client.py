@@ -301,6 +301,13 @@ class Client:
             if timeout:
                 kwargs["timeout"] = float(timeout)
 
+        # Some Google frontend edges reject body-less POSTs with 411 Length
+        # Required even when requests emits Content-Length: 0.
+        if method.upper() == "POST" and not any(
+            kwargs.get(k) is not None for k in ("data", "json", "files")
+        ):
+            kwargs["data"] = b"{}"
+
         self.logger.debug(f"Request: {method} {endpoint}")
         self.logger.debug(f"Params: {params}")
 
