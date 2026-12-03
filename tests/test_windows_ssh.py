@@ -193,6 +193,39 @@ def test_windows_openssh_starts_proxy(tmp_path, windows_python, monkeypatch):
     ]
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32" or shutil.which("ssh") is None,
+    reason="requires Win32-OpenSSH",
+)
+def test_identity_file_option_reads_back_on_windows():
+    key = r"C:\SSH keys\k%r"
+    args = ssh._ssh_base_args("proxy", key)
+
+    resolved = subprocess.run(
+        ["ssh", "-G", "-o", "BatchMode=yes", "-F", "NUL", *args[1:], "h"],
+        env={
+            **{
+                k: v
+                for k, v in os.environ.items()
+                if k not in ("DISPLAY", "WAYLAND_DISPLAY", "SSH_ASKPASS")
+            },
+            "SSH_ASKPASS_REQUIRE": "never",
+        },
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+    files = [
+        line.removeprefix("identityfile ").replace("/", "\\").lower()
+        for line in resolved
+        if line.startswith("identityfile ")
+    ]
+    assert key.replace("%", "%%").lower() in files
+
+
 def test_rm_handlers_without_sighup(mocker):
     supported = SimpleNamespace(SIGTERM=15, SIGINT=2, signal=mocker.Mock())
     mocker.patch.object(ssh, "signal", supported)
