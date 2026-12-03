@@ -391,16 +391,75 @@ def _stopOne(name: str, s: SessionState) -> None:
     state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
 
 
+def _stop_untracked_assignment(endpoint: str, url: str, token: str) -> None:
+    """Terminate a backend assignment that has no local session metadata."""
+    from colab_cli.common import state
+
+    typer.echo(f"[colab] Stopping untracked assignment '{endpoint}'...")
+    try:
+        ColabRuntime(url, token).stop(shutdown_kernel=True)
+    except Exception:
+        pass
+    state.client.unassign(endpoint)
+    state.history.log_event(
+        endpoint,
+        "session_terminated",
+        {"reason": "user_requested", "untracked": True},
+    )
+
+
 def stop(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
+    ] = None,
+    endpoint: Annotated[
+        Optional[str],
+        typer.Option(
+            "--endpoint",
+            help=(
+                "Backend assignment endpoint ID (e.g. from 'colab sessions') "
+                "to stop a tracked or untracked '[?]' runtime directly"
+            ),
+        ),
     ] = None,
     allSessions: Annotated[
         bool, typer.Option("--all", help="Stop all active sessions")
     ] = False,
 ):
-    """Stop a session, or all sessions with --all"""
+    """Stop a session, backend endpoint, or all sessions"""
     from colab_cli.common import state
+
+    if endpoint is not None:
+        if session is not None or allSessions:
+            typer.echo(
+                "[colab] Error: --endpoint cannot be combined with --session or --all.",
+                err=True,
+            )
+            raise typer.Exit(1)
+
+        sessions, assignments = state.sync_sessions()
+        for name, s in sessions.items():
+            if s.endpoint == endpoint:
+                _stopOne(name, s)
+                typer.echo("[colab] Session terminated.")
+                return
+
+        match = next((a for a in assignments if a.endpoint == endpoint), None)
+        if match is None:
+            typer.echo(
+                f"[colab] Backend assignment '{endpoint}' not found. "
+                "Run 'colab sessions' to list active assignments.",
+                err=True,
+            )
+            raise typer.Exit(1)
+
+        _stop_untracked_assignment(
+            match.endpoint,
+            match.runtime_proxy_info.url,
+            match.runtime_proxy_info.token,
+        )
+        typer.echo("[colab] Session terminated.")
+        return
 
     if allSessions:
         sessions, _ = state.sync_sessions()

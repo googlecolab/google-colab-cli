@@ -404,6 +404,64 @@ def test_cli_stop_all_no_sessions(mock_common_state):
     assert "No active sessions" in result.output
 
 
+def test_cli_stop_by_endpoint_untracked_assignment(
+    mock_client, mock_store, mock_common_state
+):
+    orphan = MagicMock()
+    orphan.endpoint = "gpu-l4-s-orphan-123"
+    orphan.runtime_proxy_info.url = "https://orphan-backend"
+    orphan.runtime_proxy_info.token = "orphan-token"
+    mock_common_state.sync_sessions.return_value = ({}, [orphan])
+
+    result = runner.invoke(app, ["stop", "--endpoint", "gpu-l4-s-orphan-123"])
+    assert result.exit_code == 0
+    assert "Stopping untracked assignment 'gpu-l4-s-orphan-123'" in result.output
+    mock_client.unassign.assert_called_once_with("gpu-l4-s-orphan-123")
+    mock_store.remove.assert_not_called()
+
+
+def test_cli_stop_by_endpoint_tracked_session(
+    mock_client, mock_store, mock_common_state
+):
+    tracked = MagicMock()
+    tracked.endpoint = "e1"
+    tracked.name = "s1"
+    tracked.url = "http://url"
+    tracked.token = "token"
+    tracked.kernel_id = None
+    mock_common_state.sync_sessions.return_value = ({"s1": tracked}, [])
+
+    result = runner.invoke(app, ["stop", "--endpoint", "e1"])
+    assert result.exit_code == 0
+    mock_client.unassign.assert_called_once_with("e1")
+    mock_store.remove.assert_called_once_with("s1")
+
+
+def test_cli_stop_by_endpoint_not_found(mock_client, mock_store, mock_common_state):
+    mock_common_state.sync_sessions.return_value = ({}, [])
+
+    result = runner.invoke(app, ["stop", "--endpoint", "missing-ep"])
+    assert result.exit_code == 1
+    assert "Backend assignment 'missing-ep' not found." in result.output
+    mock_client.unassign.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["stop", "--endpoint", "e1", "-s", "s1"],
+        ["stop", "--endpoint", "e1", "--all"],
+    ],
+)
+def test_cli_stop_endpoint_conflicts_with_session_or_all(
+    args, mock_client, mock_common_state
+):
+    result = runner.invoke(app, args)
+    assert result.exit_code == 1
+    assert "--endpoint cannot be combined" in result.output
+    mock_client.unassign.assert_not_called()
+
+
 def test_cli_sessions_prune(mock_common_state):
     mock_assignment = MagicMock()
     mock_session_state1 = MagicMock()
