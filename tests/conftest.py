@@ -72,3 +72,20 @@ def mock_common_state(mocker):
     mocker.patch("colab_cli.commands.run.ColabRuntime")
 
     return mock_state
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(monkeypatch, tmp_path):
+    """Keeps tests out of the real ~/.ssh (USERPROFILE is read on Windows).
+
+    The seeded id_ed25519.pub keeps existing tests on the existing-key path;
+    the config dir exists for tests that patch os.path.exists.
+    """
+    home = tmp_path / "user-home"
+    (home / ".ssh").mkdir(parents=True)
+    (home / ".config" / "colab-cli").mkdir(parents=True)
+    (home / ".ssh" / "id_ed25519.pub").write_text("ssh-ed25519 AAAAtest t@h\n")
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    assert os.path.expanduser("~").startswith(str(tmp_path))
+    return home
