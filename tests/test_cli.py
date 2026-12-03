@@ -385,6 +385,58 @@ def test_cli_stop_pruned_session_exits_nonzero(tmp_path, mocker):
     real_state.client.unassign.assert_not_called()
 
 
+def test_cli_stop_orphaned_session_by_endpoint(
+    mock_client, mock_store, mock_common_state
+):
+    mock_store.get.return_value = None
+    mock_common_state.resolve_session.return_value = "m-s-orphan123"
+    mock_client.list_assignments.return_value = [MagicMock(endpoint="m-s-orphan123")]
+
+    result = runner.invoke(app, ["stop", "-s", "m-s-orphan123"])
+
+    assert result.exit_code == 0, result.output
+    assert "Session terminated." in result.output
+    mock_client.unassign.assert_called_once_with("m-s-orphan123")
+    mock_store.remove.assert_not_called()
+
+
+def test_cli_stop_by_endpoint_removes_matching_local_record(tmp_path, mocker):
+    from colab_cli.common import State
+    from colab_cli.state import SessionState, StateStore
+
+    config_file = str(tmp_path / "sessions.json")
+    real_state = State()
+    real_state._client = MagicMock()
+    real_state._client.list_assignments.return_value = [MagicMock(endpoint="ep-123")]
+    real_state._history = MagicMock()
+    StateStore(config_file).add(
+        SessionState(name="demo", token="tok", url="https://url", endpoint="ep-123")
+    )
+    mocker.patch("colab_cli.common.state", real_state)
+    mocker.patch("colab_cli.cli.state", real_state)
+    mocker.patch("colab_cli.auto_update.run_background_check")
+
+    result = runner.invoke(app, ["--config", config_file, "stop", "-s", "ep-123"])
+
+    assert result.exit_code == 0, result.output
+    real_state.client.unassign.assert_called_once_with("ep-123")
+    assert StateStore(config_file).get("demo") is None
+
+
+def test_cli_stop_unknown_endpoint_exits_nonzero(
+    mock_client, mock_store, mock_common_state
+):
+    mock_store.get.return_value = None
+    mock_common_state.resolve_session.return_value = "m-s-other"
+    mock_client.list_assignments.return_value = [MagicMock(endpoint="m-s-orphan123")]
+
+    result = runner.invoke(app, ["stop", "-s", "m-s-other"])
+
+    assert result.exit_code == 1
+    assert "[colab] Session 'm-s-other' not found." in result.output
+    mock_client.unassign.assert_not_called()
+
+
 def test_cli_stop_all(mock_client, mock_store, mock_common_state):
     sessions = {"s1": MagicMock(endpoint="e1"), "s2": MagicMock(endpoint="e2")}
     mock_common_state.sync_sessions.return_value = (sessions, [])

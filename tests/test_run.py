@@ -482,6 +482,63 @@ def test_run_unassign_called_on_exception_during_execute(
     mock_client.unassign.assert_called_once_with("ep-123")
 
 
+def test_run_teardown_keeps_local_session_when_unassign_fails(
+    mock_common_state,
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+    mock_client.unassign.side_effect = RuntimeError("network down")
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_client.unassign.assert_called_once_with("ep-123")
+    mock_store.remove.assert_not_called()
+    terminated_events = [
+        c
+        for c in mock_common_state.history.log_event.call_args_list
+        if len(c.args) >= 2 and c.args[1] == "session_terminated"
+    ]
+    assert not terminated_events
+    assert "Failed to stop session 'demo'" in result.stderr
+    assert "colab stop -s demo" in result.stderr
+    assert "Session terminated." not in result.stderr
+
+
+def test_run_teardown_keeps_local_session_when_execute_and_unassign_fail(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.side_effect = RuntimeError(
+        "websocket closed"
+    )
+    mock_client.unassign.side_effect = RuntimeError("network down")
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+
+    assert result.exit_code != 0
+    mock_client.unassign.assert_called_once_with("ep-123")
+    mock_store.remove.assert_not_called()
+    assert "colab stop -s demo" in result.stderr
+
+
 # ---------------------------------------------------------------------------
 # Accelerator passthrough
 # ---------------------------------------------------------------------------
