@@ -439,16 +439,15 @@ def stop_session(name: str) -> None:
     _stop_by_name(name, ignore_missing=False)
 
 
-def _remove_local_endpoint_records(
-    endpoint: str, *, attached_only_notice: bool
-) -> None:
+def _remove_local_endpoint_records(endpoint: str) -> list[str]:
     from colab_cli.common import state
 
+    removed = []
     for local_name, local_s in state.store.list().items():
         if local_s.endpoint == endpoint:
-            if attached_only_notice or local_s.attached:
-                typer.echo(attached_not_stopped_message(local_name))
             state.store.remove(local_name)
+            removed.append(local_name)
+    return removed
 
 
 def stop(
@@ -486,7 +485,8 @@ def stop(
         return
 
     if state.store.is_attached_endpoint(name):
-        _remove_local_endpoint_records(name, attached_only_notice=True)
+        for local_name in _remove_local_endpoint_records(name):
+            typer.echo(attached_not_stopped_message(local_name))
         return
 
     match = next(
@@ -496,13 +496,9 @@ def stop(
         typer.echo(f"[colab] Session '{name}' not found.", err=True)
         raise typer.Exit(1)
 
-    if state.store.is_attached_endpoint(match.endpoint):
-        _remove_local_endpoint_records(match.endpoint, attached_only_notice=True)
-        return
-
     typer.echo(f"[colab] Stopping session '{name}'...")
     state.client.unassign(match.endpoint)
-    _remove_local_endpoint_records(match.endpoint, attached_only_notice=False)
+    _remove_local_endpoint_records(match.endpoint)
     state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
     typer.echo("[colab] Session terminated.")
 

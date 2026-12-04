@@ -7,11 +7,11 @@ log:
 2026-11-23: `colab stop -s <name>` now exits 1 when the named session does not exist (or has already vanished from the backend), delegating missing-session handling to `State.get_session` (#251).
 2026-11-18: `SessionState.attached` marks sessions attached to a runtime the
   CLI did not create in `sessions.json`; `Client.unassign` refuses attached
-  endpoints, `colab stop` (including `--all`) and `colab ssh --rm` remove
-  attached sessions without stopping or unassigning their runtimes, `colab run`
-  cleanup removes its non-attached record only once its runtime is released,
-  and `State.store` and `setup_logging` derive the default config directory
-  from `SettingsStore.path`.
+  endpoints, `colab stop` (including `--all` and `-s <endpoint>`) and
+  `colab ssh --rm` remove local records for attached endpoints without stopping
+  or unassigning their runtimes, `colab run` cleanup removes its non-attached
+  record only once its runtime is released, and `State.store` and
+  `setup_logging` derive the default config directory from `SettingsStore.path`.
 2026-11-13: Documented `--auth {oauth2,adc}` (default `oauth2`) and required ADC `gcloud` scopes under Global Flags.
 2026-11-04: `--gpu` and `--tpu` now reject unknown values instead of silently selecting `A100` (GPU) or `v6e1` (TPU). `resolve_runtime_options()` uses the new `GPU_ACCELERATORS` / `TPU_ACCELERATORS` maps and raises a `typer.BadParameter` that names the flag and the supported list; `--help` is generated from the same maps so it cannot drift. Validation runs before any assignment request, in both `colab new` and `colab run`.
 2026-11-02: Added `_check_linux_keyring_locked` in `auth.py` to check if the active Linux `SecretService` keyring collection is locked via `secretstorage` before reading or writing OAuth tokens, logging and printing an immediate warning with the collection label, timeout, and `--auth=adc` hint while still attempting the keyring operation.
@@ -191,6 +191,7 @@ TDD is mandatory for all session management features.
 - **Test Case**: Verify `colab new` correctly parses a `PostAssignmentResponse` and stores it in the local `StateStore`.
 - **Test Case**: Verify `colab stop` sends a `POST` request with the correct XSRF token to the unassign endpoint.
 - **Test Case**: Verify `colab stop -s <endpoint>` unassigns an orphaned server-side assignment matched via `list_assignments()` (and removes any local record pointing to that endpoint).
+- **Test Case**: Verify `colab stop -s <endpoint>` removes local records for an attached endpoint without calling `list_assignments()` or `unassign()`.
 - **Test Case**: Verify `colab stop -s <missing>` prints a not-found error and exits with status 1 without calling unassign.
 - **Test Case**: Verify `colab stop -s <name> --all` prints an error to stderr and exits with status 2 without syncing or unassigning sessions.
 - **Test Case**: Verify that the path provided via `-c` is correctly passed to the authentication flow.
