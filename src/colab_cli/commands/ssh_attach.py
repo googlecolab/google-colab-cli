@@ -156,9 +156,9 @@ def refuse_listed_name(name: str) -> None:
 
     if any(a.endpoint == name for a in _list_runtimes(state.client)):
         attach = cli_command("ssh --proxy-mode", name, option="--attach")
-        raise _fail(
-            f"'{shown(name)}' is one of your runtimes; use {attach}.{hidden_note(name)}"
-        )
+        note = hidden_note(name)
+        msg = f"'{shown(name)}' is one of your runtimes; use {attach}.{note}"
+        raise _fail(msg)
 
 
 def check_options(

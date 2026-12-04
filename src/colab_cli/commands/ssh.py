@@ -596,10 +596,11 @@ def _ssh_base_args(
     """
     from colab_cli.common import state
 
+    proxy_cmd = _proxy_command(session, identity, mode, session_key=session_key)
     args = [
         "ssh",
         "-o",
-        f"ProxyCommand={_proxy_command(session, identity, mode, session_key=session_key)}",
+        f"ProxyCommand={proxy_cmd}",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",

@@ -65,15 +65,19 @@ def test_rm_reads_store_once_and_keeps_attached(
         reads.append(name)
         return found
 
+    def _patch_get_during_bridge(_ws: object) -> int:
+        mocker.patch.object(
+            store,
+            "get",
+            side_effect=get_then_attach,
+            autospec=True,
+        )
+        return 0
+
     mocker.patch.object(
         ssh_module,
         "_bridge_proxy_mode",
-        side_effect=lambda _ws: (
-            mocker.patch.object(
-                store, "get", side_effect=get_then_attach, autospec=True
-            )
-            and 0
-        ),
+        side_effect=_patch_get_during_bridge,
         autospec=True,
     )
 
