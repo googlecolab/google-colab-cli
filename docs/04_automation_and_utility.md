@@ -343,6 +343,10 @@ TDD is mandatory for all automation features.
 -   **Test Case**: Verify `colab drivemount` correctly injects `drive.mount()`
     commands and registers the `colab_request_hook` to intercept credential
     propagation events.
+-   **Test Case**: Verify `ColabRuntime.execute_code(allow_stdin=True)` answers
+    each `input_request` with an `input_reply`: prompt text, `getpass` for
+    password prompts, `"\x04"` on EOF, no reply on Ctrl-C or when a channel
+    already has a queued message (`tests/test_runtime_stdin.py`).
 
 ### 2. History Capture
 

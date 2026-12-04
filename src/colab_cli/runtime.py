@@ -189,10 +189,17 @@ class ColabRuntime:
         self,
         code: str,
         allow_stdin: bool = False,
-        stdin_hook: Any = None,
+        stdin_hook: Optional[Callable[[Dict[str, Any]], Optional[str]]] = None,
         output_hook: Optional[Callable[[Dict[str, Any]], None]] = None,
         timeout: Optional[float] = None,
     ) -> List[Dict[str, Any]]:
+        """Execute code and collect its outputs.
+
+        With ``allow_stdin``, ``stdin_hook`` is called with each
+        ``input_request`` message. It must either send the ``input_reply``
+        itself and return ``None``, or return the value for this method to
+        send.
+        """
         if allow_stdin and output_hook is not None:
             raise NotImplementedError(
                 "output_hook is not supported when allow_stdin is True"
@@ -213,7 +220,9 @@ class ColabRuntime:
             wsclient = self.kernel_client._manager.client
 
             def wrapped_stdin_hook(request):
-                content = request.get("content", {})
+                content = request.get("content") if isinstance(request, dict) else None
+                if not isinstance(content, dict):
+                    content = {}
                 prompt = content.get("prompt", "")
                 password = bool(content.get("password", False))
                 if self.history and self.session_name:
@@ -223,22 +232,31 @@ class ColabRuntime:
                         {"prompt": prompt},
                     )
 
-                if original_stdin_hook:
-                    value = original_stdin_hook(request)
-                    if value is None:
-                        return
-                elif password:
-                    value = getpass.getpass(prompt)
-                else:
-                    value = input(prompt)
+                try:
+                    if original_stdin_hook:
+                        value = original_stdin_hook(request)
+                        if value is None:
+                            return
+                    elif password:
+                        value = getpass.getpass(prompt)
+                    else:
+                        value = input(prompt)
+                except EOFError:
+                    value = "\x04"
+                except KeyboardInterrupt:
+                    return
 
+                if not (
+                    wsclient.stdin_channel.msg_ready()
+                    or wsclient.shell_channel.msg_ready()
+                ):
+                    wsclient.input(value)
                 if self.history and self.session_name:
                     self.history.log_event(
                         self.session_name,
                         "input_reply",
                         {"value": "***" if password else value},
                     )
-                wsclient.input(value)
 
             kwargs: Dict[str, Any] = {
                 "allow_stdin": True,

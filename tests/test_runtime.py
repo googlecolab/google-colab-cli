@@ -228,6 +228,8 @@ def test_colab_runtime_stdin_logging():
     )
     mock_kc = MagicMock()
     runtime._kernel_client = mock_kc
+    mock_kc._manager.client.stdin_channel.msg_ready.return_value = False
+    mock_kc._manager.client.shell_channel.msg_ready.return_value = False
     request = {"content": {"prompt": "Enter something: ", "password": False}}
 
     def fake_execute(code, allow_stdin=False, stdin_hook=None):
