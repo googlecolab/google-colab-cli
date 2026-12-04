@@ -48,6 +48,13 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
 from colab_cli.cli import app
+from colab_cli.client import (
+    Accelerator,
+    AssignmentVariant,
+    ListedAssignment,
+    RuntimeProxyInfo,
+    Shape,
+)
 from colab_cli.commands import ssh
 from colab_cli.state import SessionState
 import pytest
@@ -241,7 +248,12 @@ def _session_for(port: int, token: str = TOKEN) -> SessionState:
 
 
 def _assert_wire_contract(
-    req: CapturedRequest, token: str, pubkey: str, mode: str = "proxy"
+    req: CapturedRequest,
+    token: str,
+    pubkey: str,
+    mode: str = "proxy",
+    *,
+    attached: bool = False,
 ) -> None:
     """Assert the captured upgrade request honors the SSH wire contract.
 
@@ -261,10 +273,11 @@ def _assert_wire_contract(
     sent_name, sent_value = req.headers_lower["x-colab-ssh-pubkey"]
     assert sent_name == "X-Colab-Ssh-Pubkey", f"header name on wire: {sent_name!r}"
     assert sent_value == pubkey, f"pubkey not verbatim: {sent_value!r}"
+    attach = "&colab-client-agent=ssh-attach" if attached else ""
     assert req.target == (
         f"/colab/ssh?colab-runtime-proxy-token={token}"
         "&colab-client-agent=colab-cli"
-        f"&colab-client-agent=ssh-mode-{mode}"
+        f"&colab-client-agent=ssh-mode-{mode}{attach}"
     ), f"wrong upgrade target: {req.target!r}"
     agent = req.headers_lower.get("x-colab-client-agent")
     assert agent == ("X-Colab-Client-Agent", "colab-cli"), f"agent header: {agent!r}"
@@ -529,3 +542,36 @@ def test_proxy_command_child_reads_the_parent_config(
 
     assert result.returncode == 0, result.stderr
     _assert_wire_contract(server.wait_for_request(), TOKEN, PUBKEY, "interactive")
+
+
+def test_attach_proxy_mode_wire_contract_sends_no_origin(
+    ws_server_factory, real_state, mocker
+):
+    """`colab ssh --proxy-mode --attach` sends the contracted upgrade with no Origin."""
+    server = ws_server_factory(mode="handshake")
+    listed = ListedAssignment(
+        accelerator=Accelerator.NONE,
+        endpoint="wire-endpoint",
+        variant=AssignmentVariant.DEFAULT,
+        machineShape=Shape.STANDARD,
+        runtimeProxyInfo=RuntimeProxyInfo(
+            token=TOKEN,
+            tokenExpiresInSeconds=3600,
+            url=f"http://127.0.0.1:{server.port}",
+        ),
+    )
+    mocker.patch.object(
+        real_state.client, "list_assignments", return_value=[listed], autospec=True
+    )
+    mocker.patch.object(ssh, "_resolve_pubkey", return_value=PUBKEY, autospec=True)
+    mocker.patch.object(ssh, "_bridge_proxy_mode", return_value=0, autospec=True)
+
+    result = CliRunner().invoke(
+        app, ["ssh", "--proxy-mode", "--attach", "wire-endpoint"]
+    )
+
+    assert result.exit_code == 0, result.output
+    req = server.wait_for_request()
+    _assert_wire_contract(req, TOKEN, PUBKEY, attached=True)
+    saved = real_state.store.get("wire-endpoint")
+    assert saved is not None and saved.attached is True

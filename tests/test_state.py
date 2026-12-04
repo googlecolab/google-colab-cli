@@ -573,7 +573,10 @@ def test_cli_command_quotes_name():
     assert cli_command("ssh", "plain") == "`colab ssh -s plain`"
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root reads any file")
+@pytest.mark.skipif(
+    os.name != "posix" or getattr(os, "geteuid", lambda: -1)() == 0,
+    reason="POSIX non-root only",
+)
 @pytest.mark.parametrize(
     "read_op",
     [lambda s: s.list(), lambda s: s.is_attached_endpoint("e"), lambda s: s.get("x")],
@@ -641,3 +644,32 @@ def test_fifo_at_store_or_lock_path_on_write_is_refused(tmp_path, suffix):
 
     with pytest.raises(StoreFileError, match="not a regular file"):
         store.add(SessionState(name="t", token="t", url="u", endpoint="e"))
+
+
+def test_open_closes_file_handle_on_non_store_error(tmp_path, monkeypatch, mocker):
+    import builtins
+    import colab_cli.state as state_module
+
+    path = tmp_path / "sessions.json"
+    store = _seed_store(path)
+    opened = []
+    real_open = builtins.open
+
+    def tracking_open(*args, **kwargs):
+        handle = real_open(*args, **kwargs)
+        opened.append(handle)
+        return handle
+
+    monkeypatch.setattr(builtins, "open", tracking_open)
+    mocker.patch.object(
+        state_module,
+        "_check_store_file",
+        side_effect=OSError("fstat failed"),
+        autospec=True,
+    )
+
+    with pytest.raises(OSError, match="fstat failed"):
+        store._open("r")
+
+    assert len(opened) == 1
+    assert opened[0].closed is True

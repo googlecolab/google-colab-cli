@@ -97,7 +97,7 @@ def _account(client: Client) -> str:
         email = token_info(credentials.token)["email"]
     except Exception:
         return _UNNAMED_ACCOUNT
-    if not isinstance(email, str) or not email.isprintable():
+    if not isinstance(email, str) or not email.strip() or not email.isprintable():
         return _UNNAMED_ACCOUNT
     return f"the account {email}"
 
@@ -227,8 +227,12 @@ def listed_session(endpoint: str) -> SessionState:
       token, accelerator, variant and machine shape.
 
     Raises:
-      typer.Exit: Code 2 for a malformed endpoint; code 1 when a CLI session
-        uses ``endpoint`` or the listing fails or does not hold ``endpoint``.
+      AttachConflictError: If ``endpoint`` clashes with a stored CLI or
+        attached session.
+      StoreFileError: If the session store file is unsafe, unreadable, or
+        damaged.
+      typer.Exit: Code 2 for a malformed endpoint; code 1 when listing
+        runtimes fails or the listing does not hold ``endpoint``.
     """
     from colab_cli.common import state
 

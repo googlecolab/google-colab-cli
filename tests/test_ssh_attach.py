@@ -607,12 +607,22 @@ def test_attach_refuses_a_damaged_sessions_file(
         (OSError("offline"), "the account this CLI uses (see `colab whoami`)"),
         ({"aud": "x"}, "the account this CLI uses (see `colab whoami`)"),
         ({"email": None}, "the account this CLI uses (see `colab whoami`)"),
+        ({"email": ""}, "the account this CLI uses (see `colab whoami`)"),
+        ({"email": "   "}, "the account this CLI uses (see `colab whoami`)"),
         (
             {"email": "me@example.com\u202e\x07"},
             "the account this CLI uses (see `colab whoami`)",
         ),
     ],
-    ids=["named", "unnamed", "no-email", "non-string-email", "unprintable"],
+    ids=[
+        "named",
+        "unnamed",
+        "no-email",
+        "non-string-email",
+        "empty-email",
+        "whitespace-email",
+        "unprintable",
+    ],
 )
 def test_unlisted_endpoint_names_the_account(
     real_state, tmp_path, mocker, ws_connect, tokeninfo, account
