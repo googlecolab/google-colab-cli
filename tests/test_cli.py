@@ -855,11 +855,12 @@ def test_cli_new_read_timeout_shows_friendly_error(mock_client, mock_store):
 @pytest.mark.parametrize(
     "args,env,expected",
     [
-        (["sessions"], {}, False),
+        (["sessions"], {}, None),
         (["--public-api", "sessions"], {}, True),
         (["--no-public-api", "sessions"], {}, False),
         (["sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, True),
         (["sessions"], {"COLAB_CLI_PUBLIC_API": "0"}, False),
+        (["--no-public-api", "sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, False),
     ],
 )
 def test_cli_public_api_flag_and_env(args, env, expected):
@@ -868,6 +869,39 @@ def test_cli_public_api_flag_and_env(args, env, expected):
     result = runner.invoke(app, args, env=env)
     assert result.exit_code == 0
     assert cli.state.use_public_api is expected
+
+
+@pytest.mark.parametrize(
+    "setting_val,args,env,expected",
+    [
+        (True, ["sessions"], {}, True),
+        (True, ["--no-public-api", "sessions"], {}, False),
+        (True, ["sessions"], {"COLAB_CLI_PUBLIC_API": "0"}, False),
+        (False, ["sessions"], {}, False),
+        (False, ["--public-api", "sessions"], {}, True),
+        (False, ["sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, True),
+    ],
+)
+def test_cli_public_api_respects_settings_json(
+    tmp_path, mocker, setting_val, args, env, expected
+):
+    from colab_cli.common import State
+    from colab_cli.state import SettingsStore
+
+    real_state = State()
+    real_state._settings_store = SettingsStore(str(tmp_path / "settings.json"))
+    real_state._settings_store.save(Settings(use_public_api=setting_val))
+    mocker.patch("colab_cli.common.state", real_state)
+    mocker.patch("colab_cli.cli.state", real_state)
+    mocker.patch("colab_cli.common.get_credentials", return_value=MagicMock())
+    mocker.patch("colab_cli.client.Client.list_assignments", return_value=[])
+    mocker.patch("colab_cli.auto_update.run_background_check")
+
+    config_file = str(tmp_path / "sessions.json")
+    result = runner.invoke(app, ["--config", config_file, *args], env=env)
+
+    assert result.exit_code == 0, result.output
+    assert real_state.client.use_public_api is expected
 
 
 def test_cli_test_public_api_hidden_and_reports_status(mock_common_state):
