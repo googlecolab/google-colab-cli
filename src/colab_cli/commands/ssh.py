@@ -471,6 +471,25 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     return 0
 
 
+def _is_msys_ssh() -> bool:
+    """True when the ``ssh`` on PATH is an MSYS/Cygwin build.
+
+    Git for Windows' ``/usr/bin/ssh`` ships ``msys-2.0.dll`` or ``cygwin1.dll``
+    next to ``ssh.exe``, runs ``ProxyCommand`` through POSIX ``bash -c``, and
+    expects ``/dev/null`` instead of Windows' ``nul``.
+    """
+    if sys.platform != "win32":
+        return False
+    ssh_path = shutil.which("ssh")
+    if not ssh_path:
+        return False
+    bin_dir = os.path.dirname(ssh_path)
+    return any(
+        os.path.exists(os.path.join(bin_dir, dll))
+        for dll in ("msys-2.0.dll", "cygwin1.dll")
+    )
+
+
 def _proxy_command(session: SessionState, identity: Optional[str], mode: str) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
@@ -498,7 +517,7 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
     if identity:
         argv += ["--identity", path_arg(identity)]
     argv += ["--colab-internal-mode", mode]
-    if win:
+    if win and not _is_msys_ssh():
         return subprocess.list2cmdline(argv)
     return shlex.join(argv)
 
@@ -511,17 +530,7 @@ def _ssh_null_device() -> str:
     host key into ``./nul``. Those builds ship ``msys-2.0.dll`` or
     ``cygwin1.dll`` next to ``ssh.exe`` and understand ``/dev/null``.
     """
-    if sys.platform != "win32":
-        return os.devnull
-    ssh_path = shutil.which("ssh")
-    if ssh_path:
-        bin_dir = os.path.dirname(ssh_path)
-        if any(
-            os.path.exists(os.path.join(bin_dir, dll))
-            for dll in ("msys-2.0.dll", "cygwin1.dll")
-        ):
-            return "/dev/null"
-    return os.devnull
+    return "/dev/null" if _is_msys_ssh() else os.devnull
 
 
 def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
