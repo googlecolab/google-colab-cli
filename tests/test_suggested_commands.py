@@ -35,6 +35,7 @@ from colab_cli.client import (
     AssignmentVariant,
     AttachedRuntimeError,
     Client,
+    ColabRequestError,
     PostAssignmentResponse,
     Prod,
     RuntimeProxyInfo,
@@ -105,7 +106,7 @@ def _only_attached(_capsys, real_state, _tmp_path):
     return result.stderr
 
 
-def _run_hint(_capsys, real_state, tmp_path):
+def _run_hint(_capsys, real_state, tmp_path, session_name=UNSAFE):
     script = tmp_path / "job.py"
     script.write_text("print(1)\n")
     real_state._client = mock.create_autospec(Client, instance=True)
@@ -117,8 +118,12 @@ def _run_hint(_capsys, real_state, tmp_path):
         ),
         variant=AssignmentVariant.DEFAULT,
     )
-    real_state._client.unassign.side_effect = RuntimeError("network error")
-    result = runner.invoke(app, ["run", "-s", UNSAFE, str(script)])
+    real_state._client.unassign.side_effect = ColabRequestError(
+        f"Failed to issue request GET https://colab.research.google.com/tun/m/unassign/{UNSAFE}: Not Found",
+        None,
+        None,
+    )
+    result = runner.invoke(app, ["run", "-s", session_name, str(script)])
     return next(
         line for line in result.stderr.splitlines() if "Failed to stop session" in line
     )
@@ -135,7 +140,11 @@ def _unassign_error(_capsys, _real_state, _tmp_path):
     return str(error.value)
 
 
-NAME, ENDPOINT = frozenset({"<name>"}), frozenset({"<endpoint>"})
+NAME, ENDPOINT, ERROR = (
+    frozenset({"<name>"}),
+    frozenset({"<endpoint>"}),
+    frozenset({"<error>"}),
+)
 MESSAGES = MappingProxyType(
     {
         "cli-uses-endpoint": (NAME, lambda *_: _clash([(UNSAFE, "ep")], [], "ep")),
@@ -161,7 +170,13 @@ MESSAGES = MappingProxyType(
             ),
         ),
         "only-attached": (NAME, _only_attached),
-        "run-hint": (NAME, _run_hint),
+        "run-hint": (NAME | ERROR, _run_hint),
+        "run-hint-error": (
+            ERROR,
+            lambda capsys, real_state, tmp_path: _run_hint(
+                capsys, real_state, tmp_path, session_name="job"
+            ),
+        ),
         "listed-name": (NAME | ENDPOINT, _listed_name),
         "unassign-attached": (ENDPOINT, _unassign_error),
     }
@@ -175,7 +190,7 @@ def test_messages_hide_unprintable_store_values(
     text = message(capsys, real_state, tmp_path)
 
     assert "\x1b" not in text and "\x07" not in text
-    assert set(re.findall("<name>|<endpoint>", text)) == placeholders
+    assert set(re.findall("<name>|<endpoint>|<error>", text)) == placeholders
     assert text.count("cannot be shown") == 1
 
 
