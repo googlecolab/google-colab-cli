@@ -55,6 +55,7 @@ from colab_cli.commands.session import (
     assign_runtime,
     resolve_runtime_options,
 )
+from colab_cli.history import SESSION_CREATED, SESSION_TERMINATED
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState
 from colab_cli.utils import is_terminal_error
@@ -291,7 +292,7 @@ def run_command(
     state.store.add(s)
     state.history.log_event(
         name,
-        "session_created",
+        SESSION_CREATED,
         {
             "endpoint": endpoint,
             "variant": variant.value,
@@ -421,7 +422,7 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
         pass
 
     try:
-        state.history.log_event(name, "session_terminated", {"reason": reason})
+        state.history.log_event(name, SESSION_TERMINATED, {"reason": reason})
     except Exception:
         pass
     typer.echo("[colab] Session terminated.", err=True)

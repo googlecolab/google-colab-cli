@@ -17,6 +17,14 @@ below corresponds to a tag of the same name.
   SSH session limit, `colab ssh` now says the limit is reached (N of N sessions
   in use on the runtime) and that the limit depends on the Colab plan. A 429
   without a usable limit keeps the previous message.
+- **ssh:** Hand-run `colab ssh --proxy-mode -s NAME` no longer re-creates a session
+  Colab ended, or auto-creates one more than once per 6 hours unless it was stopped
+  after a connection that stayed open at least a minute; `--recreate` overrides
+  this for one hand-run command and must not go in a `~/.ssh/config`
+  ProxyCommand.
+- **history:** The session history log now sits beside the sessions file (next to
+  a global `--config` file; default `~/.config/colab-cli/history`), and unreadable
+  lines are skipped.
 
 ### Added
 
@@ -25,6 +33,10 @@ below corresponds to a tag of the same name.
 - **ssh:** Without `--identity` or a usable key, `colab ssh` creates `~/.ssh/colab_cli_ed25519` on first use and reuses it, and tells users with only an RSA key why it did not use that key.
 - **ssh:** `colab ssh` names the `IdentityFile` line to add to `~/.ssh/config`
   whenever it creates or, in `--proxy-mode`, picks `~/.ssh/colab_cli_ed25519`.
+- **ssh:** `colab ssh --config HOST` writes a Host block to `~/.ssh/config`, so
+  `ssh HOST`, VS Code, Cursor and JetBrains Gateway connect to an existing Colab
+  runtime through the CLI. The block runs the CLI by absolute path with the new
+  `--proxy-mode --no-create`, so the host never creates a runtime.
 
 ### Removed
 
@@ -39,6 +51,9 @@ below corresponds to a tag of the same name.
 ### Fixed
 
 - **ssh:** `colab --config FILE ssh` and `colab --auth adc ssh` now keep those options in the ProxyCommand that `colab ssh` starts, so it uses the same sessions file and auth provider instead of the defaults.
+- **ssh:** A global `--config` path, session name or `--identity` path containing `%`
+  no longer breaks interactive `colab ssh`; OpenSSH used to expand it (`%r` became
+  the user name and `%x` aborted ssh).
 - **security:** Create the debug log (`~/.config/colab-cli/colab.log`),
   `sessions.json`, `settings.json` and session history files readable only by
   their owner, and tighten copies that older versions left readable by others

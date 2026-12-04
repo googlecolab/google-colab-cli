@@ -24,7 +24,7 @@ import typer
 
 from colab_cli.auth import AuthProvider, get_credentials
 from colab_cli.client import Client, Prod, RuntimeProxyInfo
-from colab_cli.history import HistoryLogger
+from colab_cli.history import PRUNED, SESSION_TERMINATED, HistoryLogger
 from colab_cli.state import (
     SessionState,
     StateStore,
@@ -73,7 +73,11 @@ class State:
     @property
     def history(self):
         if self._history is None:
-            self._history = HistoryLogger()
+            if self.config_path:
+                sessions_dir = os.path.dirname(os.path.abspath(self.config_path))
+                self._history = HistoryLogger(os.path.join(sessions_dir, "history"))
+            else:
+                self._history = HistoryLogger()
         return self._history
 
     @property
@@ -100,7 +104,7 @@ class State:
         self.store.remove(name)
         if self._sessions and name in self._sessions:
             del self._sessions[name]
-        self.history.log_event(name, "session_terminated", {"reason": "pruned"})
+        self.history.log_event(name, SESSION_TERMINATED, {"reason": PRUNED})
 
     def get_session(
         self, name: str, ignore_missing_session: bool = False
