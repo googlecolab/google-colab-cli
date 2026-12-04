@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import logging
+import os
 import queue
 import time
 from typing import Any, Callable, Dict, List, Optional
@@ -23,8 +24,22 @@ import requests
 
 # The longest single wait for a kernel message, so a lost connection is noticed.
 _WAIT_SLICE_SEC = 1.0
+# Default time to wait for a cold runtime's kernel WebSocket handshake to finish.
+_DEFAULT_WS_CONNECT_TIMEOUT_SEC = 60.0
 # Kernel states that end any execution in progress.
 _KERNEL_GONE = frozenset({"dead", "restarting"})
+
+
+def _ws_connect_timeout() -> float:
+    raw = os.getenv("COLAB_CLI_KERNEL_CONNECT_TIMEOUT", "")
+    if raw.strip():
+        try:
+            val = float(raw)
+            if val > 0:
+                return val
+        except ValueError:
+            pass
+    return _DEFAULT_WS_CONNECT_TIMEOUT_SEC
 
 
 class ColabRuntime:
@@ -141,6 +156,7 @@ class ColabRuntime:
                     self._kernel_client._own_kernel = False
 
                     self._kernel_client.start()
+                    self._wait_for_ws_ready()
                     self._apply_ws_hook()
 
                     # Capture IDs if we started fresh
@@ -177,6 +193,33 @@ class ColabRuntime:
                     raise e
 
         return self._kernel_client
+
+    def _wait_for_ws_ready(self) -> None:
+        """Ensure the kernel WebSocket handshake completed before returning.
+
+        ``jupyter_kernel_client``'s ``start_channels()`` waits only
+        ``REQUEST_TIMEOUT`` (10 s) on ``connection_ready`` and ignores a
+        ``False`` return value. Cold runtimes can take 20-40 s to finish the
+        ``101 Switching Protocols`` upgrade, which otherwise causes the next
+        ``execute()`` call to fail immediately with a misleading
+        ``RuntimeError("Connection was lost.")``.
+        """
+        wsclient = self._kernel_client._manager.client
+        ready_event = getattr(wsclient, "connection_ready", None)
+        if ready_event is None or ready_event.is_set():
+            return
+
+        connect_timeout = _ws_connect_timeout()
+        logging.debug(
+            "Kernel WebSocket handshake still in progress; waiting up to %gs...",
+            connect_timeout,
+        )
+        if not ready_event.wait(timeout=connect_timeout):
+            self.stop()
+            raise requests.exceptions.ConnectTimeout(
+                f"Timed out after {connect_timeout:g}s waiting for kernel "
+                "WebSocket handshake (cold runtime may still be starting)."
+            )
 
     def restart(
         self,
@@ -349,3 +392,5 @@ class ColabRuntime:
                     self._kernel_client._manager.shutdown_kernel(now=True)
             except Exception:
                 logging.exception("Error stopping kernel client")
+            finally:
+                self._kernel_client = None
