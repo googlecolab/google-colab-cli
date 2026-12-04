@@ -508,16 +508,18 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> bool:
         _retry_hint(name, s.endpoint, "once the store is fixed")
         return False
     except Exception as e:
-        err_text = str(e)
+        err_text = str(e) or type(e).__name__
         logger.warning(
             "Failed to unassign session '%s' (%s): %s",
             shown(name),
             shown(s.endpoint, "<endpoint>"),
             shown(err_text, "<error>"),
         )
+        err_shown = shown(err_text, "<error>")
+        note = hidden_note(name, err_text)
         typer.echo(
-            f"[colab] Failed to stop session '{shown(name)}' ({shown(err_text, '<error>')}). "
-            f"Run {cli_command('stop', name)} to retry.{hidden_note(name, err_text)}",
+            f"[colab] Failed to stop session '{shown(name)}' ({err_shown}). "
+            f"Run {cli_command('stop', name)} to retry.{note}",
             err=True,
         )
         return True

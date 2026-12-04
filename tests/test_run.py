@@ -520,6 +520,30 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
     assert "Session terminated." not in result.stderr
 
 
+def test_run_teardown_empty_exception_falls_back_to_type_name(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+    caplog,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+    mock_client.unassign.side_effect = TimeoutError()
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    with caplog.at_level(logging.WARNING, logger="colab_cli.commands.run"):
+        result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "Failed to unassign session 'demo' (ep-123): TimeoutError" in caplog.text
+    assert "[colab] Failed to stop session 'demo' (TimeoutError)." in result.stderr
+
+
 def test_run_teardown_keeps_local_session_when_execute_and_unassign_fail(
     mock_client,
     mock_store,

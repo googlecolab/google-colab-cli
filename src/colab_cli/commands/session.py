@@ -468,13 +468,10 @@ def _remove_local_endpoint_records(
     for local_name, local_s in state.store.list().items():
         if local_s.endpoint != endpoint:
             continue
-        if attached is False:
-            if not local_s.attached:
-                state.store.remove(local_name, attached=False)
-                removed.append(local_name)
-        else:
-            _remove_record(state.store, local_name, local_s.attached)
-            removed.append(local_name)
+        if attached is not None and (local_s.attached is True) != attached:
+            continue
+        _remove_record(state.store, local_name, local_s.attached)
+        removed.append(local_name)
     return removed
 
 
