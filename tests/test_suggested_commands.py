@@ -120,7 +120,7 @@ def _run_hint(_capsys, real_state, tmp_path):
     real_state._client.unassign.side_effect = RuntimeError("network error")
     result = runner.invoke(app, ["run", "-s", UNSAFE, str(script)])
     return next(
-        line for line in result.stderr.splitlines() if "may still be assigned" in line
+        line for line in result.stderr.splitlines() if "Failed to stop session" in line
     )
 
 
@@ -161,7 +161,7 @@ MESSAGES = MappingProxyType(
             ),
         ),
         "only-attached": (NAME, _only_attached),
-        "run-hint": (NAME | ENDPOINT, _run_hint),
+        "run-hint": (NAME, _run_hint),
         "listed-name": (NAME | ENDPOINT, _listed_name),
         "unassign-attached": (ENDPOINT, _unassign_error),
     }
