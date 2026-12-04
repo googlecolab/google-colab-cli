@@ -228,15 +228,21 @@ def test_colab_runtime_stdin_logging():
     )
     mock_kc = MagicMock()
     runtime._kernel_client = mock_kc
+    mock_kc._manager.client.stdin_channel.msg_ready.return_value = False
+    mock_kc._manager.client.shell_channel.msg_ready.return_value = False
+    request = {"content": {"prompt": "Enter something: ", "password": False}}
 
-    mock_kc.execute.side_effect = lambda code, allow_stdin=False, stdin_hook=None: {
-        "outputs": [{"text": stdin_hook("Enter something: ")}]
-    }
+    def fake_execute(code, allow_stdin=False, stdin_hook=None):
+        stdin_hook(request)
+        return {"outputs": []}
+
+    mock_kc.execute.side_effect = fake_execute
 
     with patch("colab_cli.runtime.input", return_value="user input"):
         outputs = runtime.execute_code("code", allow_stdin=True)
 
-    assert outputs == [{"text": "user input"}]
+    assert outputs == []
+    mock_kc._manager.client.input.assert_called_once_with("user input")
     mock_history.log_event.assert_any_call(
         "test-s", "stdin_request", {"prompt": "Enter something: "}
     )
