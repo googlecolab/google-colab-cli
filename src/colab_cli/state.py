@@ -205,7 +205,7 @@ class _LockedFileStore:
             raise _open_error(self.path, e) from e
         try:
             _check_store_file(self.path, f.fileno())
-        except StoreFileError:
+        except BaseException:
             f.close()
             raise
         return f
