@@ -16,6 +16,7 @@
 execution that bundles `colab new` + `colab exec` + `colab stop`.
 """
 
+import logging
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -490,6 +491,7 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
     mock_runtime_class,
     assign_response,
     script_path,
+    caplog,
 ):
     mock_client.assign.return_value = assign_response
     mock_runtime_class.return_value.execute_code.return_value = []
@@ -499,9 +501,11 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
     mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
     mock_store.get.side_effect = lambda name: persisted.get("s")
 
-    result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+    with caplog.at_level(logging.WARNING, logger="colab_cli.commands.run"):
+        result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
 
     assert result.exit_code == 0, result.output
+    mock_runtime_class.return_value.stop.assert_any_call(shutdown_kernel=True)
     mock_client.unassign.assert_called_once_with("ep-123")
     mock_store.remove.assert_not_called()
     terminated_events = [
@@ -510,8 +514,9 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
         if len(c.args) >= 2 and c.args[1] == "session_terminated"
     ]
     assert not terminated_events
-    assert "Failed to stop session 'demo'" in result.stderr
-    assert "colab stop -s demo" in result.stderr
+    assert "Failed to unassign session" in caplog.text
+    assert "[colab] Failed to stop session 'demo' (network down)." in result.stderr
+    assert "Run `colab stop -s demo` to retry." in result.stderr
     assert "Session terminated." not in result.stderr
 
 
@@ -895,30 +900,6 @@ def test_teardown_skips_kernel_and_keeps_attached_record(
     assert store.get("job1") is not None
     assert store.get("nb1") is not None
     assert "colab stop -s job1" in result.stderr
-
-
-def test_teardown_keeps_record_and_prints_retry_hint_when_unassign_fails(
-    mock_common_state,
-    mock_client,
-    mock_runtime_class,
-    assign_response,
-    script_path,
-    tmp_path,
-):
-    store = StateStore(str(tmp_path / "sessions.json"))
-    mock_common_state.store = store
-    mock_common_state.get_session.side_effect = lambda name, **_: store.get(name)
-    mock_client.assign.return_value = assign_response
-    mock_runtime_class.return_value.execute_code.return_value = []
-    mock_client.unassign.side_effect = RuntimeError("network error")
-
-    result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
-
-    assert result.exit_code == 0, result.output
-    mock_runtime_class.return_value.stop.assert_any_call(shutdown_kernel=True)
-    assert store.get("job1") is not None
-    assert "[colab] Failed to stop session 'job1' (network error)." in result.stderr
-    assert "Run `colab stop -s job1` to retry." in result.stderr
 
 
 def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(
