@@ -376,7 +376,10 @@ def _connect_websocket(url: str, pubkey: str) -> websocket.WebSocket:
     agent = COLAB_CLIENT_AGENT_HEADER
     header = [f"{_PUBKEY_HEADER}: {pubkey}", f"{agent['key']}: {agent['value']}"]
     try:
-        ws.connect(url, header=header)
+        # The runtime rejects an upgrade that carries an Origin header with 403,
+        # treating it as a cross-origin browser request. A CLI is not a browser,
+        # so the header must not be sent at all.
+        ws.connect(url, header=header, suppress_origin=True)
         return ws
     except websocket.WebSocketBadStatusException as e:
         status = getattr(e, "status_code", None)

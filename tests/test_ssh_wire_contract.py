@@ -268,6 +268,10 @@ def _assert_wire_contract(
     ), f"wrong upgrade target: {req.target!r}"
     agent = req.headers_lower.get("x-colab-client-agent")
     assert agent == ("X-Colab-Client-Agent", "colab-cli"), f"agent header: {agent!r}"
+    assert "origin" not in req.headers_lower, (
+        "the upgrade must not carry an Origin header: the runtime rejects it "
+        f"with 403. Headers sent: {sorted(req.headers)!r}"
+    )
 
 
 # --- the real-wire contract, success path ------------------------------------
