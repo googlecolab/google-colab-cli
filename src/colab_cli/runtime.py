@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import getpass
 import logging
 import queue
 import time
@@ -209,24 +210,35 @@ class ColabRuntime:
         #   explicitly.
         if allow_stdin:
             original_stdin_hook = stdin_hook
+            wsclient = self.kernel_client._manager.client
 
-            def wrapped_stdin_hook(prompt):
+            def wrapped_stdin_hook(request):
+                content = request.get("content", {})
+                prompt = content.get("prompt", "")
+                password = bool(content.get("password", False))
                 if self.history and self.session_name:
                     self.history.log_event(
-                        self.session_name, "stdin_request", {"prompt": prompt}
+                        self.session_name,
+                        "stdin_request",
+                        {"prompt": prompt},
                     )
 
-                res = (
-                    original_stdin_hook(prompt)
-                    if original_stdin_hook
-                    else input(prompt)
-                )
+                if original_stdin_hook:
+                    value = original_stdin_hook(request)
+                    if value is None:
+                        return
+                elif password:
+                    value = getpass.getpass(prompt)
+                else:
+                    value = input(prompt)
 
                 if self.history and self.session_name:
                     self.history.log_event(
-                        self.session_name, "input_reply", {"value": res}
+                        self.session_name,
+                        "input_reply",
+                        {"value": "***" if password else value},
                     )
-                return res
+                wsclient.input(value)
 
             kwargs: Dict[str, Any] = {
                 "allow_stdin": True,
