@@ -228,7 +228,8 @@ def test_cli_status(mock_store, mock_common_state):
     mock_store.get.return_value = None
     result = runner.invoke(app, ["status", "-s", "missing"])
     assert result.exit_code == 1
-    assert "Session 'missing' not found" in result.output
+    assert "Session 'missing' not found" in result.stderr
+    assert result.stdout == ""
 
     # Test list all sessions: same unified format
     mock_store.get.return_value = mock_session_state
@@ -356,7 +357,8 @@ def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
     result = runner.invoke(app, ["stop", "-s", "no-such-session"])
 
     assert result.exit_code == 1
-    assert "[colab] Session 'no-such-session' not found." in result.output
+    assert "[colab] Session 'no-such-session' not found." in result.stderr
+    assert result.stdout == ""
     mock_client.unassign.assert_not_called()
     mock_store.remove.assert_not_called()
 
@@ -380,7 +382,8 @@ def test_cli_stop_pruned_session_exits_nonzero(tmp_path, mocker):
     result = runner.invoke(app, ["--config", config_file, "stop", "-s", "stale"])
 
     assert result.exit_code == 1
-    assert "[colab] Session 'stale' not found." in result.output
+    assert "[colab] Session 'stale' not found." in result.stderr
+    assert result.stdout == ""
     assert StateStore(config_file).get("stale") is None
     real_state.client.unassign.assert_not_called()
 
@@ -433,7 +436,8 @@ def test_cli_stop_unknown_endpoint_exits_nonzero(
     result = runner.invoke(app, ["stop", "-s", "m-s-other"])
 
     assert result.exit_code == 1
-    assert "[colab] Session 'm-s-other' not found." in result.output
+    assert "[colab] Session 'm-s-other' not found." in result.stderr
+    assert result.stdout == ""
     mock_client.unassign.assert_not_called()
 
 
