@@ -403,6 +403,10 @@ def stop(
     """Stop a session, or all sessions with --all"""
     from colab_cli.common import state
 
+    if allSessions and session is not None:
+        typer.echo("[colab] Cannot use -s/--session with --all.", err=True)
+        raise typer.Exit(code=2)
+
     if allSessions:
         sessions, _ = state.sync_sessions()
         if not sessions:
