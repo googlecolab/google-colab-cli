@@ -1252,3 +1252,21 @@ def test_sessions_and_status_use_store_key_when_name_differs(mock_common_state):
     assert status_res.output.startswith("[alias] ep1 |")
     assert single_res.exit_code == 0
     assert single_res.output.startswith("[alias] ep1 |")
+
+
+def test_stop_by_attached_endpoint_removes_local_without_http(tmp_path, mocker):
+    local_state = _real_stop_state(tmp_path, mocker)
+    local_state.store.add(
+        SessionState(
+            name="nb1", token="t", url="https://u", endpoint="ep-nb1", attached=True
+        )
+    )
+
+    result = runner.invoke(app, ["stop", "-s", "ep-nb1"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output == f"{session_cmd.attached_not_stopped_message('nb1')}\n"
+    local_state.client.list_assignments.assert_not_called()
+    local_state.client.unassign.assert_not_called()
+    session_cmd.ColabRuntime.assert_not_called()
+    assert local_state.store.get("nb1") is None
