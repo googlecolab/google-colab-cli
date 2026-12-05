@@ -460,6 +460,27 @@ def test_cli_stop_all_no_sessions(mock_common_state):
     assert "No active sessions" in result.output
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["stop", "-s", "s1", "--all"],
+        ["stop", "--session", "s1", "--all"],
+        ["stop", "-s", "", "--all"],
+    ],
+)
+def test_cli_stop_rejects_session_with_all(
+    mock_client, mock_store, mock_common_state, args
+):
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert "Cannot use --all with -s/--session." in result.stderr
+    assert result.stdout == ""
+    mock_common_state.sync_sessions.assert_not_called()
+    mock_client.unassign.assert_not_called()
+    mock_store.remove.assert_not_called()
+
+
 def test_cli_sessions_prune(mock_common_state):
     mock_assignment = MagicMock()
     mock_session_state1 = MagicMock()
