@@ -1,5 +1,6 @@
 ---
 log:
+2026-11-23: Moved `last_check`, `latest_version`, and `update_notices` from `settings.json` into `~/.config/colab-cli/cache.json` (`CacheStore`) so user configuration in `settings.json` is never mutated by update checks.
 2026-11-23: Initial design and maintainer workflow documentation for standalone version-gated update notices (`refs/tags/notices` on GitHub CDN) and the `tools/notices.py` management script.
 ---
 
@@ -128,7 +129,7 @@ There are two equivalent ways to retract all notices:
 
 - **Schedule**: Fetched once every 24 hours alongside PyPI during non-suppressed
   commands (`run_background_check`) and unconditionally on `colab update`.
-- **Persistence**: Cached as `update_notices` in `~/.config/colab-cli/settings.json`.
+- **Persistence**: Cached as `update_notices` in `~/.config/colab-cli/cache.json`.
   - **HTTP 200**: Replaces `update_notices` with the newly fetched list.
   - **HTTP 404**: Silently sets `update_notices = []` with **no** warning even on
     explicit `colab update` (both before the `notices` tag is ever created and

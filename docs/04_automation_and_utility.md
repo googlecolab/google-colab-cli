@@ -1,6 +1,7 @@
 ---
 log:
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
+2026-11-23: Split CLI-written update cache (`last_check`, `latest_version`, `update_notices`) out of `~/.config/colab-cli/settings.json` into `~/.config/colab-cli/cache.json` (`CacheStore`) so `settings.json` remains purely user-managed configuration.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
 2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
 2026-11-13: `_get_adc_credentials` in `auth.py` now catches `DefaultCredentialsError` from `google.auth.default()` so missing local ADC prints the 4-scope `gcloud auth application-default login` command and exits 1 instead of surfacing `google-auth`'s stock unscoped setup message. Updated scope documentation to clarify that both `colaboratory` and `userinfo.email` are required by `colab.research.google.com`.
@@ -228,13 +229,15 @@ How each provider supplies the scopes:
         ANSI escape codes and control characters are stripped, messages are
         truncated to 500 characters, and at most 3 deduplicated notices are
         printed.
-    -   Persists the following fields in `~/.config/colab-cli/settings.json`:
+    -   Reads user configuration from `~/.config/colab-cli/settings.json`
+        (without mutating it during update checks):
         -   `update_url`: PyPI JSON source configuration.
         -   `notices_url`: standalone notices JSON source configuration.
-        -   `last_check`: timestamp of the last fetch (drives the daily
-            throttle).
         -   `enable_update_check`: master switch for both the daily fetch and
             cached upgrade/notice banners.
+    -   Persists runtime update state in `~/.config/colab-cli/cache.json`:
+        -   `last_check`: timestamp of the last fetch (drives the daily
+            throttle).
         -   `latest_version`: highest stable version observed during the most
             recent successful check. Updated whenever a strictly-newer stable
             version is observed (never downgraded), preserved across failed

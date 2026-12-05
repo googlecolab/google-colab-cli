@@ -15,9 +15,9 @@
 """Auto-update and standalone notices subsystem.
 
 Owns version detection, the PyPI-style update probe, standalone version-gated
-notices fetched from a movable GitHub tag (`notices_url`), the on-disk
-`Settings` cache, and the upgrade / notice banners. The CLI's global callback
-(`cli.py`) calls `check_for_updates` once per day and
+notices fetched from a movable GitHub tag (`notices_url`), the on-disk `Cache`
+(`~/.config/colab-cli/cache.json`), and the upgrade / notice banners. The CLI's
+global callback (`cli.py`) calls `check_for_updates` once per day and
 `maybe_show_cached_banner` on every other invocation; the `colab update` Typer
 command (`commands/utility.py`) delegates to `check_for_updates`.
 """
@@ -39,7 +39,7 @@ from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from colab_cli.common import state
-from colab_cli.state import Settings, UpdateNotice
+from colab_cli.state import Cache, UpdateNotice
 
 PYPI_PACKAGE_NAME = "google-colab-cli"
 MAX_NOTICES = 3
@@ -286,17 +286,19 @@ def check_for_updates(quiet: bool = False) -> Optional[str]:
     when ``quiet`` is True (the daily background fetch); explicit ``colab update``
     invocations (``quiet=False``) omit it because the user asked for the check.
     """
+
     try:
         settings = state.settings_store.load()
+        cache = state.cache_store.load()
         current = get_app_version()
         pypi = _fetch_pypi(settings.update_url, quiet)
         pypi_v = _parse_version(pypi)
         fetched_notices = _fetch_notices(settings.notices_url, quiet)
         if fetched_notices is not None:
-            settings.update_notices = fetched_notices
+            cache.update_notices = fetched_notices
 
         has_upgrade = _is_newer(pypi_v, current)
-        matched = matching_notices(settings.update_notices, current)
+        matched = matching_notices(cache.update_notices, current)
 
         if has_upgrade:
             announce_upgrade(
@@ -312,18 +314,18 @@ def check_for_updates(quiet: bool = False) -> Optional[str]:
         if matched:
             announce_notices(matched, show_disable_hint=quiet)
 
-        cached_v = _parse_stable_version(settings.latest_version)
-        settings.latest_version = str(cached_v) if cached_v is not None else None
+        cached_v = _parse_stable_version(cache.latest_version)
+        cache.latest_version = str(cached_v) if cached_v is not None else None
         if pypi_v is not None and (
             cached_v is None or _is_newer(pypi_v, str(cached_v))
         ):
-            settings.latest_version = pypi_v
+            cache.latest_version = pypi_v
 
-        settings.last_check = datetime.now(timezone.utc)
+        cache.last_check = datetime.now(timezone.utc)
         try:
-            state.settings_store.save(settings)
+            state.cache_store.save(cache)
         except Exception:
-            logger.debug("Failed to persist update check settings", exc_info=True)
+            logger.debug("Failed to persist update check cache", exc_info=True)
         return pypi_v
 
     except Exception as e:
@@ -332,15 +334,15 @@ def check_for_updates(quiet: bool = False) -> Optional[str]:
         return None
 
 
-def _is_throttled(settings: Settings, *, now: Optional[datetime] = None) -> bool:
+def _is_throttled(cache: Cache, *, now: Optional[datetime] = None) -> bool:
     """True if the once-per-day fetch should be skipped."""
-    if settings.last_check is None:
+    if cache.last_check is None:
         return False
     now = now or datetime.now(timezone.utc)
-    return (now - settings.last_check).days < 1
+    return (now - cache.last_check).days < 1
 
 
-def maybe_show_cached_banner(settings: Settings) -> None:
+def maybe_show_cached_banner(cache: Cache) -> None:
     """Print cached upgrade and/or standalone notice banners when throttled.
 
     Called from the global CLI callback when the daily fetch is throttled.
@@ -348,10 +350,10 @@ def maybe_show_cached_banner(settings: Settings) -> None:
     when the user is already on the latest PyPI version.
     """
     current = get_app_version()
-    cached = _parse_stable_version(settings.latest_version)
+    cached = _parse_stable_version(cache.latest_version)
     latest = str(cached) if cached is not None else None
     has_upgrade = latest is not None and _is_newer(latest, current)
-    matched = matching_notices(settings.update_notices, current)
+    matched = matching_notices(cache.update_notices, current)
     if has_upgrade:
         announce_upgrade(
             latest,
@@ -373,8 +375,9 @@ def run_background_check() -> None:
     settings = state.settings_store.load()
     if not settings.enable_update_check:
         return
-    if _is_throttled(settings):
-        maybe_show_cached_banner(settings)
+    cache = state.cache_store.load()
+    if _is_throttled(cache):
+        maybe_show_cached_banner(cache)
     else:
         check_for_updates(quiet=True)
 
