@@ -17,8 +17,9 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
-from colab_cli.contents import REQUEST_TIMEOUT, ContentsClient
+import requests
 from requests import Response
+from colab_cli.contents import REQUEST_TIMEOUT, ContentsClient
 
 from colab_cli.state import SessionState
 
@@ -224,3 +225,27 @@ def test_request_times_out_when_server_stops_responding(client, monkeypatch):
 
     assert not worker.is_alive(), "request hung with no timeout"
     assert isinstance(errors[0], requests.exceptions.Timeout)
+
+
+@patch("colab_cli.contents.requests.request")
+def test_http_error_omits_proxy_token_url(mock_request, client):
+    resp = Response()
+    resp.status_code = 403
+    resp.reason = "Forbidden"
+    resp.url = (
+        "https://fake-endpoint.colab.dev/api/contents/content/secret.txt"
+        "?authuser=0&colab-runtime-proxy-token=test-token"
+    )
+    mock_request.return_value = resp
+
+    with pytest.raises(requests.HTTPError) as exc_info:
+        client.list_dir("content/secret.txt")
+
+    err = exc_info.value
+    assert err.response is resp
+    assert err.__cause__ is None
+    assert "403" in str(err)
+    assert "Forbidden" in str(err)
+    assert "content/secret.txt" in str(err)
+    assert "test-token" not in str(err)
+    assert "colab-runtime-proxy-token" not in str(err)
