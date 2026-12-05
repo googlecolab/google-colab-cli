@@ -538,6 +538,10 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
         "-o",
         f"UserKnownHostsFile={_ssh_null_device()}",
         "-o",
+        "ControlMaster=no",
+        "-o",
+        "ControlPath=none",
+        "-o",
         "LogLevel=ERROR",
     ]
     if identity:
