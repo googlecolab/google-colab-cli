@@ -228,7 +228,8 @@ def test_cli_status(mock_store, mock_common_state):
     mock_store.get.return_value = None
     result = runner.invoke(app, ["status", "-s", "missing"])
     assert result.exit_code == 1
-    assert "Session 'missing' not found" in result.output
+    assert "Session 'missing' not found" in result.stderr
+    assert result.stdout == ""
 
     # Test list all sessions: same unified format
     mock_store.get.return_value = mock_session_state
@@ -356,7 +357,8 @@ def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
     result = runner.invoke(app, ["stop", "-s", "no-such-session"])
 
     assert result.exit_code == 1
-    assert "[colab] Session 'no-such-session' not found." in result.output
+    assert "[colab] Session 'no-such-session' not found." in result.stderr
+    assert result.stdout == ""
     mock_client.unassign.assert_not_called()
     mock_store.remove.assert_not_called()
 
@@ -380,7 +382,8 @@ def test_cli_stop_pruned_session_exits_nonzero(tmp_path, mocker):
     result = runner.invoke(app, ["--config", config_file, "stop", "-s", "stale"])
 
     assert result.exit_code == 1
-    assert "[colab] Session 'stale' not found." in result.output
+    assert "[colab] Session 'stale' not found." in result.stderr
+    assert result.stdout == ""
     assert StateStore(config_file).get("stale") is None
     real_state.client.unassign.assert_not_called()
 
@@ -433,7 +436,8 @@ def test_cli_stop_unknown_endpoint_exits_nonzero(
     result = runner.invoke(app, ["stop", "-s", "m-s-other"])
 
     assert result.exit_code == 1
-    assert "[colab] Session 'm-s-other' not found." in result.output
+    assert "[colab] Session 'm-s-other' not found." in result.stderr
+    assert result.stdout == ""
     mock_client.unassign.assert_not_called()
 
 
@@ -876,11 +880,12 @@ def test_cli_new_read_timeout_shows_friendly_error(mock_client, mock_store):
 @pytest.mark.parametrize(
     "args,env,expected",
     [
-        (["sessions"], {}, False),
+        (["sessions"], {}, None),
         (["--public-api", "sessions"], {}, True),
         (["--no-public-api", "sessions"], {}, False),
         (["sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, True),
         (["sessions"], {"COLAB_CLI_PUBLIC_API": "0"}, False),
+        (["--no-public-api", "sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, False),
     ],
 )
 def test_cli_public_api_flag_and_env(args, env, expected):
@@ -889,6 +894,39 @@ def test_cli_public_api_flag_and_env(args, env, expected):
     result = runner.invoke(app, args, env=env)
     assert result.exit_code == 0
     assert cli.state.use_public_api is expected
+
+
+@pytest.mark.parametrize(
+    "setting_val,args,env,expected",
+    [
+        (True, ["sessions"], {}, True),
+        (True, ["--no-public-api", "sessions"], {}, False),
+        (True, ["sessions"], {"COLAB_CLI_PUBLIC_API": "0"}, False),
+        (False, ["sessions"], {}, False),
+        (False, ["--public-api", "sessions"], {}, True),
+        (False, ["sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, True),
+    ],
+)
+def test_cli_public_api_respects_settings_json(
+    tmp_path, mocker, setting_val, args, env, expected
+):
+    from colab_cli.common import State
+    from colab_cli.state import SettingsStore
+
+    real_state = State()
+    real_state._settings_store = SettingsStore(str(tmp_path / "settings.json"))
+    real_state._settings_store.save(Settings(use_public_api=setting_val))
+    mocker.patch("colab_cli.common.state", real_state)
+    mocker.patch("colab_cli.cli.state", real_state)
+    mocker.patch("colab_cli.common.get_credentials", return_value=MagicMock())
+    mocker.patch("colab_cli.client.Client.list_assignments", return_value=[])
+    mocker.patch("colab_cli.auto_update.run_background_check")
+
+    config_file = str(tmp_path / "sessions.json")
+    result = runner.invoke(app, ["--config", config_file, *args], env=env)
+
+    assert result.exit_code == 0, result.output
+    assert real_state.client.use_public_api is expected
 
 
 def test_cli_test_public_api_hidden_and_reports_status(mock_common_state):

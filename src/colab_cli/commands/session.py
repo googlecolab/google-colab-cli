@@ -428,7 +428,7 @@ def stop(
         (a for a in state.client.list_assignments() if a.endpoint == name), None
     )
     if match is None:
-        typer.echo(f"[colab] Session '{name}' not found.")
+        typer.echo(f"[colab] Session '{name}' not found.", err=True)
         raise typer.Exit(1)
 
     typer.echo(f"[colab] Stopping session '{name}'...")
