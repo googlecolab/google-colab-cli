@@ -470,7 +470,7 @@ def test_cli_stop_rejects_session_with_all(
     result = runner.invoke(app, args)
 
     assert result.exit_code == 2
-    assert "Cannot use -s/--session with --all." in result.stderr
+    assert "Cannot use --all with -s/--session." in result.stderr
     assert result.stdout == ""
     mock_common_state.sync_sessions.assert_not_called()
     mock_client.unassign.assert_not_called()
