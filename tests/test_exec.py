@@ -188,6 +188,37 @@ def test_cli_exec_env_escapes_tricky_literals(
     mock_runtime.execute_code.assert_any_call(expected, output_hook=ANY, timeout=30.0)
 
 
+def test_cli_exec_env_preserves_future_imports(
+    mock_store, mock_runtime_class, mock_common_state
+):
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.url = "http://url"
+    mock_session.token = "token"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    code = "from __future__ import annotations\nimport os\nprint(os.environ['FOO'])\n"
+    result = runner.invoke(app, ["exec", "-s", "s1", "--env", "FOO=bar"], input=code)
+
+    assert result.exit_code == 0, result.output
+    sent = next(
+        c.args[0]
+        for c in mock_runtime.execute_code.call_args_list
+        if "from __future__" in c.args[0]
+    )
+    compile(sent, "<stdin>", "exec")
+    assert sent.index("from __future__ import annotations") < sent.index(
+        "os.environ['FOO'] = 'bar'"
+    )
+    assert sent.index("os.environ['FOO'] = 'bar'") < sent.index("print(")
+
+
 def test_cli_exec_malformed_env_errors_before_session_resolution(
     mock_runtime_class, mock_common_state
 ):
