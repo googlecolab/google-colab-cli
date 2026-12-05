@@ -17,6 +17,7 @@ import pytest
 import typer
 from colab_cli.auth import AuthProvider
 from colab_cli.common import State
+from colab_cli.state import SessionState
 
 
 def test_resolve_session_no_local_sessions():
@@ -35,10 +36,13 @@ def test_resolve_session_no_local_sessions():
 def test_resolve_session_with_local_but_none_on_server():
     state = State()
     state._store = MagicMock()
+    state._store.attached_name_for_endpoint.return_value = None
     # Local session exists
-    mock_session = MagicMock()
-    mock_session.endpoint = "e1"
-    state._store.list.return_value = {"s1": mock_session}
+    state._store.list.return_value = {
+        "s1": SessionState(
+            name="s1", token="t", url="https://u", endpoint="e1", attached=False
+        )
+    }
 
     # But server says no assignments
     state._client = MagicMock()
@@ -55,7 +59,7 @@ def test_resolve_session_with_local_but_none_on_server():
             "[colab] Error: No active sessions found. Create one with 'colab new'."
         )
 
-    state._store.remove.assert_called_with("s1")
+    state._store.remove.assert_called_with("s1", attached=False)
 
 
 def test_sync_sessions_avoids_client_if_no_local():

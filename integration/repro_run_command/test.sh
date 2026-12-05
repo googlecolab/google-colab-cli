@@ -94,7 +94,7 @@ fi
 # Verify cleanup actually happened — no orphan assignments remain.
 SESSIONS_OUT=$(uv run colab $AUTH_FLAGS --config "$SESSION_FILE" sessions 2>&1)
 echo "$SESSIONS_OUT"
-if ! echo "$SESSIONS_OUT" | grep -q "No active sessions found on server."; then
+if ! echo "$SESSIONS_OUT" | grep -q "No runtimes found for"; then
     echo "[FAILURE] After auto-cleanup, server still reports active sessions."
     echo "          (Possible orphan VM — investigate.)"
     exit 1
@@ -126,7 +126,7 @@ fi
 
 uv run colab $AUTH_FLAGS --config "$SESSION_FILE" stop -s "$KEEP_SESSION_NAME"
 SESSIONS_OUT=$(uv run colab $AUTH_FLAGS --config "$SESSION_FILE" sessions 2>&1)
-if ! echo "$SESSIONS_OUT" | grep -q "No active sessions found on server."; then
+if ! echo "$SESSIONS_OUT" | grep -q "No runtimes found for"; then
     echo "[FAILURE] After manual stop of $KEEP_SESSION_NAME, sessions remain."
     exit 1
 fi

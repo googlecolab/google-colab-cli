@@ -37,6 +37,7 @@ def _make_session(
     s.url = url
     s.token = token
     s.endpoint = endpoint
+    s.attached = False
     return s
 
 
@@ -89,6 +90,6 @@ def test_ssh_base_args_strips_pub_when_sibling_private_key_exists(
     if priv_exists:
         priv.write_text("(private key)")
 
-    args = ssh_module._ssh_base_args("proxy", str(pub))
+    args = ssh_module._ssh_base_args(_make_session(), str(pub), "interactive")
     idx = args.index("-i")
     assert args[idx + 1] == str(priv if priv_exists else pub)

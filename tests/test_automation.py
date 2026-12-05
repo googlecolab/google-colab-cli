@@ -67,7 +67,7 @@ def test_cli_auth(mock_runtime_class, mock_state, mock_session):
     assert mock_session.last_execution[0] == "automation:auth"
     assert mock_session.last_execution[1] is None
     assert mock_session.last_execution[2] is not None
-    mock_state.store.add.assert_called_with(mock_session)
+    mock_state.store.update_matching.assert_called_with("test-session", mock_session)
 
     # Verify ColabRuntime was invoked with the correct code
     mock_runtime.execute_code.assert_called_once()
@@ -89,7 +89,7 @@ def test_cli_install(mock_runtime_class, mock_state, mock_session):
     assert result.exit_code == 0
     assert mock_session.last_execution[0] == "automation:install"
     assert mock_session.last_execution[2] is not None
-    mock_state.store.add.assert_called_with(mock_session)
+    mock_state.store.update_matching.assert_called_with("test-session", mock_session)
 
     mock_runtime.execute_code.assert_called_once()
     called_code = mock_runtime.execute_code.call_args[0][0]

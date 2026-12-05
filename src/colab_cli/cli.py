@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import os
-from typing import Optional
+from typing import Any, Optional
 
 import click
 import typer
@@ -22,6 +22,7 @@ from typing_extensions import Annotated
 
 from colab_cli import auto_update
 from colab_cli.auth import AuthProvider
+from colab_cli.client import AttachedRuntimeError
 from colab_cli.common import state, setup_logging
 from colab_cli.commands import (
     session,
@@ -33,6 +34,7 @@ from colab_cli.commands import (
     utility,
     usage,
 )
+from colab_cli.state import StoreError
 
 
 class AlphabeticalGroup(TyperGroup):
@@ -45,6 +47,25 @@ class AlphabeticalGroup(TyperGroup):
 
     def list_commands(self, ctx: click.Context) -> list[str]:
         return sorted(super().list_commands(ctx))
+
+    def invoke(self, ctx: click.Context) -> Any:
+        """Invokes the resolved subcommand, formatting store errors on exit.
+
+        Args:
+          ctx: Click context for the command invocation.
+
+        Returns:
+          The return value of the invoked command.
+
+        Raises:
+          typer.Exit: With code 1 when a ``StoreError`` or
+            ``AttachedRuntimeError`` is raised.
+        """
+        try:
+            return super().invoke(ctx)
+        except (StoreError, AttachedRuntimeError) as e:
+            typer.echo(f"[colab] Error: {e}", err=True)
+            raise typer.Exit(1)
 
 
 app = typer.Typer(
@@ -98,7 +119,7 @@ def callback(
     Colab CLI global configuration.
     """
     state.client_oauth_config = client_oauth_config
-    state.config_path = config
+    state.set_config_path(config)
     state.logtostderr = logtostderr
     state.auth_provider = auth
     state.use_public_api = public_api

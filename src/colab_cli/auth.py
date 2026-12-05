@@ -19,8 +19,10 @@ from importlib import resources
 import os
 import sys
 import threading
+import urllib.parse
+import urllib.request
 import warnings
-from typing import Optional
+from typing import Any, Optional
 
 import google.auth
 import keyring
@@ -34,6 +36,27 @@ from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import InstalledAppFlow
 
 logger = logging.getLogger(__name__)
+
+TOKENINFO_URL = "https://oauth2.googleapis.com/tokeninfo"
+
+
+def token_info(access_token: str) -> dict[str, Any]:
+    """Returns Google's tokeninfo reply for an access token.
+
+    Args:
+      access_token: An OAuth access token.
+
+    Returns:
+      The decoded tokeninfo reply.
+
+    Raises:
+      urllib.error.HTTPError: If tokeninfo rejects the token.
+      OSError: If the request fails.
+      ValueError: If the reply is not JSON.
+    """
+    query = urllib.parse.urlencode({"access_token": access_token})
+    with urllib.request.urlopen(f"{TOKENINFO_URL}?{query}", timeout=10) as resp:
+        return json.loads(resp.read().decode("utf-8"))
 
 
 class AuthProvider(str, enum.Enum):

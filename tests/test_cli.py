@@ -12,18 +12,24 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
+import json
 import logging
 import time
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, call, create_autospec, patch
 
 import click
+import google.auth
+from google.auth.credentials import Credentials
 from keyring.errors import KeyringError
 import pytest
 import requests
 import typer
 from typer.testing import CliRunner
 
+from colab_cli import cli as cli_module
 from colab_cli.auth import AuthProvider
 from colab_cli.cli import app
 from colab_cli.client import (
@@ -211,11 +217,67 @@ def test_cli_sessions_orphaned_assignment_marked(mock_client, mock_common_state)
     )
 
 
-def test_cli_sessions_no_assignments(mock_client, mock_common_state):
+@pytest.mark.parametrize(
+    ("tokeninfo", "account"),
+    [
+        ({"email": "me@example.com"}, "the account me@example.com"),
+        (OSError("offline"), "the account this CLI uses (see `colab whoami`)"),
+        (
+            {"email": "me@example.com\u202e\x07"},
+            "the account this CLI uses (see `colab whoami`)",
+        ),
+    ],
+    ids=["named", "unnamed", "unprintable"],
+)
+def test_cli_sessions_no_assignments(
+    mock_client, mock_common_state, mocker, tokeninfo, account
+):
+    mocker.patch.object(cli_module.auto_update, "run_background_check", autospec=True)
     mock_common_state.sync_sessions.return_value = ({}, [])
+    mock_client.colab_domain = "https://colab.example.test"
+    credentials = create_autospec(Credentials, instance=True)
+    credentials.token = "cli-token"
+    credentials.valid = True
+    mock_client.session.credentials = credentials
+    urlopen = mocker.patch.object(urllib.request, "urlopen", autospec=True)
+    if isinstance(tokeninfo, Exception):
+        urlopen.side_effect = tokeninfo
+    else:
+        urlopen.return_value = io.BytesIO(json.dumps(tokeninfo).encode())
+
     result = runner.invoke(app, ["sessions"])
+
     assert result.exit_code == 0
-    assert "No active sessions found on server." in result.output
+    assert result.output.replace("\n", "").isprintable(), result.output
+    assert (
+        f"No runtimes found for {account} on colab.example.test. "
+        "Sandbox, local and custom GCE runtimes are not listed."
+    ) in result.output
+    assert "check the endpoint id" not in result.output
+    assert "cli-token" not in result.output
+    urlopen.assert_called_once()
+    assert "access_token=cli-token" in urlopen.call_args.args[0]
+    credentials.refresh.assert_not_called()
+
+
+def test_cli_sessions_after_failed_sign_in(real_state, mocker):
+    real_state._client = None
+    creds = create_autospec(Credentials, instance=True)
+    creds.valid = False
+    creds.refresh.side_effect = OSError("offline")
+    default = mocker.patch.object(
+        google.auth, "default", return_value=(creds, None), autospec=True
+    )
+
+    result = runner.invoke(app, ["--auth=adc", "sessions"])
+
+    assert result.exit_code == 0, result.output
+    assert result.output.count("No valid default credentials found") == 1
+    default.assert_called_once()
+    assert (
+        "No runtimes found for the account this CLI uses (see `colab whoami`) "
+        "on colab.research.google.com."
+    ) in result.output
 
 
 def test_cli_status(mock_store, mock_common_state):
@@ -352,7 +414,7 @@ def test_cli_session_resolution(mock_store, mock_common_state):
 
     result = runner.invoke(app, ["stop"])
     assert result.exit_code == 0
-    mock_store.remove.assert_called_with("unique-session")
+    mock_store.remove.assert_called_with("unique-session", attached=False)
 
 
 def test_cli_stop(mock_client, mock_store, mock_common_state):
@@ -366,7 +428,7 @@ def test_cli_stop(mock_client, mock_store, mock_common_state):
     assert result.exit_code == 0
 
     mock_client.unassign.assert_called_with("e1")
-    mock_store.remove.assert_called_with("s1")
+    mock_store.remove.assert_called_with("s1", attached=False)
 
 
 def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
@@ -380,6 +442,22 @@ def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
     assert result.stdout == ""
     mock_client.unassign.assert_not_called()
     mock_store.remove.assert_not_called()
+
+
+def test_stop_session_missing_writes_to_stderr(
+    mock_common_state, mock_client, mock_store, capsys
+):
+    mock_store.get.return_value = None
+
+    with pytest.raises(typer.Exit) as exc_info:
+        session_cmd.stop_session("missing")
+
+    captured = capsys.readouterr()
+    assert exc_info.value.exit_code == 1
+    assert "[colab] Session 'missing' not found." in captured.err
+    assert captured.out == ""
+    mock_store.get.assert_called_once_with("missing")
+    mock_client.unassign.assert_not_called()
 
 
 def test_cli_stop_pruned_session_exits_nonzero(tmp_path, mocker):
@@ -471,7 +549,10 @@ def test_cli_stop_all(mock_client, mock_store, mock_common_state):
     assert result.exit_code == 0
     assert "Stopped 2 session(s)" in result.output
     assert mock_client.unassign.call_args_list == [call("e1"), call("e2")]
-    assert mock_store.remove.call_args_list == [call("s1"), call("s2")]
+    assert mock_store.remove.call_args_list == [
+        call("s1", attached=False),
+        call("s2", attached=False),
+    ]
 
 
 def test_cli_stop_all_no_sessions(mock_common_state):
@@ -1071,7 +1152,7 @@ def test_cli_logout_adc_prints_gcloud_hint(mock_common_state, mocker):
 
 
 def _real_stop_state(tmp_path, mocker):
-    mocker.patch("colab_cli.cli.auto_update.run_background_check", autospec=True)
+    mocker.patch.object(cli_module.auto_update, "run_background_check", autospec=True)
     local_state = State()
     local_state._settings_store = SettingsStore(str(tmp_path / "settings.json"))
     local_state._store = StateStore(str(tmp_path / "sessions.json"))
@@ -1270,3 +1351,46 @@ def test_stop_by_attached_endpoint_removes_local_without_http(tmp_path, mocker):
     local_state.client.unassign.assert_not_called()
     session_cmd.ColabRuntime.assert_not_called()
     assert local_state.store.get("nb1") is None
+
+
+@pytest.mark.parametrize("command", ["new", "start"])
+def test_new_refuses_attached_name_before_assign(tmp_path, mocker, command):
+    local_state = _real_stop_state(tmp_path, mocker)
+    local_state.store.add(
+        SessionState(name="nb1", token="t", url="u", endpoint="ep-nb1", attached=True)
+    )
+
+    result = runner.invoke(app, [command, "-s", "nb1"])
+
+    assert result.exit_code == 1
+    assert "colab ssh -s nb1" in result.output
+    assert "colab stop -s nb1" in result.output
+    local_state.client.assign.assert_not_called()
+
+
+def test_run_refuses_attached_name_before_assign(tmp_path, mocker):
+    local_state = _real_stop_state(tmp_path, mocker)
+    local_state.store.add(
+        SessionState(name="nb1", token="t", url="u", endpoint="ep-nb1", attached=True)
+    )
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
+
+    result = runner.invoke(app, ["run", "-s", "nb1", str(script)])
+
+    assert result.exit_code == 1
+    assert "colab ssh -s nb1" in result.output
+    assert "colab stop -s nb1" in result.output
+    local_state.client.assign.assert_not_called()
+
+
+@pytest.mark.parametrize("name", ["cli1", "fresh"], ids=["cli-owned", "unknown"])
+def test_refuse_attached_name_allows_cli_and_unknown_names(
+    tmp_path, mocker, capsys, name
+):
+    local_state = _real_stop_state(tmp_path, mocker)
+    local_state.store.add(SessionState(name="cli1", token="t", url="u", endpoint="ep1"))
+
+    local_state.refuse_attached_name(name)
+
+    assert capsys.readouterr().err == ""

@@ -23,7 +23,7 @@ disconnect (installing SIGHUP/SIGTERM/SIGINT handlers so teardown survives the
 way OpenSSH ends a ProxyCommand).
 """
 
-from unittest.mock import MagicMock, create_autospec
+from unittest.mock import MagicMock
 
 from click import unstyle
 from colab_cli.cli import app
@@ -49,6 +49,7 @@ def _make_session(
     s.url = url
     s.token = token
     s.endpoint = endpoint
+    s.attached = False
     return s
 
 
@@ -59,12 +60,15 @@ def _patch_interactive(mocker):
     return mocker.patch.object(ssh_module, "_run_interactive_ssh", return_value=0)
 
 
-def _patch_proxy(mocker):
+def _patch_proxy(mocker, *, patch_bridge: bool = True):
     mocker.patch.object(
         ssh_module, "_resolve_pubkey", return_value="ssh-ed25519 AAAA u@h"
     )
     mocker.patch.object(ssh_module, "_connect_websocket", return_value=MagicMock())
-    mocker.patch.object(ssh_module, "_bridge_proxy_mode", return_value=0)
+    if patch_bridge:
+        mocker.patch.object(
+            ssh_module, "_bridge_proxy_mode", return_value=0, autospec=True
+        )
 
 
 # --- bare `colab ssh`: create / reuse / ambiguous ---------------------------
@@ -105,7 +109,7 @@ def test_bare_ssh_session_resolution(
 
     if expect_ok:
         assert result.exit_code == 0
-        interactive.assert_called_once_with(sess, None)
+        interactive.assert_called_once_with(sess, None, session_key="only")
     else:
         assert result.exit_code != 0
         interactive.assert_not_called()
@@ -239,6 +243,7 @@ def test_proxy_mode_rm_teardown(mock_common_state, mocker, rm, expect_stop):
 
     def after_new(*a, **k):
         mock_common_state.store.get.return_value = created
+        mock_common_state.resolve_session.return_value = "colab-ephem"
 
     mocker.patch("colab_cli.commands.session.new", side_effect=after_new)
     stop = mocker.patch("colab_cli.commands.session.stop_session", autospec=True)
@@ -270,6 +275,7 @@ def test_interactive_rm_teardown(mock_common_state, mocker, has_existing, expect
     else:
         sess = _make_session("auto-rm")
         mock_common_state.store.list.return_value = {}
+        mock_common_state.resolve_session.return_value = "auto-rm"
     mock_common_state.store.get.return_value = sess
 
     mocker.patch("colab_cli.commands.session.new")
@@ -358,12 +364,8 @@ def test_ssh_rm_removes_attached_session_without_stopping_runtime(
             )
         )
 
-    mocker.patch(
-        "colab_cli.commands.session.new", side_effect=attach_on_create, autospec=True
-    )
-    runtime = mocker.patch(
-        "colab_cli.commands.session.ColabRuntime", create_autospec(ColabRuntime)
-    )
+    mocker.patch.object(session_cmd, "new", side_effect=attach_on_create, autospec=True)
+    runtime = mocker.patch.object(session_cmd, "ColabRuntime", autospec=ColabRuntime)
     _patch_interactive(mocker)
 
     result = runner.invoke(app, ["ssh", "--rm"])
@@ -381,20 +383,32 @@ def test_ssh_rm_proxy_removes_shared_attached_endpoint(
     mock_common_state, tmp_path, mocker
 ):
     store = StateStore(str(tmp_path / "sessions.json"))
-    store.add(
-        SessionState(
-            name="nb1", token="t", url="https://u", endpoint="ep1", attached=True
-        )
-    )
     store.add(SessionState(name="cli2", token="t", url="https://u", endpoint="ep1"))
     mock_common_state.store = store
     mock_common_state.resolve_session.side_effect = lambda name, **_: name
     mock_common_state.get_session.side_effect = lambda name, **_: store.get(name)
-    runtime = mocker.patch(
-        "colab_cli.commands.session.ColabRuntime", create_autospec(ColabRuntime)
+    runtime = mocker.patch.object(session_cmd, "ColabRuntime", autospec=ColabRuntime)
+    mocker.patch.object(ssh_module.signal, "signal", autospec=True)
+    _patch_proxy(mocker, patch_bridge=False)
+
+    def attach_during_bridge(*_, **__):
+        store.add(
+            SessionState(
+                name="nb1",
+                token="t",
+                url="https://u",
+                endpoint="ep1",
+                attached=True,
+            )
+        )
+        return 0
+
+    mocker.patch.object(
+        ssh_module,
+        "_bridge_proxy_mode",
+        side_effect=attach_during_bridge,
+        autospec=True,
     )
-    mocker.patch("signal.signal", autospec=True)
-    _patch_proxy(mocker)
 
     result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "cli2", "--rm"])
 

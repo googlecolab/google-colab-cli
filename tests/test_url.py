@@ -39,21 +39,24 @@ same-origin enforcement in the frontend doesn't block the connection
 and sandbox/dev users get a sandbox fragment automatically.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from urllib.parse import parse_qs, quote, urlparse
 
 from typer.testing import CliRunner
 
 from colab_cli.cli import app
+from colab_cli.state import SessionState
 
 runner = CliRunner()
 
 
-def _make_session(name: str = "s1", endpoint: str = "abc123def"):
-    s = MagicMock()
-    s.name = name
-    s.endpoint = endpoint
-    return s
+def _make_session(name: str = "s1", endpoint: str = "abc123def") -> SessionState:
+    return SessionState(
+        name=name,
+        token="TOK",
+        url="https://abc.colab.googleusercontent.com",
+        endpoint=endpoint,
+    )
 
 
 def _parse_url_output(output: str) -> str:

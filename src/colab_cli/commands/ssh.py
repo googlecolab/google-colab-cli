@@ -24,11 +24,20 @@ Modes:
                                    WebSocket-stdio bridge for ``~/.ssh/config``.
 * ``colab ssh [-s S] -- CMD``      run CMD in ``/content`` on an existing
                                    session and exit with its status.
+* ``colab ssh --attach ENDPOINT [-- CMD]``
+                                   a shell, or CMD, on a runtime opened
+                                   elsewhere, such as a notebook's.
+* ``colab ssh --proxy-mode --attach ENDPOINT``
+                                   the bridge for such a runtime.
 
-Every ``colab ssh`` flag also works in ``--proxy-mode``: with ``-s NAME`` the
+The two ``--attach`` forms never create or stop that runtime. Every
+``colab ssh`` flag also works in ``--proxy-mode``: with ``-s NAME`` the
 session is created if it does not exist (so a config host works on first
-connect), ``--gpu/--tpu`` pick the accelerator for that auto-created runtime,
-and ``--rm`` stops the runtime when you disconnect.
+connect), unless NAME is one of your listed runtimes, which is refused in
+favor of ``--attach``; ``--gpu/--tpu`` pick the accelerator for that
+auto-created runtime, and ``--rm`` stops the runtime when you disconnect.
+``--attach`` is the exception: it takes no ``-s``, ``--gpu``, ``--tpu``,
+``--high-mem`` or ``--force``, and it ignores ``--rm``.
 
 ``--identity/-i`` overrides the default key order (``~/.ssh/id_ed25519`` ->
 ``id_ecdsa``); it accepts either a public key (``.pub``) or a private key path,
@@ -38,6 +47,7 @@ rejected by the server, so ``id_rsa`` is not auto-selected.
 """
 
 import contextlib
+import functools
 import json
 import os
 from pathlib import Path
@@ -54,6 +64,7 @@ import uuid
 from colab_cli.auth import AuthProvider
 from colab_cli.client import COLAB_CLIENT_AGENT_HEADER
 from colab_cli.commands import execution
+from colab_cli.commands import ssh_attach
 from colab_cli.state import SessionState
 import typer
 from typing_extensions import Annotated
@@ -154,22 +165,29 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
     raise typer.Exit(code=2)
 
 
-def _resolve_session(name: Optional[str]) -> SessionState:
+def _resolve_session(name: str | None) -> tuple[str, SessionState]:
     """Resolves the named session, or exits with an actionable message.
 
     Args:
       name: The session name, or None to use the single active session.
 
     Returns:
-      The resolved ``SessionState``.
+      A ``(store_key, session_state)`` pair.
 
     Raises:
       typer.Exit: If the session cannot be resolved (exit code 2).
     """
-    from colab_cli.common import state
+    from colab_cli.common import exit_attached_runtime, state
 
-    resolved = state.resolve_session(name)
-    s = state.get_session(resolved, ignore_missing_session=True)
+    resolved = state.resolve_session(name, allow_attached=True)
+    record = state.store.get(resolved)
+    if record is not None and record.attached is not True:
+        attached_name = state.store.attached_name_for_endpoint(record.endpoint)
+        if attached_name is not None:
+            exit_attached_runtime(resolved, attached_name)
+    s = state.get_session(
+        resolved, ignore_missing_session=True, allow_attached=True, record=record
+    )
     if not s:
         typer.echo(
             f"[colab] session '{resolved}' not found. "
@@ -177,7 +195,7 @@ def _resolve_session(name: Optional[str]) -> SessionState:
             err=True,
         )
         raise typer.Exit(code=2)
-    return s
+    return resolved, s
 
 
 def _session_exists(name: str) -> bool:
@@ -205,8 +223,8 @@ def _auto_create_session(
     name: Optional[str] = None,
     *,
     high_mem: bool = False,
-) -> SessionState:
-    """Creates a runtime via ``colab new`` and returns its session.
+) -> tuple[str, SessionState]:
+    """Creates a runtime via ``colab new`` and returns its store key and state.
 
     Reuses ``colab new``'s creation path verbatim so the two commands cannot drift.
 
@@ -216,7 +234,7 @@ def _auto_create_session(
       name: Session name to pin; a random one is generated when omitted.
 
     Returns:
-      The newly created ``SessionState``.
+      A ``(store_key, session_state)`` pair for the new session.
     """
     from colab_cli.commands import session as session_cmd
 
@@ -244,11 +262,12 @@ def _build_ws_url(session: SessionState, mode: str = _DEFAULT_SSH_MODE) -> str:
         mode = _DEFAULT_SSH_MODE
     parsed = urlparse(session.url)
     scheme = "wss" if parsed.scheme == "https" else "ws"
+    attach = "&colab-client-agent=ssh-attach" if session.attached is True else ""
     return (
         f"{scheme}://{parsed.netloc}{_SSH_PATH}"
         f"?colab-runtime-proxy-token={session.token}"
         f"&colab-client-agent={COLAB_CLIENT_AGENT_HEADER['value']}"
-        f"&colab-client-agent=ssh-mode-{mode}"
+        f"&colab-client-agent=ssh-mode-{mode}{attach}"
     )
 
 
@@ -279,18 +298,27 @@ def _session_limit(body: bytes) -> Optional[int]:
     return limit
 
 
-def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
+def _explain_handshake_failure(
+    status: int | None, body: bytes, *, session: SessionState | None = None
+) -> str:
     """Maps an upgrade-handshake status/body to an actionable message.
 
     Args:
       status: The HTTP status of the failed upgrade, or None if there was no
         HTTP status (e.g. a network error).
       body: The raw response body, used to refine the 400 and 429 messages.
+      session: The session that connected, if known.
 
     Returns:
       A human-readable, actionable error message.
     """
-    snippet = body.decode("utf-8", errors="replace").strip()[:200]
+    limit = _session_limit(body) if status == 429 else None
+    if advice := ssh_attach.handshake_advice(status, session, limit=limit):
+        return advice
+    snippet = "".join(
+        c if c.isprintable() else "?"
+        for c in body.decode("utf-8", errors="replace").strip()[:200]
+    )
     match status:
         case 400 if "missing pubkey" in snippet:
             message = (
@@ -328,7 +356,7 @@ def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
                 "so an older or non-SSH runtime will not have it - run "
                 "`colab new` for a fresh runtime with SSH."
             )
-        case 429 if (limit := _session_limit(body)) is not None:
+        case 429 if limit is not None:
             message = (
                 f"SSH session limit reached (HTTP 429): {limit} of {limit} "
                 "SSH sessions in use on this runtime. Close another "
@@ -358,12 +386,15 @@ def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
     return message
 
 
-def _connect_websocket(url: str, pubkey: str) -> websocket.WebSocket:
+def _connect_websocket(
+    url: str, pubkey: str, *, session: SessionState | None = None
+) -> websocket.WebSocket:
     """Opens the WebSocket, mapping handshake failures to messages.
 
     Args:
       url: The ``wss://.../colab/ssh`` URL to connect to.
       pubkey: Public key to send in the ``X-Colab-Ssh-Pubkey`` header.
+      session: The session that is connecting.
 
     Returns:
       A connected ``websocket.WebSocket``.
@@ -386,7 +417,7 @@ def _connect_websocket(url: str, pubkey: str) -> websocket.WebSocket:
         body = getattr(e, "resp_body", b"") or b""
         if isinstance(body, str):
             body = body.encode("utf-8", errors="replace")
-        msg = _explain_handshake_failure(status, body)
+        msg = _explain_handshake_failure(status, body, session=session)
         typer.echo(f"[colab] {msg}", err=True)
         raise typer.Exit(code=1)
     except (
@@ -415,6 +446,7 @@ def _killStaleSshd(session: SessionState) -> None:
     """Kills existing SSH sessions on the runtime via the kernel."""
     from colab_cli.runtime import ColabRuntime
 
+    ssh_attach.refuse_force_on_attached(session)
     typer.echo("[colab] --force: killing stale SSH sessions...", err=True)
     rt = ColabRuntime(session.url, session.token, kernel_id=session.kernel_id)
     try:
@@ -474,13 +506,20 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     return 0
 
 
-def _proxy_command(session: SessionState, identity: Optional[str], mode: str) -> str:
+def _proxy_command(
+    session: SessionState,
+    identity: str | None,
+    mode: str,
+    *,
+    session_key: str | None = None,
+) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
-    Re-invoked by the interactive shell in ``--proxy-mode``. The session
-    already exists by then, so it passes ``-s NAME`` and the identity, and
-    keeps a non-default global ``--auth`` or ``--config`` because the child is
-    a fresh CLI.
+    Re-invoked by the interactive shell in ``--proxy-mode``. It passes
+    ``--attach ENDPOINT`` for attached sessions (so a removed record cannot
+    trigger runtime creation) or ``-s NAME`` otherwise, along with the
+    identity and any non-default global ``--auth`` or ``--config`` because the
+    child is a fresh CLI.
     """
     from colab_cli.common import state
 
@@ -497,7 +536,10 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
         argv += ["--auth", state.auth_provider.value]
     if state.config_path:
         argv += ["--config", path_arg(os.path.abspath(state.config_path))]
-    argv += ["ssh", "--proxy-mode", "-s", session.name]
+    if session.attached is True:
+        argv.extend(["ssh", "--proxy-mode", "--attach", session.endpoint])
+    else:
+        argv.extend(["ssh", "--proxy-mode", "-s", session_key or session.name])
     if identity:
         argv += ["--identity", path_arg(identity)]
     argv += ["--colab-internal-mode", mode]
@@ -527,12 +569,38 @@ def _ssh_null_device() -> str:
     return os.devnull
 
 
-def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
-    """Builds the shared ``ssh`` invocation (ProxyCommand + hardening)."""
+_ATTACHED_SSH_OPTIONS = (
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "ControlMaster=no",
+    "ControlPath=none",
+    "ClearAllForwardings=yes",
+    "GSSAPIDelegateCredentials=no",
+    "Tunnel=no",
+)
+
+
+def _ssh_base_args(
+    session: SessionState,
+    identity: str | None,
+    mode: str,
+    *,
+    session_key: str | None = None,
+) -> list[str]:
+    """Builds the shared ``ssh`` invocation (ProxyCommand + hardening).
+
+    Attached sessions and records sharing an attached endpoint connect to
+    runtimes the CLI did not create, so agent, X11 and port forwarding,
+    Kerberos credential delegation, tunnel devices and connection sharing from
+    ``~/.ssh/config`` are turned off on the command line.
+    """
+    from colab_cli.common import state
+
+    proxy_cmd = _proxy_command(session, identity, mode, session_key=session_key)
     args = [
         "ssh",
         "-o",
-        f"ProxyCommand={proxy_command}",
+        f"ProxyCommand={proxy_cmd}",
         "-o",
         "StrictHostKeyChecking=no",
         "-o",
@@ -540,6 +608,12 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
         "-o",
         "LogLevel=ERROR",
     ]
+    if (
+        session.attached is True
+        or state.store.is_attached_endpoint(session.endpoint) is True
+    ):
+        for option in _ATTACHED_SSH_OPTIONS:
+            args.extend(["-o", option])
     if identity:
         ssh_identity = os.path.expanduser(identity)
         if ssh_identity.endswith(".pub"):
@@ -550,7 +624,12 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
     return args
 
 
-def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
+def _run_interactive_ssh(
+    session: SessionState,
+    identity: str | None,
+    *,
+    session_key: str | None = None,
+) -> int:
     """Spawns an interactive ``ssh`` that uses this CLI as its ProxyCommand.
 
     The subprocess connects to the abstract host ``colab-runtime``; its
@@ -565,13 +644,13 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
     Args:
       session: The session to connect to.
       identity: Optional private key path forwarded to ``ssh``.
+      session_key: Store key to pass to the ProxyCommand when it differs from
+        ``session.name``.
 
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
-    ssh_args = _ssh_base_args(
-        _proxy_command(session, identity, "interactive"), identity
-    )
+    ssh_args = _ssh_base_args(session, identity, "interactive", session_key=session_key)
     ssh_args.append("-t")
     ssh_args.append(_SSH_HOST)
     ssh_args.append(
@@ -581,7 +660,11 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
 
 
 def _run_remote_command(
-    session: SessionState, identity: Optional[str], cmd: list[str]
+    session: SessionState,
+    identity: str | None,
+    cmd: list[str],
+    *,
+    session_key: str | None = None,
 ) -> int:
     """Runs CMD in ``/content`` over ``ssh`` and returns ssh's exit code.
 
@@ -592,12 +675,13 @@ def _run_remote_command(
       session: The session to connect to.
       identity: Optional private key path forwarded to ``ssh``.
       cmd: The command and its arguments.
+      session_key: Store key to pass to the ProxyCommand when it differs from
+        ``session.name``.
 
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
-    proxy = _proxy_command(session, identity, _CMD_SSH_MODE)
-    ssh_args = _ssh_base_args(proxy, identity)
+    ssh_args = _ssh_base_args(session, identity, _CMD_SSH_MODE, session_key=session_key)
     tty = execution.is_stdin_tty() and execution.is_stdout_tty()
     ssh_args.append("-t" if tty else "-T")
     ssh_args.append(_SSH_HOST)
@@ -612,13 +696,14 @@ def _select_proxy_session(
     tpu: Optional[str],
     *,
     high_mem: bool = False,
-) -> tuple[SessionState, bool]:
+) -> tuple[str, SessionState, bool]:
     """Resolves (or creates) the session for ``--proxy-mode``.
 
     With ``-s NAME`` and no such session, creates it -- routing creation
     output to stderr so stdout stays the clean ssh byte stream -- so a
-    ``~/.ssh/config`` host works on first connect. Otherwise resolves the
-    named (or single active) session.
+    ``~/.ssh/config`` host works on first connect, unless NAME is a listed
+    runtime. A bad ``--gpu`` or ``--tpu`` is refused before the listing.
+    Otherwise resolves the named (or single active) session.
 
     Args:
       session: The requested session name, or None.
@@ -626,12 +711,18 @@ def _select_proxy_session(
       tpu: TPU accelerator for an auto-created runtime.
 
     Returns:
-      A ``(session_state, created)`` pair.
+      A ``(store_key, session_state, created)`` tuple.
     """
     if session and not _session_exists(session):
+        from colab_cli.commands import session as session_cmd
+
         with contextlib.redirect_stdout(sys.stderr):
-            return _auto_create_session(gpu, tpu, name=session, high_mem=high_mem), True
-    return _resolve_session(session), False
+            session_cmd.resolve_runtime_options(gpu, tpu, high_mem=high_mem)
+            ssh_attach.refuse_listed_name(session)
+            key, s = _auto_create_session(gpu, tpu, name=session, high_mem=high_mem)
+            return key, s, True
+    key, s = _resolve_session(session)
+    return key, s, False
 
 
 def _select_interactive_session(
@@ -640,7 +731,7 @@ def _select_interactive_session(
     tpu: Optional[str],
     *,
     high_mem: bool = False,
-) -> tuple[SessionState, bool]:
+) -> tuple[str, SessionState, bool]:
     """Resolves (or auto-creates) the session for an interactive shell.
 
     Bare ``colab ssh`` with an empty store auto-creates a runtime (like
@@ -652,11 +743,13 @@ def _select_interactive_session(
       tpu: TPU accelerator for an auto-created runtime.
 
     Returns:
-      A ``(session_state, created)`` pair.
+      A ``(store_key, session_state, created)`` tuple.
     """
     if not session and not _has_local_sessions():
-        return _auto_create_session(gpu, tpu, high_mem=high_mem), True
-    return _resolve_session(session), False
+        key, s = _auto_create_session(gpu, tpu, high_mem=high_mem)
+        return key, s, True
+    key, s = _resolve_session(session)
+    return key, s, False
 
 
 def _warn_accelerator_ignored(
@@ -703,7 +796,13 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
 
 
 def _run_proxy_bridge(
-    s: SessionState, identity: Optional[str], rm: bool, mode: str = _DEFAULT_SSH_MODE
+    s: SessionState,
+    identity: str | None,
+    rm: bool,
+    mode: str = _DEFAULT_SSH_MODE,
+    on_connect: Callable[[], None] | None = None,
+    *,
+    session_key: str | None = None,
 ) -> int:
     """Runs the ``--proxy-mode`` WebSocket-stdio bridge, honoring ``--rm``.
 
@@ -713,6 +812,10 @@ def _run_proxy_bridge(
       rm: If True, stop the session when the bridge closes or a terminating
         signal arrives.
       mode: The ssh mode to tag the WebSocket with.
+      on_connect: Called once the handshake succeeds; if it raises, the
+        WebSocket is closed and nothing is bridged.
+      session_key: Store key to stop under ``--rm`` when it differs from
+        ``s.name``.
 
     Returns:
       The bridge exit code.
@@ -726,21 +829,29 @@ def _run_proxy_bridge(
         if rm and not done["stopped"]:
             done["stopped"] = True
             with contextlib.redirect_stdout(sys.stderr):
-                _stop_session(s.name)
+                _stop_session(session_key or s.name)
 
     if rm:
         _install_rm_signal_handlers(_do_rm)
 
     pubkey = _resolve_pubkey(identity)
-    ws = _connect_websocket(_build_ws_url(s, mode), pubkey)
+    ws = _connect_websocket(_build_ws_url(s, mode), pubkey, session=s)
     try:
+        if on_connect is not None:
+            on_connect()
         return _bridge_proxy_mode(ws)
     finally:
+        _close_quietly(ws)
         _do_rm()
 
 
 def _run_interactive_shell(
-    s: SessionState, identity: Optional[str], created: bool, rm: bool
+    s: SessionState,
+    identity: str | None,
+    created: bool,
+    rm: bool,
+    *,
+    session_key: str | None = None,
 ) -> int:
     """Runs the interactive ssh shell, honoring ``--rm`` on exit.
 
@@ -749,6 +860,8 @@ def _run_interactive_shell(
       identity: Optional private key path forwarded to ssh.
       created: Whether this command auto-created the runtime.
       rm: If True, stop an auto-created runtime on exit.
+      session_key: Store key to forward to the ProxyCommand and stop on exit
+        when it differs from ``s.name``.
 
     Returns:
       The exit code of the ssh subprocess.
@@ -760,10 +873,61 @@ def _run_interactive_shell(
             err=True,
         )
     try:
-        return _run_interactive_ssh(s, identity)
+        return _run_interactive_ssh(s, identity, session_key=session_key)
     finally:
         if created and rm:
-            _stop_session(s.name)
+            _stop_session(session_key or s.name)
+
+
+def _run_attach(
+    attach: str,
+    *,
+    proxy_mode: bool,
+    session: str | None,
+    identity: str | None,
+    gpu: str | None,
+    tpu: str | None,
+    high_mem: bool,
+    rm: bool,
+    force: bool,
+    ssh_mode: str,
+    cmd: list[str] | None,
+) -> int:
+    """Validates attach options and runs the shell, command, or bridge."""
+    ssh_attach.check_options(
+        session=session,
+        gpu=gpu,
+        tpu=tpu,
+        high_mem=high_mem,
+        rm=rm,
+        force=force,
+    )
+    from colab_cli.common import state
+
+    with contextlib.redirect_stdout(sys.stderr):
+        s = ssh_attach.listed_session(attach)
+    if cmd:
+        return _run_remote_command(s, identity, cmd)
+    if not proxy_mode:
+        return _run_interactive_shell(s, identity, created=False, rm=False)
+    save = functools.partial(state.store.save_attached, s)
+    return _run_proxy_bridge(s, identity, rm=False, mode=ssh_mode, on_connect=save)
+
+
+def _refuse_stored_force(session: str | None) -> None:
+    if session is None:
+        return
+    from colab_cli.common import state
+
+    stored = state.store.get(session)
+    if stored is not None:
+        ssh_attach.refuse_force_on_attached(stored)
+
+
+def _apply_force(force: bool, s: SessionState) -> None:
+    if force:
+        ssh_attach.refuse_force_on_attached(s)
+        _killStaleSshd(s)
 
 
 def ssh(
@@ -778,10 +942,30 @@ def ssh(
                 "Act as an OpenSSH ProxyCommand-compatible WebSocket-stdio "
                 "bridge (reads stdin, writes stdout). Use in ~/.ssh/config "
                 "as `ProxyCommand colab ssh --proxy-mode -s SESS`. All flags "
-                "below also apply here."
+                "below also apply here, except that --attach takes no -s, "
+                "--gpu, --tpu, --high-mem or --force and ignores --rm."
             ),
         ),
     ] = False,
+    attach: Annotated[
+        str | None,
+        typer.Option(
+            "--attach",
+            metavar="ENDPOINT",
+            help=(
+                "Connect to a runtime you opened elsewhere (for example a "
+                "notebook), listed for the account this CLI uses: a shell, "
+                "-- CMD or --proxy-mode. Never creates or stops a runtime. "
+                "A shell or -- CMD on an "
+                "attached session ignores agent, X11 and port forwarding, "
+                "Kerberos credential delegation, tunnel devices and "
+                "connection sharing from your ssh config; to forward ports "
+                "on purpose, give them to your own one-line ssh -o "
+                'ProxyCommand="colab ssh --proxy-mode --attach ENDPOINT" '
+                "command."
+            ),
+        ),
+    ] = None,
     identity: Annotated[
         Optional[str],
         typer.Option(
@@ -833,7 +1017,8 @@ def ssh(
                 "Stop the runtime when the session ends. In interactive "
                 "mode this applies only to a runtime `colab ssh` "
                 "auto-created; in --proxy-mode it stops the bridged session "
-                "on disconnect (ephemeral ~/.ssh/config host)."
+                "on disconnect (ephemeral ~/.ssh/config host). Ignored with "
+                "--attach, which never stops a runtime."
             ),
         ),
     ] = False,
@@ -844,7 +1029,8 @@ def ssh(
             help=(
                 "Kill all existing SSH sessions on the runtime before "
                 "connecting. Use when a dead client causes HTTP 429 on "
-                "reconnect."
+                "reconnect. Not supported with --attach or on attached "
+                "sessions."
             ),
         ),
     ] = False,
@@ -865,38 +1051,62 @@ def ssh(
     ``colab new``) if you have none, and opens a shell in ``/content``. With
     --proxy-mode it is a ProxyCommand-compatible WebSocket-stdio bridge; every
     flag above still applies (``-s NAME`` creates the session if missing,
-    ``--gpu/--tpu`` set its accelerator, ``--rm`` stops it on disconnect).
+    ``--gpu/--tpu`` set its accelerator, ``--rm`` stops it on disconnect),
+    except with ``--attach ENDPOINT``, which connects to a runtime opened
+    elsewhere (a shell, ``-- CMD`` or the bridge), takes no ``-s``, ``--gpu``,
+    ``--tpu``, ``--high-mem`` or ``--force``, and never stops the runtime.
     With ``-- CMD`` it runs CMD in ``/content`` on an existing session and
     exits with its status, using a PTY only when stdin and stdout are terminals.
     """
     if proxy_mode and cmd:
         typer.echo("[colab] --proxy-mode takes no command.", err=True)
         raise typer.Exit(code=2)
+    if attach is not None:
+        raise typer.Exit(
+            code=_run_attach(
+                attach,
+                proxy_mode=proxy_mode,
+                session=session,
+                identity=identity,
+                gpu=gpu,
+                tpu=tpu,
+                high_mem=high_mem,
+                rm=rm,
+                force=force,
+                ssh_mode=ssh_mode,
+                cmd=cmd,
+            )
+        )
+    if force:
+        _refuse_stored_force(session)
     if cmd:
         with contextlib.redirect_stdout(sys.stderr):
-            s = _resolve_session(session)
-        if force:
-            _killStaleSshd(s)
+            key, s = _resolve_session(session)
+        _apply_force(force, s)
         _warn_accelerator_ignored(gpu, tpu, False, high_mem=high_mem)
         if rm:
             typer.echo("[colab] --rm ignored with -- CMD.", err=True)
-        raise typer.Exit(code=_run_remote_command(s, identity, cmd))
+        raise typer.Exit(code=_run_remote_command(s, identity, cmd, session_key=key))
     if proxy_mode and ssh_mode == _CMD_SSH_MODE:
         with contextlib.redirect_stdout(sys.stderr):
-            s = _resolve_session(session)
-        raise typer.Exit(code=_run_proxy_bridge(s, identity, rm, ssh_mode))
+            key, s = _resolve_session(session)
+        raise typer.Exit(
+            code=_run_proxy_bridge(s, identity, rm, ssh_mode, session_key=key)
+        )
     if proxy_mode:
-        s, created = _select_proxy_session(session, gpu, tpu, high_mem=high_mem)
-        if force:
-            _killStaleSshd(s)
+        key, s, created = _select_proxy_session(session, gpu, tpu, high_mem=high_mem)
+        _apply_force(force, s)
         _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
-        raise typer.Exit(code=_run_proxy_bridge(s, identity, rm, ssh_mode))
+        raise typer.Exit(
+            code=_run_proxy_bridge(s, identity, rm, ssh_mode, session_key=key)
+        )
 
-    s, created = _select_interactive_session(session, gpu, tpu, high_mem=high_mem)
-    if force:
-        _killStaleSshd(s)
+    key, s, created = _select_interactive_session(session, gpu, tpu, high_mem=high_mem)
+    _apply_force(force, s)
     _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
-    raise typer.Exit(code=_run_interactive_shell(s, identity, created, rm))
+    raise typer.Exit(
+        code=_run_interactive_shell(s, identity, created, rm, session_key=key)
+    )
 
 
 def register(app: typer.Typer):

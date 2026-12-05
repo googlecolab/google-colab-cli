@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 import uuid
 from typing import Optional, Union
 
@@ -31,9 +32,12 @@ from colab_cli.client import (
     resolve_assign_shape,
     shape_display_label,
 )
+from colab_cli.commands.ssh_attach import no_runtime_message
 from colab_cli.utils import get_status_code
-from colab_cli.state import SessionState
+from colab_cli.state import SessionState, StateStore
 from colab_cli.runtime import ColabRuntime
+
+logger = logging.getLogger(__name__)
 
 
 def _hardware_label(accelerator: str) -> str:
@@ -223,6 +227,7 @@ def new(
             err=True,
         )
 
+    state.refuse_attached_name(name)
     typer.echo(f"[colab] Creating session '{name}'...")
     res = assign_runtime(
         state.client, variant=variant, accelerator=accelerator, shape=shape
@@ -278,18 +283,18 @@ def restart_kernel(
     ] = None,
 ):
     """Restart a session's kernel"""
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     name = state.resolve_session(session)
     s = state.get_session(name)
 
     def on_started(kid):
         s.kernel_id = kid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     def on_sess_started(sid):
         s.session_id = sid
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
     runtime = ColabRuntime(
         s.url,
@@ -312,7 +317,7 @@ def sessions_command():
 
     sessions, assignments = state.sync_sessions()
     if not assignments:
-        typer.echo("[colab] No active sessions found on server.")
+        typer.echo(f"[colab] {no_runtime_message(state.existing_client)}")
         return
 
     # Build endpoint -> local-name lookup so we can lead with the friendly name.
@@ -392,12 +397,17 @@ def attached_not_stopped_message(name: str) -> str:
     )
 
 
+def _remove_record(store: StateStore, name: str, attached: bool | None) -> None:
+    kw = {"attached": attached} if isinstance(attached, bool) else {}
+    store.remove(name, **kw)
+
+
 def _stopOne(name: str, s: SessionState, *, attached_endpoint: bool = False) -> bool:
     """Terminate a session, or remove it locally if attached."""
     from colab_cli.common import state
 
     if s.attached or attached_endpoint or state.store.is_attached_endpoint(s.endpoint):
-        state.store.remove(name)
+        _remove_record(state.store, name, s.attached)
         typer.echo(attached_not_stopped_message(name))
         return False
 
@@ -407,7 +417,7 @@ def _stopOne(name: str, s: SessionState, *, attached_endpoint: bool = False) -> 
     except Exception:
         pass
     state.client.unassign(s.endpoint)
-    state.store.remove(name)
+    _remove_record(state.store, name, s.attached)
     state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
     return True
 
@@ -422,7 +432,17 @@ def _stop_by_name(name: str, *, ignore_missing: bool) -> bool:
     ):
         _stopOne(name, record)
         return True
-    s = state.get_session(name, ignore_missing_session=ignore_missing)
+    if record is None:
+        if ignore_missing:
+            return False
+        typer.echo(f"[colab] Session '{name}' not found.", err=True)
+        raise typer.Exit(1)
+    s = state.get_session(
+        name,
+        ignore_missing_session=ignore_missing,
+        allow_attached=True,
+        record=record,
+    )
     if s is None:
         return False
     if _stopOne(name, s):
@@ -439,14 +459,19 @@ def stop_session(name: str) -> None:
     _stop_by_name(name, ignore_missing=False)
 
 
-def _remove_local_endpoint_records(endpoint: str) -> list[str]:
+def _remove_local_endpoint_records(
+    endpoint: str, *, attached: bool | None = None
+) -> list[str]:
     from colab_cli.common import state
 
     removed = []
     for local_name, local_s in state.store.list().items():
-        if local_s.endpoint == endpoint:
-            state.store.remove(local_name)
-            removed.append(local_name)
+        if local_s.endpoint != endpoint:
+            continue
+        if attached is not None and (local_s.attached is True) != attached:
+            continue
+        _remove_record(state.store, local_name, local_s.attached)
+        removed.append(local_name)
     return removed
 
 
@@ -498,7 +523,7 @@ def stop(
 
     typer.echo(f"[colab] Stopping session '{name}'...")
     state.client.unassign(match.endpoint)
-    _remove_local_endpoint_records(match.endpoint)
+    _remove_local_endpoint_records(match.endpoint, attached=False)
     state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
     typer.echo("[colab] Session terminated.")
 

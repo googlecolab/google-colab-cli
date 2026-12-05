@@ -33,6 +33,7 @@ from colab_cli.consumption import (
     ConsumptionUserInfo,
     consumption_user_info_from_tunnel,
 )
+from colab_cli.state import hidden_note, shown
 from colab_cli.utils import get_status_code
 
 # Standard Colab Headers
@@ -453,7 +454,8 @@ class Client:
         """
         if self._is_attached(endpoint):
             raise AttachedRuntimeError(
-                f"Refusing to unassign '{endpoint}': it is an attached runtime."
+                f"Refusing to unassign '{shown(endpoint, '<endpoint>')}': "
+                f"it is an attached runtime.{hidden_note(endpoint)}"
             )
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/unassign/{endpoint}")
         resp = self._issue_request(url, schema=GetUnassignRequest)

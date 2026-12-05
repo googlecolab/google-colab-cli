@@ -520,6 +520,30 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
     assert "Session terminated." not in result.stderr
 
 
+def test_run_teardown_empty_exception_falls_back_to_type_name(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+    caplog,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+    mock_client.unassign.side_effect = TimeoutError()
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    with caplog.at_level(logging.WARNING, logger="colab_cli.commands.run"):
+        result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    assert "Failed to unassign session 'demo' (ep-123): TimeoutError" in caplog.text
+    assert "[colab] Failed to stop session 'demo' (TimeoutError)." in result.stderr
+
+
 def test_run_teardown_keeps_local_session_when_execute_and_unassign_fail(
     mock_client,
     mock_store,
@@ -897,9 +921,10 @@ def test_teardown_skips_kernel_and_keeps_attached_record(
 
     assert result.exit_code == 0, result.output
     mock_runtime_class.return_value.stop.assert_called_once_with()
-    assert store.get("job1") is not None
+    mock_client.unassign.assert_not_called()
+    assert store.get("job1") is None
     assert store.get("nb1") is not None
-    assert "colab stop -s job1" in result.stderr
+    assert "Forgot session 'job1'; its runtime is attached" in result.stderr
 
 
 def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(
@@ -931,3 +956,24 @@ def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(
     assert result.exit_code == 0, result.output
     mock_runtime_class.return_value.stop.assert_called_once_with()
     mock_client.unassign.assert_called_once_with("ep-123")
+
+
+def test_teardown_logs_warning_when_store_remove_fails(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+    caplog,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+    mock_store.is_attached_endpoint.return_value = False
+    mock_store.remove.side_effect = RuntimeError("disk full")
+
+    with caplog.at_level(logging.WARNING, logger="colab_cli.commands.run"):
+        result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_client.unassign.assert_called_once_with("ep-123")
+    assert "Could not remove session state" in caplog.text

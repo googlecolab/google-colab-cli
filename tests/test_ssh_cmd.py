@@ -29,6 +29,7 @@ from colab_cli.cli import app
 from colab_cli.commands import execution
 from colab_cli.commands import ssh as ssh_module
 from colab_cli.common import State
+from colab_cli.state import SessionState
 import pytest
 from typer.testing import CliRunner
 
@@ -36,10 +37,13 @@ runner = CliRunner()
 _PREFIX = f"cd {ssh_module._DEFAULT_REMOTE_DIR} 2>/dev/null; "
 
 
-def _make_session():
-    s = MagicMock(url="https://abc.colab.googleusercontent.com", token="TOK")
-    s.name = "s1"
-    return s
+def _make_session() -> SessionState:
+    return SessionState(
+        name="s1",
+        token="TOK",
+        url="https://abc.colab.googleusercontent.com",
+        endpoint="ep1",
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -49,8 +53,8 @@ def one_session(mock_common_state, mocker):
     mock_common_state.store.list.return_value = {"s1": session}
     mock_common_state.sync_sessions.return_value = ({"s1": session}, [])
 
-    def resolve(name):
-        return State.resolve_session(mock_common_state, name)
+    def resolve(name, **kwargs):
+        return State.resolve_session(mock_common_state, name, **kwargs)
 
     mock_common_state.resolve_session.side_effect = resolve
     mocker.patch.object(ssh_module.sys, "platform", "linux")
@@ -187,6 +191,27 @@ def test_ssh_without_cmd_builds_interactive_argv(mocker, extra):
         f"ProxyCommand={shlex.join(proxy)}",
         *f"-o {opts} -o LogLevel=ERROR -t root@colab-runtime".split(),
         "cd /content 2>/dev/null; exec ${SHELL:-/bin/bash} -l",
+    ]
+
+
+def test_ssh_cmd_builds_cli_argv(mocker):
+    mocker.patch.object(execution, "is_stdin_tty", return_value=False, autospec=True)
+    call = mocker.patch.object(
+        ssh_module.subprocess, "call", return_value=0, autospec=True
+    )
+    proxy = [sys.executable, "-m", "colab_cli.cli", "ssh", "--proxy-mode"]
+    proxy.extend(["-s", "s1", "--colab-internal-mode", "cmd"])
+    opts = f"StrictHostKeyChecking=no -o UserKnownHostsFile={os.devnull}"
+
+    result = runner.invoke(app, ["ssh", "-s", "s1", "--", "true"])
+
+    assert result.exit_code == 0, result.output
+    assert call.call_args.args[0] == [
+        "ssh",
+        "-o",
+        f"ProxyCommand={shlex.join(proxy)}",
+        *f"-o {opts} -o LogLevel=ERROR -T root@colab-runtime".split(),
+        "cd /content 2>/dev/null; true",
     ]
 
 

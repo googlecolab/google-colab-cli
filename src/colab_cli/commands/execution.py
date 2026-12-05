@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import logging
 import nbformat
 import os
 import re
@@ -25,12 +26,22 @@ from typing import List, Optional
 from typing_extensions import Annotated
 
 from colab_cli.runtime import ColabRuntime
+from colab_cli.state import SessionState
 from colab_cli.utils import handle_image, is_terminal_error, render_display_data
 
 _console = Console()
+logger = logging.getLogger(__name__)
 
 TITLE_REGEX = re.compile(r"^\s*#\s*@title\s+(.*)", re.MULTILINE)
 ENV_KEY_REGEX = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_INIT_WORKDIR_CODE = (
+    "import os; os.makedirs('/content', exist_ok=True); os.chdir('/content')"
+)
+_INIT_EXEC_WORKDIR_CODE = (
+    "import os, warnings; "
+    "warnings.filterwarnings('ignore', message='To exit: use'); "
+    "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
+)
 
 
 def is_stdin_tty() -> bool:
@@ -211,6 +222,44 @@ def _make_script_output_hook(output_image: Optional[str] = None):
     return hook
 
 
+def _start_runtime(
+    name: str,
+    s: SessionState,
+    *,
+    init_code: str = _INIT_WORKDIR_CODE,
+) -> ColabRuntime:
+    """Builds a ``ColabRuntime`` for ``name`` and initializes its ``/content`` dir."""
+    from colab_cli.common import state, update_matching_state
+
+    def on_started(kid):
+        s.kernel_id = kid
+        update_matching_state(name, s, log=logger)
+
+    def on_sess_started(sid):
+        s.session_id = sid
+        update_matching_state(name, s, log=logger)
+
+    runtime = ColabRuntime(
+        s.url,
+        s.token,
+        kernel_id=s.kernel_id,
+        session_id=s.session_id,
+        on_kernel_started=on_started,
+        on_session_started=on_sess_started,
+    )
+    try:
+        runtime.execute_code(init_code)
+    except Exception as e:
+        if is_terminal_error(e):
+            typer.echo(
+                f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
+            )
+            state.prune_session(name, attached=False)
+            raise typer.Exit(1)
+        raise
+    return runtime
+
+
 def exec_command(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
@@ -240,7 +289,7 @@ def exec_command(
     ] = None,
 ):
     """Execute code in a session"""
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     env_vars = _parse_env_vars(env)
     name = state.resolve_session(session)
@@ -273,41 +322,12 @@ def exec_command(
     if not any(b["code"].strip() for b in code_blocks):
         raise typer.Exit(0)
 
-    def on_started(kid):
-        s.kernel_id = kid
-        state.store.add(s)
-
-    def on_sess_started(sid):
-        s.session_id = sid
-        state.store.add(s)
-
-    runtime = ColabRuntime(
-        s.url,
-        s.token,
-        kernel_id=s.kernel_id,
-        session_id=s.session_id,
-        on_kernel_started=on_started,
-        on_session_started=on_sess_started,
-    )
-    try:
-        runtime.execute_code(
-            "import os, warnings; "
-            "warnings.filterwarnings('ignore', message='To exit: use'); "
-            "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
-        )
-    except Exception as e:
-        if is_terminal_error(e):
-            typer.echo(
-                f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
-            )
-            state.prune_session(name)
-            raise typer.Exit(1)
-        raise e
+    runtime = _start_runtime(name, s, init_code=_INIT_EXEC_WORKDIR_CODE)
 
     try:
         is_nb = file and file.endswith(".ipynb")
         s.running = f"exec({file or 'stdin'})"
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
 
         for i, block in enumerate(code_blocks):
             code = _build_env_prelude(env_vars) + block["code"]
@@ -331,7 +351,7 @@ def exec_command(
                 identifier,
                 datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             )
-            state.store.add(s)
+            update_matching_state(name, s, log=logger)
 
             outputs = runtime.execute_code(
                 code,
@@ -355,7 +375,7 @@ def exec_command(
                 raise typer.Exit(cell_exit_code)
     finally:
         s.running = None
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
         runtime.stop()
         if file and file.endswith(".ipynb"):
             output_file = os.path.splitext(file)[0] + "_output.ipynb"
@@ -373,39 +393,12 @@ def repl(
     ] = None,
 ):
     """Start an interactive REPL"""
-    from colab_cli.common import state
+    from colab_cli.common import state, update_matching_state
 
     name = state.resolve_session(session)
     s = state.get_session(name)
 
-    def on_started(kid):
-        s.kernel_id = kid
-        state.store.add(s)
-
-    def on_sess_started(sid):
-        s.session_id = sid
-        state.store.add(s)
-
-    runtime = ColabRuntime(
-        s.url,
-        s.token,
-        kernel_id=s.kernel_id,
-        session_id=s.session_id,
-        on_kernel_started=on_started,
-        on_session_started=on_sess_started,
-    )
-    try:
-        runtime.execute_code(
-            "import os; os.makedirs('/content', exist_ok=True); os.chdir('/content')"
-        )
-    except Exception as e:
-        if is_terminal_error(e):
-            typer.echo(
-                f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
-            )
-            state.prune_session(name)
-            raise typer.Exit(1)
-        raise e
+    runtime = _start_runtime(name, s)
 
     if not is_stdin_tty():
         code = sys.stdin.read()
@@ -418,7 +411,7 @@ def repl(
             datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
         s.running = "repl(stdin)"
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
         try:
             outputs = runtime.execute_code(
                 code, output_hook=lambda o: display_output(o, output_image)
@@ -428,17 +421,17 @@ def repl(
             )
         finally:
             s.running = None
-            state.store.add(s)
+            update_matching_state(name, s, log=logger)
             runtime.stop()
     else:
         from colab_cli.repl import ColabREPL
 
         s.running = "repl"
-        state.store.add(s)
+        update_matching_state(name, s, log=logger)
         try:
             repl_inst = ColabREPL(
                 runtime,
-                session_name=s.name,
+                session_name=name,
                 history_logger=state.history,
                 output_image=output_image,
             )
@@ -446,7 +439,7 @@ def repl(
             repl_inst.run()
         finally:
             s.running = None
-            state.store.add(s)
+            update_matching_state(name, s, log=logger)
 
 
 def register(app: typer.Typer):

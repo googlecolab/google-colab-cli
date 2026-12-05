@@ -111,16 +111,27 @@ def test_history_files_are_made_private_when_only_read(home):
     assert stat.S_IMODE(path.stat().st_mode) == OWNER_ONLY
 
 
-@pytest.mark.parametrize("relative", list(_PRIVATE_FILES))
-def test_chmod_failure_is_not_fatal(home, monkeypatch, relative):
-    monkeypatch.setattr(os, "chmod", MagicMock(side_effect=PermissionError))
+@pytest.mark.parametrize(
+    "relative", [name for name in _PRIVATE_FILES if name != "sessions.json"]
+)
+def test_chmod_failure_is_not_fatal(home, mocker, relative):
+    path = home / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.touch(WORLD_READABLE)
+    chmod = mocker.patch.object(os, "chmod", side_effect=PermissionError, autospec=True)
+
     _PRIVATE_FILES[relative](home)
-    assert (home / relative).exists()
+
+    assert chmod.called
+    assert path.exists()
 
 
 SECRET = "sentinel-0123456789abcdef"
 QUERY = f"/api/contents/x?authuser=0&colab-runtime-proxy-token={SECRET}"
 BODY = json.dumps({"endpoint": "e1", "runtimeProxyInfo": {"token": SECRET}})
+LISTING = json.dumps(
+    {"assignments": [{"endpoint": "e1", "runtimeProxyInfo": {"url": SECRET}}]}
+)
 ESCAPED_JSON = json.dumps(json.dumps({"token": SECRET, "next": "e1"}))
 ESCAPED_VALUE = f'{{"token": "abc\\u003d{SECRET}", "next": "e1"}}'
 ESCAPED_INNER = json.dumps(f'{{"code": "4\\/{SECRET}", "next": "e1"}}')
@@ -214,6 +225,7 @@ _LOGGED_TEXT = {
 }
 _CASES = {
     "json-body": (lambda: _issue_request(BODY), '"endpoint": "e1"'),
+    "listing-url": (lambda: _issue_request(LISTING), '"endpoint": "e1"'),
     "authorization-header": (lambda: _issue_request("", AUTH), "'Accept'"),
     "query-http": (_urllib3_get, '"GET /api/contents/x?authuser=0&colab-'),
     "exception": (lambda: LOG.error("x", exc_info=ERROR), "Max retries"),

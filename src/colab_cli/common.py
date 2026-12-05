@@ -17,8 +17,9 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import NoReturn, Optional
 
 import typer
 
@@ -27,10 +28,14 @@ from colab_cli.client import Client, Prod, RuntimeProxyInfo
 from colab_cli.history import HistoryLogger
 from colab_cli.state import (
     SessionState,
-    StateStore,
     SettingsStore,
+    StateStore,
+    StoreError,
+    cli_command,
+    hidden_note,
     make_private,
     private_opener,
+    shown,
 )
 
 # Headroom so a token doesn't expire mid-command.
@@ -41,6 +46,80 @@ def _apply_proxy_info(s: SessionState, info: RuntimeProxyInfo):
     s.token = info.token
     s.url = info.url
     s.token_expires_at = info.expires_at()
+
+
+def exit_ssh_only(name: str, more: str = "", *, hidden: Iterable[str] = ()) -> NoReturn:
+    """Prints an ssh-only error for an attached session and exits.
+
+    Args:
+      name: Session name the caller tried to use.
+      more: Optional trailing text appended after the ``colab ssh`` command.
+      hidden: Extra store values shown in ``more`` to check for unprintables.
+
+    Raises:
+      typer.Exit: Always exits with code 1.
+    """
+    typer.echo(
+        f"[colab] Error: Session '{shown(name)}' uses a runtime the CLI did not"
+        f" create. Use it with {cli_command('ssh', name)}{more}."
+        f"{hidden_note(name, *hidden)}",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
+def exit_attached_runtime(name: str, attached_name: str) -> NoReturn:
+    """Prints an error for a CLI session sharing an attached runtime and exits.
+
+    Args:
+      name: CLI session name that shares the attached endpoint.
+      attached_name: Attached session name that owns the runtime locally.
+
+    Raises:
+      typer.Exit: Always exits with code 1.
+    """
+    typer.echo(
+        f"[colab] Error: Session '{shown(name)}' uses the same runtime as"
+        f" attached session '{shown(attached_name)}'. Use"
+        f" {cli_command('ssh', attached_name)}, or remove '{shown(name)}' with"
+        f" {cli_command('stop', name)}.{hidden_note(name, attached_name)}",
+        err=True,
+    )
+    raise typer.Exit(1)
+
+
+def _exit_only_attached(sessions: Mapping[str, SessionState]) -> NoReturn:
+    attached = [n for n, s in sessions.items() if s.attached]
+    first, *others = sorted(attached or sessions)
+    names = ", ".join(shown(other) for other in others)
+    also = f" (also attached: {names})" if others else ""
+    remove = f", or remove it with {cli_command('stop', first)}"
+    exit_ssh_only(first, remove + also, hidden=others)
+
+
+def _is_attached_session(store: StateStore, s: SessionState) -> bool:
+    return s.attached or store.attached_name_for_endpoint(s.endpoint) is not None
+
+
+def refuse_attached_session(
+    store: StateStore, name: str, session: SessionState
+) -> None:
+    """Exits if ``session`` or its runtime is attached locally.
+
+    Args:
+      store: Store holding session records.
+      name: Session name the caller tried to use.
+      session: Session record to check.
+
+    Raises:
+      typer.Exit: With code 1 if ``session`` is attached or shares an attached
+        endpoint.
+    """
+    if session.attached:
+        exit_ssh_only(name)
+    attached_name = store.attached_name_for_endpoint(session.endpoint)
+    if attached_name is not None:
+        exit_attached_runtime(name, attached_name)
 
 
 class State:
@@ -55,6 +134,13 @@ class State:
         self._settings_store = None
         self._history = None
         self._sessions = None
+
+    def set_config_path(self, config: str | None) -> None:
+        """Updates ``config_path``, invalidating cached stores when it changes."""
+        if config != self.config_path:
+            self._store = None
+            self._sessions = None
+            self.config_path = config
 
     @property
     def store(self):
@@ -99,35 +185,90 @@ class State:
             )
         return self._client
 
-    def prune_session(self, name: str):
-        """Removes a session from local state."""
-        self.store.remove(name)
+    @property
+    def existing_client(self) -> Client | None:
+        """The client if one was built, without signing in to build one."""
+        return self._client
+
+    def refuse_attached_name(self, name: str) -> None:
+        """Exits if ``name`` already refers to an attached session in the store.
+
+        Args:
+          name: Candidate session name for ``colab new`` or ``colab run``.
+
+        Raises:
+          typer.Exit: With code 1 if ``name`` is an attached session.
+        """
+        record = self.store.get(name)
+        if record is not None and record.attached:
+            remove = f", remove it with {cli_command('stop', name)}"
+            exit_ssh_only(name, f"{remove}, or pick another name")
+
+    def prune_session(self, name: str, attached: bool | None = None) -> None:
+        """Removes a session from local state.
+
+        Args:
+          name: Session name to remove.
+          attached: When not None, only remove the stored record if its
+            ``attached`` flag matches this value.
+        """
+        kw = {} if attached is None else {"attached": attached}
+        self.store.remove(name, **kw)
         if self._sessions and name in self._sessions:
             del self._sessions[name]
         self.history.log_event(name, "session_terminated", {"reason": "pruned"})
 
+    def _refresh_or_prune(self, name: str, s: SessionState) -> SessionState | None:
+        if (
+            s.token_expires_at
+            and s.token_expires_at - datetime.now(timezone.utc) > TOKEN_REFRESH_MARGIN
+        ):
+            return s
+        by_endpoint = {a.endpoint: a for a in self.client.list_assignments()}
+        if s.endpoint in by_endpoint:
+            _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
+            self.store.update_matching(name, s)
+            return s
+        kind = s.attached if isinstance(s.attached, bool) else None
+        self.prune_session(name, kind)
+        return None
+
     def get_session(
-        self, name: str, ignore_missing_session: bool = False
-    ) -> Optional[SessionState]:
+        self,
+        name: str,
+        *,
+        ignore_missing_session: bool = False,
+        allow_attached: bool = False,
+        record: SessionState | None = None,
+    ) -> SessionState | None:
         """Load a session, refreshing its runtime proxy token if it's near expiry.
 
         A session is missing if it's unknown locally or its assignment is gone
         server-side (in which case it's pruned). Missing sessions print an error
         and exit, unless ignore_missing_session is set, in which case this
         returns None.
+
+        Args:
+          name: Session name to load from the local store.
+          ignore_missing_session: Return None instead of exiting when missing.
+          allow_attached: Allow loading attached sessions and CLI records
+            whose endpoint is attached (for ``ssh``, ``stop``, and teardown).
+          record: Optional pre-loaded ``SessionState`` to avoid re-reading the
+            store.
+
+        Returns:
+          The loaded ``SessionState``, or None when missing and
+          ``ignore_missing_session`` is set.
+
+        Raises:
+          typer.Exit: With code 1 if missing (and not ignored) or refused as
+            ssh-only.
         """
-        s = self.store.get(name)
-        if s and (
-            not s.token_expires_at
-            or s.token_expires_at - datetime.now(timezone.utc) <= TOKEN_REFRESH_MARGIN
-        ):
-            by_endpoint = {a.endpoint: a for a in self.client.list_assignments()}
-            if s.endpoint in by_endpoint:
-                _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
-                self.store.add(s)
-            else:
-                self.prune_session(name)
-                s = None
+        s = record if record is not None else self.store.get(name)
+        if s is not None:
+            if not allow_attached:
+                refuse_attached_session(self.store, name, s)
+            s = self._refresh_or_prune(name, s)
 
         if s is None and not ignore_missing_session:
             typer.echo(f"[colab] Session '{name}' not found.")
@@ -159,18 +300,36 @@ class State:
         pruned = 0
         for name, s in list(self._sessions.items()):
             if s.endpoint not in by_endpoint:
-                self.prune_session(name)
+                self.prune_session(name, attached=s.attached is True)
                 pruned += 1
             else:
                 _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
-                self.store.add(s)
+                self.store.update_matching(name, s)
 
         if pruned > 0:
             typer.echo(f"[colab] Pruned {pruned} stale local session(s).")
 
         return self._sessions, assignments
 
-    def resolve_session(self, session_name: Optional[str]) -> str:
+    def resolve_session(
+        self, session_name: str | None, *, allow_attached: bool = False
+    ) -> str:
+        """Resolves a target session name or selects the sole non-attached one.
+
+        Args:
+          session_name: Explicit session name, or None to auto-select when
+            exactly one eligible active session exists.
+          allow_attached: Whether attached sessions (and CLI records sharing an
+            attached endpoint) are eligible for auto-selection.
+
+        Returns:
+          The resolved session name.
+
+        Raises:
+          typer.Exit: With code 1 if no eligible active sessions exist, multiple
+            eligible sessions remain, or only attached sessions exist when
+            ``allow_attached`` is false.
+        """
         if session_name:
             return session_name
 
@@ -181,31 +340,63 @@ class State:
                 "[colab] Error: No active sessions found. Create one with 'colab new'."
             )
             raise typer.Exit(1)
+        if not allow_attached and all(
+            _is_attached_session(self.store, s) for s in local_sessions.values()
+        ):
+            _exit_only_attached(local_sessions)
 
         # If we have local sessions, we need to sync to make sure they are still valid.
         # This will trigger auth if valid credentials are not present.
         sessions, _ = self.sync_sessions()
-        active_names = list(sessions.keys())
+        active_names = [
+            n
+            for n, s in sessions.items()
+            if allow_attached or not _is_attached_session(self.store, s)
+        ]
 
         if len(active_names) == 1:
             name = active_names[0]
             typer.echo(f"[colab] Using unique session '{name}'.")
             return name
-        elif len(active_names) > 1:
+        if len(active_names) > 1:
             typer.echo(
                 f"[colab] Error: Multiple active sessions found. Specify one with -s: {', '.join(active_names)}"
             )
             raise typer.Exit(1)
-        else:
-            typer.echo(
-                "[colab] Error: No active sessions found. Create one with 'colab new'."
-            )
-            raise typer.Exit(1)
+        if sessions and not allow_attached:
+            _exit_only_attached(sessions)
+        typer.echo(
+            "[colab] Error: No active sessions found. Create one with 'colab new'."
+        )
+        raise typer.Exit(1)
 
 
 state = State()
 
+
+def update_matching_state(
+    name: str,
+    session: SessionState,
+    *,
+    log: logging.Logger | None = None,
+) -> None:
+    """Saves ``session`` under ``name`` when its stored record matches.
+
+    Args:
+      name: Store key for the session record.
+      session: Updated ``SessionState`` to persist.
+      log: Logger for warnings if updating the store fails.
+    """
+    try:
+        state.store.update_matching(name, session)
+    except StoreError as e:
+        (log or logging.getLogger(__name__)).warning(
+            "Could not save session state: %s", e
+        )
+
+
 _SECRET_FIELD_PATTERN = r"(?:[\w-]*token|code|code_verifier|client_secret)"
+_SECRET_JSON_FIELD_PATTERN = rf"(?:{_SECRET_FIELD_PATTERN}|url)"
 # Each alternative has exactly one capturing group, the prefix to keep:
 # _RedactingFormatter keeps m.group(m.lastindex) and masks the rest.
 # Grouped value repeats are possessive (++) so long values use constant memory.
@@ -215,9 +406,10 @@ _SECRET_RE = re.compile(
     (\b(?:authorization|cookie|set-cookie|x-colab-runtime-proxy-token
         |x-goog-colab-token)(?:['"]?\s*:|['"]\s*,)\s*(?:b?['"])?
         (?:(?:bearer|basic)\s+)?)[^'"\r\n]+
-    # Quoted token key in JSON or a dict repr, also bytes or escaped JSON; the
-    # value runs through JSON escapes like \/ up to a quote, escaped or not.
-    |((?<![\w-])b?\\?['"]{_SECRET_FIELD_PATTERN}\\?['"]\s*:\s*b?\\?['"])
+    # Quoted token or url key in JSON or a dict repr, also bytes or escaped
+    # JSON; the value runs through JSON escapes like \/ up to a quote, escaped
+    # or not.
+    |((?<![\w-])b?\\?['"]{_SECRET_JSON_FIELD_PATTERN}\\?['"]\s*:\s*b?\\?['"])
         (?:[^'"\\]|\\[^'"])++
     # Token key in a URL query or form body, also percent- or JSON-escaped
     # (%3D, %253D, \u003d), at a word start or after %XX, %25XX or \uXXXX.
