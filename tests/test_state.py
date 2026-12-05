@@ -14,14 +14,21 @@
 
 import multiprocessing
 import os
-import pytest
+from pathlib import Path
+import stat
 import tempfile
 import threading
+from unittest.mock import patch
+import warnings
 from datetime import datetime, timezone
 
 import filelock
+import pytest
 
+import colab_cli.state as state_module
 from colab_cli.state import (
+    SSH_INTERACTIVE,
+    SSH_PROXY,
     SessionState,
     Settings,
     SettingsStore,
@@ -373,3 +380,461 @@ def test_state_store_multiprocess_concurrency(temp_config):
     assert p1.exitcode == 0
     assert p2.exitcode == 0
     assert len(StateStore(temp_config).list()) == 80
+
+
+@pytest.fixture
+def holders(tmp_path):
+    return StateStore(str(tmp_path / "sessions.json")).ssh_holders
+
+
+def _holder_path(holders, name):
+    os.makedirs(holders.session_dir("s1"), exist_ok=True)
+    return os.path.join(holders.session_dir("s1"), name)
+
+
+def _holder_files(holders):
+    session_dir = holders.session_dir("s1")
+    return sorted(os.listdir(session_dir)) if os.path.isdir(session_dir) else []
+
+
+def test_ssh_holders_register_rejects_unknown_label(holders):
+    with pytest.raises(ValueError, match="unknown ssh holder label"):
+        holders.register("s1", "cmd")
+
+
+def test_ssh_holders_register_and_unregister(tmp_path, holders):
+    assert holders.directory == str(tmp_path / "ssh-holders")
+
+    interactive = holders.register("s1", SSH_INTERACTIVE)
+    proxies = [holders.register("s1", SSH_PROXY) for _ in range(2)]
+
+    assert holders.labels("s1") == {SSH_INTERACTIVE, SSH_PROXY}
+    assert holders.labels("s2") == set()
+    sizes = [os.path.getsize(_holder_path(holders, n)) for n in _holder_files(holders)]
+    assert sizes == [0] * 3
+
+    holders.unregister("s1", interactive)
+    holders.unregister("s1", interactive)
+
+    assert holders.labels("s1") == {SSH_PROXY}
+
+    holders.unregister("s1", proxies[0])
+
+    assert holders.labels("s1") == {SSH_PROXY}
+
+    holders.unregister("s1", proxies[1])
+
+    assert holders.labels("s1") == set()
+    assert _holder_files(holders) == []
+
+
+@pytest.mark.parametrize(
+    "session",
+    ["..", "/etc", "../sessions.json"],
+    ids=["parent-dir", "absolute-path", "sibling-file"],
+)
+def test_ssh_holders_stay_inside_their_directory(tmp_path, session):
+    store = StateStore(str(tmp_path / "sessions.json"))
+    store.add(SessionState(name="s", token="t", url="u", endpoint="e"))
+    SettingsStore(str(tmp_path / "settings.json")).save(Settings())
+    files = ("sessions.json", "settings.json")
+    before = [(tmp_path / name).read_text() for name in files]
+
+    holder = store.ssh_holders.register(session, SSH_INTERACTIVE)
+
+    assert store.ssh_holders.labels(session) == {SSH_INTERACTIVE}
+    parent = os.path.dirname(store.ssh_holders.session_dir(session))
+    assert parent == str(tmp_path / "ssh-holders")
+
+    store.ssh_holders.unregister(session, holder)
+    assert [(tmp_path / name).read_text() for name in files] == before
+
+
+def _sweep_via_labels(holders, own):
+    assert holders.labels("s1") == {SSH_PROXY}
+
+
+def _sweep_via_register(holders, own):
+    holders.unregister("s1", holders.register("s1", SSH_INTERACTIVE))
+
+
+def _sweep_via_unregister(holders, own):
+    holders.unregister("s1", own)
+
+
+@pytest.mark.parametrize(
+    "sweep",
+    [_sweep_via_labels, _sweep_via_register, _sweep_via_unregister],
+    ids=["labels", "register", "unregister"],
+)
+@pytest.mark.parametrize("pid", [424242, os.getpid()], ids=["dead-pid", "reused-pid"])
+def test_ssh_holders_drop_a_holder_whose_lock_is_free(holders, sweep, pid):
+    """Liveness comes from the lock, not the pid."""
+    own = holders.register("s1", SSH_PROXY)
+    dead = _holder_path(holders, f"{pid}-0000beef.{SSH_INTERACTIVE}")
+    Path(dead).touch()
+
+    try:
+        sweep(holders, own)
+
+        assert not os.path.exists(dead)
+    finally:
+        holders.unregister("s1", own)
+
+
+@pytest.mark.parametrize(
+    ("entry", "kept"),
+    [
+        pytest.param("README", True, id="no-pid-or-label"),
+        pytest.param(f"x.{SSH_INTERACTIVE}", True, id="no-pid"),
+        pytest.param("12.txt", True, id="unknown-label"),
+        pytest.param(f"56.{SSH_INTERACTIVE}", True, id="no-random-part"),
+        pytest.param(f"56-0000beef.{SSH_PROXY}", False, id="dead-holder-with-garbage"),
+    ],
+)
+def test_ssh_holders_ignore_foreign_and_unreadable_entries(holders, entry, kept):
+    path = _holder_path(holders, entry)
+    with open(path, "wb") as f:
+        f.write(b"\xff\x00garbage")
+
+    assert holders.labels("s1") == set()
+    assert os.path.exists(path) == kept
+
+    held = holders.register("s1", SSH_INTERACTIVE)
+
+    assert holders.labels("s1") == {SSH_INTERACTIVE}
+
+    holders.unregister("s1", held)
+
+    assert os.path.exists(path) == kept
+
+
+def test_ssh_holders_ignore_directory_named_like_a_holder(holders):
+    path = _holder_path(holders, f"77-0000beef.{SSH_INTERACTIVE}")
+    os.makedirs(path)
+
+    assert holders.labels("s1") == set()
+    assert os.path.exists(path)
+
+    held = holders.register("s1", SSH_INTERACTIVE)
+
+    assert holders.labels("s1") == {SSH_INTERACTIVE}
+
+    holders.unregister("s1", held)
+
+    assert os.path.exists(path)
+
+
+def test_ssh_holders_ignore_holder_removed_after_listing(holders, mocker):
+    path = _holder_path(holders, f"77-0000beef.{SSH_INTERACTIVE}")
+    mocker.patch.object(
+        os, "listdir", autospec=True, return_value=[os.path.basename(path)]
+    )
+
+    labels = holders.labels("s1")
+
+    assert labels == set()
+    assert not os.path.exists(path)
+
+
+def test_ssh_holders_ignore_holder_on_probe_error(holders, mocker):
+    path = _holder_path(holders, f"77-0000beef.{SSH_INTERACTIVE}")
+    Path(path).touch()
+    error = NotImplementedError("no flock")
+    mocker.patch.object(filelock.FileLock, "acquire", autospec=True, side_effect=error)
+
+    labels = holders.labels("s1")
+
+    assert labels == set()
+    assert os.path.exists(path)
+
+
+def _patch_soft_filelock(mocker):
+    mocker.patch.object(filelock, "FileLock", filelock.SoftFileLock)
+
+
+def _patch_flock_fallback(mocker):
+    acquire = filelock.SoftFileLock.acquire
+
+    def fall_back_then_acquire(lock, *args, **kwargs):
+        warnings.warn("flock not supported on this filesystem")
+        lock.__class__ = filelock.SoftFileLock
+        return acquire(lock, *args, **kwargs)
+
+    mocker.patch.object(
+        filelock.FileLock, "acquire", autospec=True, side_effect=fall_back_then_acquire
+    )
+
+
+@pytest.mark.parametrize(
+    "patch_locks",
+    [_patch_soft_filelock, _patch_flock_fallback],
+    ids=["no-os-locks", "flock-unsupported"],
+)
+def test_ssh_holders_track_nothing_without_os_locks(
+    holders, mocker, capsys, patch_locks
+):
+    holder_name = f"123-0000beef.{SSH_INTERACTIVE}"
+    Path(_holder_path(holders, holder_name)).touch()
+    patch_locks(mocker)
+
+    registered = holders.register("s1", SSH_INTERACTIVE)
+    labels = holders.labels("s1")
+
+    assert registered is None
+    assert labels == set()
+    assert _holder_files(holders) == [holder_name]
+    assert capsys.readouterr().out == ""
+
+
+def _setup_dead_probe(holders):
+    path = _holder_path(holders, f"123-0000beef.{SSH_INTERACTIVE}")
+    Path(path).touch()
+    return path, lambda: holders.labels("s1")
+
+
+def _setup_live_unregister(holders):
+    own = holders.register("s1", SSH_INTERACTIVE)
+    return own.lock_file, lambda: holders.unregister("s1", own)
+
+
+def _race_on_release(path, racer):
+    release = filelock.FileLock.release
+
+    def release_then_race(lock, *args, **kwargs):
+        release(lock, *args, **kwargs)
+        if lock is not racer and lock.lock_file == path and not racer.is_locked:
+            racer.acquire()
+
+    patcher = patch.object(
+        filelock.FileLock, "release", autospec=True, side_effect=release_then_race
+    )
+    patcher.start()
+    return patcher
+
+
+def _race_on_unlink(path, racer):
+    unlink = os.unlink
+
+    def unlink_then_race(target, *args, **kwargs):
+        unlink(target, *args, **kwargs)
+        if os.fspath(target) == path and not racer.is_locked:
+            racer.acquire()
+
+    patcher = patch.object(os, "unlink", autospec=True, side_effect=unlink_then_race)
+    patcher.start()
+    return patcher
+
+
+@pytest.mark.parametrize(
+    "prepare",
+    [_setup_dead_probe, _setup_live_unregister],
+    ids=["probe", "unregister"],
+)
+@pytest.mark.parametrize(
+    "inject_race",
+    [_race_on_unlink, _race_on_release],
+    ids=["unlink", "release"],
+)
+def test_ssh_holders_delete_a_holder_file_only_under_its_lock(
+    holders, prepare, inject_race
+):
+    """A holder that takes a path right after it is deleted or released keeps it."""
+    path, run_op = prepare(holders)
+    racer = filelock.FileLock(path, timeout=3, thread_local=False)
+    patcher = inject_race(path, racer)
+
+    try:
+        run_op()
+    finally:
+        patcher.stop()
+    try:
+        assert racer.is_locked
+        assert os.path.exists(path)
+        assert holders.labels("s1") == {SSH_INTERACTIVE}
+    finally:
+        racer.release()
+
+
+@pytest.mark.parametrize(
+    ("release_deletes", "expected"),
+    [
+        (True, ["release"]),
+        (False, [("unlink", f"/h/1-0000beef.{SSH_INTERACTIVE}"), "release"]),
+    ],
+    ids=["filelock-3", "filelock-4"],
+)
+def test_delete_and_release_unlinks_only_where_release_does_not(
+    holders, mocker, release_deletes, expected
+):
+    mocker.patch.object(state_module, "_RELEASE_DELETES", release_deletes)
+    calls = []
+    lock = mocker.Mock(
+        spec=filelock.BaseFileLock,
+        is_locked=True,
+        lock_file=f"/h/1-0000beef.{SSH_INTERACTIVE}",
+    )
+    lock.release.side_effect = lambda: calls.append("release")
+    mocker.patch.object(
+        os, "unlink", autospec=True, side_effect=lambda p: calls.append(("unlink", p))
+    )
+
+    holders.unregister("s1", lock)
+
+    assert calls == expected
+
+
+def _unregister_if_held(holders, registered):
+    holder = registered.get("holder")
+    if holder is not None:
+        holders.unregister("s1", holder)
+
+
+def test_ssh_holders_register_waits_for_a_probing_reader(holders, mocker):
+    mocker.patch.object(
+        state_module.secrets, "token_hex", autospec=True, return_value="0000beef"
+    )
+    path = _holder_path(holders, f"{os.getpid()}-0000beef.{SSH_INTERACTIVE}")
+    reader = filelock.FileLock(path, thread_local=False)
+    done = threading.Event()
+    registered = {}
+
+    def register_holder():
+        try:
+            registered["holder"] = holders.register("s1", SSH_INTERACTIVE)
+        finally:
+            done.set()
+
+    reader.acquire()
+    t = threading.Thread(target=register_holder)
+    try:
+        t.start()
+        assert not done.wait(timeout=0.1)
+        reader.release()
+        assert done.wait(timeout=5)
+        assert registered["holder"] is not None
+        assert holders.labels("s1") == {SSH_INTERACTIVE}
+    finally:
+        reader.release()
+        t.join(timeout=5)
+        _unregister_if_held(holders, registered)
+
+
+def _no_preexisting_dirs(holders, session_dir):
+    pass
+
+
+def _chmod_dirs_0755(holders, session_dir):
+    os.makedirs(session_dir, mode=0o755, exist_ok=True)
+    os.chmod(holders.directory, 0o755)
+    os.chmod(session_dir, 0o755)
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX file modes")
+@pytest.mark.parametrize(
+    "prepare_dirs",
+    [_no_preexisting_dirs, _chmod_dirs_0755],
+    ids=["fresh", "was-0755"],
+)
+def test_ssh_holders_register_sets_owner_only_modes(holders, prepare_dirs):
+    session_dir = holders.session_dir("s1")
+    umask = os.umask(0o022)
+    try:
+        prepare_dirs(holders, session_dir)
+        holder = holders.register("s1", SSH_INTERACTIVE)
+    finally:
+        os.umask(umask)
+
+    try:
+        assert stat.S_IMODE(os.stat(holders.directory).st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(session_dir).st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(holder.lock_file).st_mode) == 0o600
+    finally:
+        holders.unregister("s1", holder)
+
+
+def test_ssh_holders_register_ignores_chmod_permission_error(holders, mocker):
+    mocker.patch.object(os, "chmod", autospec=True, side_effect=PermissionError)
+
+    holder = holders.register("s1", SSH_INTERACTIVE)
+
+    try:
+        assert holders.labels("s1") == {SSH_INTERACTIVE}
+    finally:
+        holders.unregister("s1", holder)
+
+
+def test_ssh_holders_register_retries_if_session_dir_is_removed(holders, mocker):
+    acquire = filelock.FileLock.acquire
+    calls = 0
+
+    def rmdir_then_acquire(lock, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            holders.cleanup_session("s1")
+            raise FileNotFoundError("session dir removed")
+        return acquire(lock, *args, **kwargs)
+
+    mocker.patch.object(
+        filelock.FileLock, "acquire", autospec=True, side_effect=rmdir_then_acquire
+    )
+    session_dir = holders.session_dir("s1")
+
+    holder = holders.register("s1", SSH_INTERACTIVE)
+
+    try:
+        assert calls == 2
+        assert holder is not None
+        assert holder.is_locked
+        assert os.name == "nt" or stat.S_IMODE(os.stat(session_dir).st_mode) == 0o700
+        assert holders.labels("s1") == {SSH_INTERACTIVE}
+    finally:
+        holders.unregister("s1", holder)
+
+
+def test_ssh_holders_register_propagates_second_file_not_found(holders, mocker):
+    acquire = mocker.patch.object(
+        filelock.FileLock,
+        "acquire",
+        autospec=True,
+        side_effect=FileNotFoundError("missing"),
+    )
+
+    with pytest.raises(FileNotFoundError, match="missing"):
+        holders.register("s1", SSH_INTERACTIVE)
+
+    assert acquire.call_count == 2
+
+
+def test_state_store_remove_cleans_dead_holders_and_empty_dir(tmp_path):
+    store = StateStore(str(tmp_path / "sessions.json"))
+    store.add(SessionState(name="s1", token="t", url="u", endpoint="e"))
+    session_dir = store.ssh_holders.session_dir("s1")
+    dead = _holder_path(store.ssh_holders, f"424242-0000beef.{SSH_INTERACTIVE}")
+    Path(dead).touch()
+
+    store.remove("s1")
+
+    assert store.get("s1") is None
+    assert not os.path.exists(dead)
+    assert not os.path.exists(session_dir)
+
+
+def test_state_store_remove_preserves_live_holder_and_dir(tmp_path):
+    store = StateStore(str(tmp_path / "sessions.json"))
+    store.add(SessionState(name="s1", token="t", url="u", endpoint="e"))
+    live = store.ssh_holders.register("s1", SSH_PROXY)
+    assert live is not None
+    dead = _holder_path(store.ssh_holders, f"424242-0000beef.{SSH_INTERACTIVE}")
+    Path(dead).touch()
+
+    try:
+        store.remove("s1")
+
+        assert store.get("s1") is None
+        assert not os.path.exists(dead)
+        assert os.path.exists(live.lock_file)
+        assert os.path.isdir(store.ssh_holders.session_dir("s1"))
+    finally:
+        store.ssh_holders.unregister("s1", live)

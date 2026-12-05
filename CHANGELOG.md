@@ -17,6 +17,12 @@ below corresponds to a tag of the same name.
   SSH session limit, `colab ssh` now says the limit is reached (N of N sessions
   in use on the runtime) and that the limit depends on the Colab plan. A 429
   without a usable limit keeps the previous message.
+- **ssh:** `colab status` shows a session as `BUSY (ssh)` instead of `IDLE`
+  while an interactive `colab ssh` shell is open on it, and `colab log`
+  records an `ssh_started` event for each shell.
+- **ssh:** `colab ssh --proxy-mode` shows the session as `BUSY (ssh(proxy))`
+  while the bridge is connected, and a `colab ssh -- CMD` run as
+  `BUSY (ssh(cmd))`; each records an `ssh_proxy_started` event.
 
 ### Added
 

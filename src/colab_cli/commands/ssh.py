@@ -47,14 +47,14 @@ import signal
 import subprocess
 import sys
 import threading
-from typing import Callable, Optional
+from typing import Callable, Iterator, Optional
 from urllib.parse import urlparse
 import uuid
 
 from colab_cli.auth import AuthProvider
 from colab_cli.client import COLAB_CLIENT_AGENT_HEADER
 from colab_cli.commands import execution
-from colab_cli.state import SessionState
+from colab_cli.state import SSH_CMD, SSH_INTERACTIVE, SSH_PROXY, SessionState
 import typer
 from typing_extensions import Annotated
 import websocket
@@ -236,6 +236,34 @@ def _stop_session(name: str) -> None:
         raise
     except Exception as e:  # Cleanup must not mask the shell's own exit.
         typer.echo(f"[colab] --rm: failed to stop '{name}': {e}", err=True)
+
+
+@contextlib.contextmanager
+def _holding(name: str, label: str, event: str) -> Iterator[None]:
+    """Logs ``event`` and shows the session as busy while the block runs.
+
+    Best-effort: a failure is reported on stderr and never stops the session.
+    """
+    from colab_cli.common import state
+
+    try:
+        state.history.log_event(name, event, {})
+    except Exception as e:
+        typer.echo(f"[colab] could not log '{event}' for '{name}': {e}", err=True)
+    holders = state.store.ssh_holders
+    holder = None
+    try:
+        holder = holders.register(name, label)
+    except Exception as e:
+        typer.echo(f"[colab] could not mark '{name}' busy: {e}", err=True)
+    try:
+        yield
+    finally:
+        if holder is not None:
+            try:
+                holders.unregister(name, holder)
+            except Exception as e:
+                typer.echo(f"[colab] could not unmark '{name}' busy: {e}", err=True)
 
 
 def _build_ws_url(session: SessionState, mode: str = _DEFAULT_SSH_MODE) -> str:
@@ -734,7 +762,9 @@ def _run_proxy_bridge(
     pubkey = _resolve_pubkey(identity)
     ws = _connect_websocket(_build_ws_url(s, mode), pubkey)
     try:
-        return _bridge_proxy_mode(ws)
+        label = SSH_CMD if mode == _CMD_SSH_MODE else SSH_PROXY
+        with _holding(s.name, label, "ssh_proxy_started"):
+            return _bridge_proxy_mode(ws)
     finally:
         _do_rm()
 
@@ -760,7 +790,8 @@ def _run_interactive_shell(
             err=True,
         )
     try:
-        return _run_interactive_ssh(s, identity)
+        with _holding(s.name, SSH_INTERACTIVE, "ssh_started"):
+            return _run_interactive_ssh(s, identity)
     finally:
         if created and rm:
             _stop_session(s.name)
