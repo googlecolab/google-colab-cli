@@ -21,7 +21,7 @@ import pytest
 from typer.testing import CliRunner
 
 from colab_cli.cli import app
-from colab_cli.state import Settings, UpdateNotice
+from colab_cli.state import Cache, Settings, UpdateNotice
 
 runner = CliRunner()
 
@@ -31,41 +31,51 @@ runner = CliRunner()
 
 @pytest.fixture
 def fake_settings(mocker):
-    """Return a builder that mocks the SettingsStore with caller-provided overrides.
-
-    The mocked ``load()`` returns a fresh copy of the seeded ``Settings`` on
-    each call, mirroring real on-disk reads. Mutations made by
-    ``check_for_updates`` to the loaded copy are captured via
-    ``SettingsStore.save`` (also mocked) and re-applied to the seed so that
-    subsequent ``load()`` calls reflect them — matching the persistence
-    behavior end-to-end.
-    """
+    """Mock ``SettingsStore`` and ``CacheStore`` with caller-provided overrides."""
 
     def _build(**overrides):
-        kwargs = {
+        cache_keys = set(Cache.model_fields)
+        cache_kwargs = {
+            "last_check": None,
+            **{k: v for k, v in overrides.items() if k in cache_keys},
+        }
+        settings_kwargs = {
             "update_url": "https://test.url",
             "notices_url": "https://notices.url",
-            "last_check": None,
-            **overrides,
+            **{k: v for k, v in overrides.items() if k not in cache_keys},
         }
-        # Wrap the live object in a list so the inner closures can rebind it
-        # while still letting tests read the latest state via ``current[0]``.
-        current = [Settings(**kwargs)]
+        current_settings = [Settings(**settings_kwargs)]
+        current_cache = [Cache(**cache_kwargs)]
 
-        def _load():
-            return current[0].model_copy()
+        def _load_settings():
+            return current_settings[0].model_copy()
 
-        def _save(updated):
-            current[0] = updated.model_copy()
+        def _save_settings(updated):
+            current_settings[0] = updated.model_copy()
 
-        mocker.patch("colab_cli.state.SettingsStore.load", side_effect=_load)
-        mocker.patch("colab_cli.state.SettingsStore.save", side_effect=_save)
+        def _load_cache():
+            return current_cache[0].model_copy()
 
-        # Expose a `.current` accessor returning the latest persisted state.
-        # The returned proxy supports attribute access for convenience.
+        def _save_cache(updated):
+            current_cache[0] = updated.model_copy()
+
+        mocker.patch("colab_cli.state.SettingsStore.load", side_effect=_load_settings)
+        settings_save = mocker.patch(
+            "colab_cli.state.SettingsStore.save", side_effect=_save_settings
+        )
+        mocker.patch("colab_cli.state.CacheStore.load", side_effect=_load_cache)
+        cache_save = mocker.patch(
+            "colab_cli.state.CacheStore.save", side_effect=_save_cache
+        )
+
         class _Proxy:
+            settings_save_mock = settings_save
+            cache_save_mock = cache_save
+
             def __getattr__(self, name):
-                return getattr(current[0], name)
+                if name in cache_keys:
+                    return getattr(current_cache[0], name)
+                return getattr(current_settings[0], name)
 
         return _Proxy()
 
@@ -299,11 +309,17 @@ def test_auto_update_runs_on_first_invocation(mocker, app_version, fake_settings
 # ---------- `latest_version` cache --------------------------------------
 
 
-def test_settings_default_latest_version_is_none():
-    assert Settings().latest_version is None
+def test_cache_defaults():
+    cache = Cache()
+    assert cache.last_check is None
+    assert cache.latest_version is None
+    assert cache.update_notices == []
+    assert not hasattr(Settings(), "latest_version")
 
 
-def test_check_persists_latest_version_from_pypi(app_version, fake_settings, mock_pypi):
+def test_check_persists_latest_version_to_cache_without_mutating_settings(
+    app_version, fake_settings, mock_pypi
+):
     app_version("1.0.0")
     mock_pypi({"info": {"version": "1.1.0"}})
     settings = fake_settings()
@@ -311,6 +327,8 @@ def test_check_persists_latest_version_from_pypi(app_version, fake_settings, moc
     result = runner.invoke(app, ["update"])
     assert result.exit_code == 0
     assert settings.latest_version == "1.1.0"
+    assert settings.cache_save_mock.call_count == 1
+    assert settings.settings_save_mock.call_count == 0
 
 
 def test_check_preserves_latest_version_on_fetch_failure(
@@ -879,15 +897,15 @@ def test_is_newer_rejects_prereleases_and_invalid(candidate, current, expected):
     assert _is_newer(candidate, current) is expected
 
 
-def test_update_install_succeeds_when_settings_save_fails(
+def test_update_install_succeeds_when_cache_save_fails(
     mocker, app_version, fake_settings, mock_pypi
 ):
-    """A read-only settings store on save must not prevent `colab update --install`."""
+    """A read-only cache store on save must not prevent `colab update --install`."""
     app_version("1.0.0")
     mock_pypi({"info": {"version": "1.1.0"}})
     fake_settings()
     mocker.patch(
-        "colab_cli.state.SettingsStore.save", side_effect=PermissionError("read-only")
+        "colab_cli.state.CacheStore.save", side_effect=PermissionError("read-only")
     )
     mocker.patch("colab_cli.auto_update.platform.system", return_value="Linux")
     mocker.patch("sys.executable", "/usr/bin/python")
