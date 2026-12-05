@@ -444,6 +444,22 @@ def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
     mock_store.remove.assert_not_called()
 
 
+def test_stop_session_missing_writes_to_stderr(
+    mock_common_state, mock_client, mock_store, capsys
+):
+    mock_store.get.return_value = None
+
+    with pytest.raises(typer.Exit) as exc_info:
+        session_cmd.stop_session("missing")
+
+    captured = capsys.readouterr()
+    assert exc_info.value.exit_code == 1
+    assert "[colab] Session 'missing' not found." in captured.err
+    assert captured.out == ""
+    mock_store.get.assert_called_once_with("missing")
+    mock_client.unassign.assert_not_called()
+
+
 def test_cli_stop_pruned_session_exits_nonzero(tmp_path, mocker):
     from colab_cli.common import State
     from colab_cli.state import SessionState, StateStore

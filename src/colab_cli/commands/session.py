@@ -435,7 +435,7 @@ def _stop_by_name(name: str, *, ignore_missing: bool) -> bool:
     if record is None:
         if ignore_missing:
             return False
-        typer.echo(f"[colab] Session '{name}' not found.")
+        typer.echo(f"[colab] Session '{name}' not found.", err=True)
         raise typer.Exit(1)
     s = state.get_session(
         name,
