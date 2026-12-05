@@ -316,7 +316,7 @@ def sessions_command():
         return
 
     # Build endpoint -> local-name lookup so we can lead with the friendly name.
-    name_by_endpoint = {s.endpoint: s.name for s in sessions.values()}
+    name_by_endpoint = {s.endpoint: name for name, s in sessions.items()}
     for a in assignments:
         name = name_by_endpoint.get(a.endpoint, "?")
         # `a.variant` is an int-valued AssignmentVariant (DEFAULT=0/GPU=1/TPU=2);
@@ -333,12 +333,12 @@ def sessions_command():
         )
 
 
-def _print_status_for(s: SessionState) -> None:
+def _print_status_for(s: SessionState, name: str) -> None:
     """Print one session's status line plus optional last-execution detail."""
     status = f"BUSY ({s.running})" if s.running else "IDLE"
     typer.echo(
         _format_session_line(
-            name=s.name,
+            name=name,
             endpoint=s.endpoint,
             accelerator=s.accelerator,
             variant=s.variant,
@@ -364,7 +364,7 @@ def status(
     if session:
         s = state.store.get(session)
         if s:
-            _print_status_for(s)
+            _print_status_for(s, name=session)
         else:
             typer.echo(f"[colab] Session '{session}' not found.", err=True)
             raise typer.Exit(1)
@@ -373,13 +373,33 @@ def status(
     if not local_sessions:
         typer.echo("[colab] No active sessions.")
         return
-    for s in local_sessions.values():
-        _print_status_for(s)
+    for name, s in local_sessions.items():
+        _print_status_for(s, name=name)
 
 
-def _stopOne(name: str, s: SessionState) -> None:
-    """Terminate a single session (kernel, backend, local store)."""
+def attached_not_stopped_message(name: str) -> str:
+    """Return the notice printed when removing an attached session.
+
+    Args:
+      name: Session name removed from the local store.
+
+    Returns:
+      Message stating the runtime was not stopped and only removed locally.
+    """
+    return (
+        f"[colab] {name!r} wasn't created by the cli and isn't stopped,"
+        " only removed from sessions list"
+    )
+
+
+def _stopOne(name: str, s: SessionState, *, attached_endpoint: bool = False) -> bool:
+    """Terminate a session, or remove it locally if attached."""
     from colab_cli.common import state
+
+    if s.attached or attached_endpoint or state.store.is_attached_endpoint(s.endpoint):
+        state.store.remove(name)
+        typer.echo(attached_not_stopped_message(name))
+        return False
 
     typer.echo(f"[colab] Stopping session '{name}'...")
     try:
@@ -389,6 +409,45 @@ def _stopOne(name: str, s: SessionState) -> None:
     state.client.unassign(s.endpoint)
     state.store.remove(name)
     state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
+    return True
+
+
+def _stop_by_name(name: str, *, ignore_missing: bool) -> bool:
+    """Stop a local session by name, returning True if it was handled."""
+    from colab_cli.common import state
+
+    record = state.store.get(name)
+    if record is not None and (
+        record.attached or state.store.is_attached_endpoint(record.endpoint)
+    ):
+        _stopOne(name, record)
+        return True
+    s = state.get_session(name, ignore_missing_session=ignore_missing)
+    if s is None:
+        return False
+    if _stopOne(name, s):
+        typer.echo("[colab] Session terminated.")
+    return True
+
+
+def stop_session(name: str) -> None:
+    """Stop a named session, or remove it locally if attached.
+
+    Args:
+      name: Session name in the local store.
+    """
+    _stop_by_name(name, ignore_missing=False)
+
+
+def _remove_local_endpoint_records(endpoint: str) -> list[str]:
+    from colab_cli.common import state
+
+    removed = []
+    for local_name, local_s in state.store.list().items():
+        if local_s.endpoint == endpoint:
+            state.store.remove(local_name)
+            removed.append(local_name)
+    return removed
 
 
 def stop(
@@ -412,16 +471,22 @@ def stop(
         if not sessions:
             typer.echo("[colab] No active sessions.")
             return
+        attached_endpoints = {s.endpoint for s in sessions.values() if s.attached}
+        stopped = 0
         for name, s in sessions.items():
-            _stopOne(name, s)
-        typer.echo(f"[colab] Stopped {len(sessions)} session(s).")
+            if _stopOne(name, s, attached_endpoint=s.endpoint in attached_endpoints):
+                stopped += 1
+        if stopped:
+            typer.echo(f"[colab] Stopped {stopped} session(s).")
         return
 
     name = state.resolve_session(session)
-    s = state.get_session(name, ignore_missing_session=True)
-    if s is not None:
-        _stopOne(name, s)
-        typer.echo("[colab] Session terminated.")
+    if _stop_by_name(name, ignore_missing=True):
+        return
+
+    if state.store.is_attached_endpoint(name):
+        for local_name in _remove_local_endpoint_records(name):
+            typer.echo(attached_not_stopped_message(local_name))
         return
 
     match = next(
@@ -433,9 +498,7 @@ def stop(
 
     typer.echo(f"[colab] Stopping session '{name}'...")
     state.client.unassign(match.endpoint)
-    for local_name, local_s in state.store.list().items():
-        if local_s.endpoint == match.endpoint:
-            state.store.remove(local_name)
+    _remove_local_endpoint_records(match.endpoint)
     state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
     typer.echo("[colab] Session terminated.")
 

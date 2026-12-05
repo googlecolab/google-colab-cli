@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import os
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, create_autospec
 
 import keyring
 import keyring.backends.null
@@ -21,6 +21,7 @@ import pytest
 import typer
 
 from colab_cli.auth import AuthProvider
+from colab_cli.state import StateStore
 
 
 def pytest_configure():
@@ -40,12 +41,14 @@ def block_real_browser(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def mock_common_state(mocker):
+def mock_common_state(mocker, tmp_path):
     # Patch the state singleton in common.py
     mock_state = mocker.patch("colab_cli.common.state")
 
     # Setup standard mocks for properties
-    mock_state.store = MagicMock()
+    mock_state.store = create_autospec(StateStore, instance=True)
+    mock_state.store.is_attached_endpoint.return_value = False
+    mock_state.settings_store.path = str(tmp_path / "settings.json")
     mock_state.client = MagicMock()
     mock_state.history = MagicMock()
     mock_state.auth_provider = AuthProvider.OAUTH2

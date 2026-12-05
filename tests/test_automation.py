@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from unittest.mock import MagicMock, mock_open, patch
+from unittest.mock import MagicMock, create_autospec, mock_open, patch
 import pytest
 from typer.testing import CliRunner
 from colab_cli.cli import app
@@ -21,7 +21,7 @@ from colab_cli.commands.automation import (
     drive_propagation_failure_message,
 )
 from colab_cli.commands.automation import show_drive_auth_url
-from colab_cli.state import SessionState
+from colab_cli.state import SessionState, StateStore
 
 runner = CliRunner()
 
@@ -44,9 +44,17 @@ def mock_session():
     )
 
 
+@pytest.fixture
+def mock_state(mocker, tmp_path):
+    state = mocker.patch("colab_cli.common.state")
+    state.store = create_autospec(StateStore, instance=True)
+    state.store.is_attached_endpoint.return_value = False
+    state.settings_store.path = str(tmp_path / "settings.json")
+    return state
+
+
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_auth(mock_state, mock_runtime_class, mock_session):
+def test_cli_auth(mock_runtime_class, mock_state, mock_session):
     mock_state.get_session.return_value = mock_session
     mock_state.resolve_session.return_value = "test-session"
 
@@ -70,8 +78,7 @@ def test_cli_auth(mock_state, mock_runtime_class, mock_session):
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_install(mock_state, mock_runtime_class, mock_session):
+def test_cli_install(mock_runtime_class, mock_state, mock_session):
     mock_state.get_session.return_value = mock_session
     mock_state.resolve_session.return_value = "test-session"
 
@@ -94,8 +101,7 @@ def test_cli_install(mock_state, mock_runtime_class, mock_session):
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_drivemount(mock_state, mock_runtime_class, mock_session):
+def test_cli_drivemount(mock_runtime_class, mock_state, mock_session):
     mock_state.get_session.return_value = mock_session
     mock_state.resolve_session.return_value = "test-session"
 
@@ -120,8 +126,7 @@ def test_cli_drivemount(mock_state, mock_runtime_class, mock_session):
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_auth_uses_long_timeout(mock_state, mock_runtime_class, mock_session):
+def test_cli_auth_uses_long_timeout(mock_runtime_class, mock_state, mock_session):
     """`colab auth` walks the user through a paste-the-code flow that
     routinely takes >10s, so it must pass a generous timeout to
     runtime.execute_code or the call will TimeoutError mid-flow."""
@@ -194,9 +199,8 @@ def _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_reports_400_without_raw_html(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     """The multi-account 400 must not echo HTML or re-prompt for consent."""
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
@@ -227,9 +231,8 @@ def test_drivefs_hook_reports_400_without_raw_html(
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_does_not_prompt_when_auth_is_not_the_cause(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     """A refusal without an auth URL must not claim Drive authorization is needed."""
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
@@ -250,9 +253,8 @@ def test_drivefs_hook_does_not_prompt_when_auth_is_not_the_cause(
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_reports_token_request_failure(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
     mock_creds.return_value.request.side_effect = [
@@ -270,9 +272,8 @@ def test_drivefs_hook_reports_token_request_failure(
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_replies_after_successful_propagation(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
     mock_creds.return_value.request.side_effect = [
