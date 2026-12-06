@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
 2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
@@ -123,9 +124,8 @@ How each provider supplies the scopes:
 
 ### 2. Package Installation (`colab install`)
 
--   **Action**: Execute `pip` on the VM.
--   **Code**: `python import sys, subprocess
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "..."])`
+-   **Action**: Execute `uv pip install --system` (falling back to `pip`) on the VM.
+-   **Code**: Embeds package arguments safely via `repr()` so PEP 508 environment markers containing quotes execute cleanly, and exits non-zero when remote installation raises an exception.
 -   **Requirements File**: Upload `requirements.txt` if provided with `-r` and
     then run `pip install -r`.
 
@@ -134,14 +134,15 @@ How each provider supplies the scopes:
 -   **Action**: Execute `drive.mount()` and transparently proxy Colab's
     proprietary credential propagation flow.
 -   **Code**: `python from google.colab import drive
-    drive.mount('/content/drive')`
+    drive.mount('/content/drive')` (mount path embedded via `repr()`).
 -   **Handling**: Because `drivefs` enforces the ephemeral side-channel
     propagation (`colab_request` over websocket), the CLI intercepts these
     messages using `ColabRuntime.colab_request_hook`. When intercepted, the CLI
     automatically interacts with the Colab backend
     (`/tun/m/credentials-propagation/`), prompts the user with the Google OAuth
-    consent URL if needed, and dispatches the required `colab_reply` message to
-    the `stdin` channel to unlock the kernel thread. The consent URL is also
+    consent URL if needed, verifies both HTTP 200 and `"success": true` on the
+    final propagation response, and dispatches the required `colab_reply` message
+    to the `stdin` channel to unlock the kernel thread. The consent URL is also
     passed to `webbrowser.open` (see `utils.open_url_in_browser`); when no
     browser opener is available (SSH, containers, CI) the URL stays on screen
     and the flow continues to wait for the user, unchanged.
@@ -156,10 +157,11 @@ How each provider supplies the scopes:
     account reported by `colab whoami`; approving with another account fails
     with HTTP 400 even though the consent itself succeeded. A private window
     only helps if it is already signed in to that account.
--   **Failure reporting**: errors from the propagation endpoint never echo the
-    raw response body (often HTML). The CLI prints the status, points at
-    `colab whoami`, logs the body to the history file, and answers the waiting
-    kernel request so `drivemount` exits instead of hanging until its timeout.
+-   **Failure reporting**: errors from the propagation endpoint (including HTTP
+    200 payloads where `"success"` is not true) never echo the raw response body
+    (often HTML). The CLI prints the status, points at `colab whoami`, logs the
+    body to the history file, and answers the waiting kernel request so
+    `drivemount` exits non-zero instead of hanging until its timeout.
 
 ### 4. Logging and Notebook Capture (`colab log`)
 

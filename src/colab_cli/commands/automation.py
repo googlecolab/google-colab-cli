@@ -21,6 +21,7 @@ import typer
 from rich.console import Console
 from typing_extensions import Annotated
 
+from colab_cli.commands.execution import _exit_code_from_outputs
 from colab_cli.runtime import ColabRuntime
 from colab_cli.contents import ContentsClient
 from colab_cli.auth import get_credentials
@@ -216,7 +217,8 @@ def run_automation(
                 files={"file_id": (None, "empty.ipynb")},
             )
             status = get_status_code(resp)
-            if status == 200:
+            data = _parse_propagation_response(resp)
+            if status == 200 and data.get("success"):
                 typer.echo("[colab] Credentials propagated. Resuming mount...")
                 state.history.log_event(s.name, "drive_auth_success", {})
             else:
@@ -225,7 +227,7 @@ def run_automation(
                     s.name,
                     status,
                     resp.text,
-                    _parse_propagation_response(resp),
+                    data,
                 )
             _send_colab_reply(wsclient, deserialize_msg, msg_id)
             return True
@@ -273,6 +275,10 @@ def run_automation(
         state.store.add(s)
         runtime.stop()
 
+    exit_code = _exit_code_from_outputs(outputs)
+    if exit_code != 0:
+        raise typer.Exit(code=exit_code)
+
 
 def auth(
     session: Annotated[
@@ -304,7 +310,7 @@ def drivemount(
     from colab_cli.common import state
 
     name = state.resolve_session(session)
-    code = f"from google.colab import drive\ndrive.mount('{path}')"
+    code = f"from google.colab import drive\ndrive.mount({path!r})"
     typer.echo(f"[colab] Mounting Google Drive to '{path}' on {name}...")
     run_automation(
         name,
@@ -347,15 +353,14 @@ def install(
     if packages:
         commands.extend(packages)
 
-    cmd_str = ", ".join(f"'{c}'" for c in commands)
     code = f"""
 import subprocess, sys
 def install():
-    packages = [{cmd_str}]
+    packages = {commands!r}
     try:
         subprocess.check_call(['uv', 'pip', 'install', '--system'] + packages)
         print('Installation Complete (via uv)!')
-    except:
+    except Exception:
         subprocess.check_call([sys.executable, '-m', 'pip', 'install'] + packages)
         print('Installation Complete (via pip)!')
 install()
