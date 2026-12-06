@@ -316,6 +316,26 @@ def test_cli_new_high_mem(mock_client, mock_store):
     assert added_state.machine_shape == "HIGH_RAM"
 
 
+@pytest.mark.parametrize("gpu", ["L4", "G4", "H100"])
+def test_cli_new_high_mem_ignored_for_single_shape_gpus(mock_client, mock_store, gpu):
+    mock_res = MagicMock()
+    mock_res.__class__ = PostAssignmentResponse
+    mock_res.runtime_proxy_info.token = "t1"
+    mock_res.runtime_proxy_info.url = "u1"
+    mock_res.endpoint = "e1"
+    mock_client.assign.return_value = mock_res
+
+    result = runner.invoke(app, ["new", "-s", "ss-sess", "--gpu", gpu, "--high-mem"])
+    assert result.exit_code == 0
+
+    mock_client.assign.assert_called_once()
+    _, kwargs = mock_client.assign.call_args
+    from colab_cli.client import Shape
+
+    assert kwargs["shape"] == Shape.STANDARD
+    assert "--high-mem ignored" in result.stderr
+
+
 def test_cli_session_resolution(mock_store, mock_common_state):
     mock_session_state = MagicMock()
     mock_session_state.name = "unique-session"

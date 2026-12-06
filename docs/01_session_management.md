@@ -56,7 +56,7 @@ Defines the RAM profile for runtimes that support a choice (CPU, T4, A100, etc.)
 - `STANDARD` (default): omit the `shape` query param on assign.
 - `HIGH_RAM`: send `shape=hm` on assign (requires Colab Pro/Pro+ entitlement).
 
-Accelerators with only one shape (L4, v5e1, v6e1) ignore `--high-mem`.
+Accelerators with only one shape (L4, G4, H100, v5e1, v6e1) ignore `--high-mem`.
 
 ### 4. CLI Mapping
 The CLI maps user flags to these backend parameters:

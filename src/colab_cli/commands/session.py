@@ -205,7 +205,8 @@ def new(
             help=(
                 "Request a high-RAM machine shape (CPU, T4, A100, etc.). "
                 "Requires Colab Pro or Pro+ entitlement. Ignored for "
-                "accelerators that only offer a single shape (L4, v5e1, v6e1)."
+                "accelerators that only offer a single shape "
+                "(L4, G4, H100, v5e1, v6e1)."
             ),
         ),
     ] = False,

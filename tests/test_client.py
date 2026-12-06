@@ -482,6 +482,8 @@ def test_client_assign_url_omits_shape_for_standard(client, mock_session, shape)
         (Accelerator.A100, True, Shape.HIGH_RAM),
         (Accelerator.NONE, True, Shape.HIGH_RAM),
         (Accelerator.L4, True, Shape.STANDARD),
+        (Accelerator.G4, True, Shape.STANDARD),
+        (Accelerator.H100, True, Shape.STANDARD),
         (Accelerator.V5E1, True, Shape.STANDARD),
         (Accelerator.V6E1, True, Shape.STANDARD),
         (Accelerator.T4, False, Shape.STANDARD),

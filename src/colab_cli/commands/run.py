@@ -192,7 +192,7 @@ def run_command(
             "--high-mem",
             help=(
                 "Request a high-RAM machine shape. Requires Colab Pro or Pro+ "
-                "entitlement. Ignored for L4 and TPU accelerators."
+                "entitlement. Ignored for L4, G4, H100, and TPU accelerators."
             ),
         ),
     ] = False,

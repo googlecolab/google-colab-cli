@@ -93,9 +93,16 @@ class Shape(int, Enum):
 
 
 # Accelerators that only exist in a single (high-memory) shape; the assign
-# endpoint ignores shape=hm for these (colab-vscode forces STANDARD).
+# endpoint rejects shape=hm with HTTP 400 for G4/H100 and ignores it for
+# L4/TPUs (colab-vscode forces STANDARD).
 HIGH_MEM_ONLY_ACCELERATORS = frozenset(
-    {Accelerator.L4, Accelerator.V5E1, Accelerator.V6E1}
+    {
+        Accelerator.L4,
+        Accelerator.G4,
+        Accelerator.H100,
+        Accelerator.V5E1,
+        Accelerator.V6E1,
+    }
 )
 
 
