@@ -315,3 +315,27 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     out = capsys.readouterr().out
     assert url in out
     assert "Opened the authorization page" not in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["install", "-s", "test-session", "pandas"],
+        ["auth", "-s", "test-session"],
+    ],
+)
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_non_drivemount_automation_does_not_attach_drivefs_hook(
+    mock_state, mock_runtime_class, mock_session, argv
+):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.colab_request_hook = None
+    mock_runtime.execute_code.return_value = [{"text": "ok"}]
+
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 0
+    assert mock_runtime.colab_request_hook is None
