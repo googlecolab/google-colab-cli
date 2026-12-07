@@ -241,6 +241,7 @@ class Client:
         logger=None,
         use_public_api: bool = False,
         settings_store=None,
+        quota_project: Optional[str] = None,
     ):
         self.colab_domain = env.domain
         self.colab_api_domain = env.api
@@ -249,6 +250,7 @@ class Client:
         self.logger = logger or logging.getLogger(__name__)
         self.use_public_api = use_public_api
         self.settings_store = settings_store
+        self.quota_project = quota_project
 
     def _auth_error_hint(self, endpoint: str, status_code: int) -> str:
         if status_code not in (401, 403) or self.settings_store is None:
@@ -292,6 +294,10 @@ class Client:
         request_headers[COLAB_CLIENT_AGENT_HEADER["key"]] = COLAB_CLIENT_AGENT_HEADER[
             "value"
         ]
+        if self.quota_project and not any(
+            k.lower() == "x-goog-user-project" for k in request_headers
+        ):
+            request_headers["x-goog-user-project"] = self.quota_project
 
         # Slow allocations may outlive AuthorizedSession's default read timeout.
         if "timeout" not in kwargs:

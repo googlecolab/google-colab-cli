@@ -40,6 +40,40 @@ def test_get_credentials_adc_success(mocker):
     assert res == mock_session_cls.return_value
 
 
+def test_get_credentials_applies_quota_project(mocker):
+    mock_creds = MagicMock()
+    mock_creds.requires_scopes = False
+    scoped_creds = MagicMock()
+    mock_creds.with_quota_project.return_value = scoped_creds
+    mocker.patch("google.auth.default", return_value=(mock_creds, None))
+    mock_session_cls = mocker.patch("colab_cli.auth.requests.AuthorizedSession")
+
+    res = get_credentials(
+        provider=AuthProvider.ADC, quota_project="colab-cli-public-api-project"
+    )
+
+    mock_creds.with_quota_project.assert_called_once_with(
+        "colab-cli-public-api-project"
+    )
+    mock_session_cls.assert_called_once_with(scoped_creds)
+    assert res == mock_session_cls.return_value
+
+
+def test_get_credentials_tolerates_with_quota_project_error(mocker):
+    mock_creds = MagicMock()
+    mock_creds.requires_scopes = False
+    mock_creds.with_quota_project.side_effect = NotImplementedError()
+    mocker.patch("google.auth.default", return_value=(mock_creds, None))
+    mock_session_cls = mocker.patch("colab_cli.auth.requests.AuthorizedSession")
+
+    res = get_credentials(
+        provider=AuthProvider.ADC, quota_project="colab-cli-public-api-project"
+    )
+
+    mock_session_cls.assert_called_once_with(mock_creds)
+    assert res == mock_session_cls.return_value
+
+
 def test_get_credentials_adc_default_error_prints_gcloud_and_exits(mocker, capsys):
     """If google.auth.default() raises DefaultCredentialsError (e.g. no ADC
     configured on a non-GCE host), print the scoped `gcloud auth

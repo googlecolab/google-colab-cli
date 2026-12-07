@@ -146,3 +146,22 @@ def test_state_client_use_public_api_precedence(
     mocker.patch("colab_cli.common.get_credentials", return_value=MagicMock())
 
     assert st.client.use_public_api is expected
+
+
+def test_state_client_applies_saved_quota_project(tmp_path, mocker):
+    from colab_cli.state import Settings, SettingsStore
+
+    st = State()
+    st._settings_store = SettingsStore(str(tmp_path / "settings.json"))
+    st._settings_store.save(Settings(quota_project="colab-cli-public-api-project"))
+    mock_get_creds = mocker.patch(
+        "colab_cli.common.get_credentials", return_value=MagicMock()
+    )
+
+    client = st.client
+
+    assert client.quota_project == "colab-cli-public-api-project"
+    assert (
+        mock_get_creds.call_args.kwargs["quota_project"]
+        == "colab-cli-public-api-project"
+    )

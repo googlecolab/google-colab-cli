@@ -79,19 +79,23 @@ class State:
     @property
     def client(self):
         if self._client is None:
+            settings = self.settings_store.load()
             creds = get_credentials(
-                self.client_oauth_config, provider=self.auth_provider
+                self.client_oauth_config,
+                provider=self.auth_provider,
+                quota_project=settings.quota_project,
             )
             use_public = (
                 self.use_public_api
                 if self.use_public_api is not None
-                else self.settings_store.load().use_public_api
+                else settings.use_public_api
             )
             self._client = Client(
                 Prod(),
                 creds,
                 use_public_api=use_public,
                 settings_store=self.settings_store,
+                quota_project=settings.quota_project,
             )
         return self._client
 

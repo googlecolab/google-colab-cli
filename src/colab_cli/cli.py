@@ -127,6 +127,7 @@ def callback(
         "url",
         "whoami",
         "test-public-api",
+        "init-gcp-project-for-public-api",
         "readme",
         "README",
         "skill",

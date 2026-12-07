@@ -550,7 +550,7 @@ def _extract_command_names(help_output: str) -> list[str]:
     """
     lines = click.unstyle(help_output).splitlines()
     in_commands = False
-    names = []
+    rows = []
     for line in lines:
         if "Commands" in line and ("─" in line or "-" in line):
             in_commands = True
@@ -559,14 +559,14 @@ def _extract_command_names(help_output: str) -> list[str]:
             stripped = line.strip()
             if stripped.startswith("╰") or stripped.startswith("`"):
                 break
-            # Lines look like:  "│ help        Show help for a command. │"
-            # Strip the rich box characters.
-            inner = stripped.strip("│").strip()
-            if not inner:
+            inner = stripped.strip("│")
+            if not inner.strip():
                 continue
-            tok = inner.split()[0]
-            names.append(tok)
-    return names
+            rows.append((len(inner) - len(inner.lstrip()), inner.split()[0]))
+    if not rows:
+        return []
+    cmd_indent = min(indent for indent, _ in rows)
+    return [tok for indent, tok in rows if indent == cmd_indent]
 
 
 def test_cli_help_commands_sorted_alphabetically():

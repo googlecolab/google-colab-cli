@@ -56,6 +56,13 @@ PUBLIC_SCOPES = [
     "https://www.googleapis.com/auth/drive.file",
 ]
 
+ADC_SCOPES = (
+    "openid",
+    "https://www.googleapis.com/auth/cloud-platform",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/colaboratory",
+)
+
 
 KEYRING_SERVICE_NAME = "google-colab-cli"
 KEYRING_USERNAME = "oauth_token"
@@ -455,10 +462,7 @@ def _get_adc_credentials() -> Credentials:
         typer.echo(
             "No valid default credentials found. To authenticate, run:\n\n"
             "  gcloud auth application-default login \\\n"
-            "      --scopes=openid,"
-            "https://www.googleapis.com/auth/cloud-platform,"
-            "https://www.googleapis.com/auth/userinfo.email,"
-            "https://www.googleapis.com/auth/colaboratory\n",
+            f"      --scopes={','.join(ADC_SCOPES)}\n",
             err=True,
         )
         sys.exit(1)
@@ -476,6 +480,7 @@ def _get_adc_credentials() -> Credentials:
 def get_credentials(
     config_path: Optional[str] = None,
     provider: AuthProvider = AuthProvider.OAUTH2,
+    quota_project: Optional[str] = None,
 ) -> requests.AuthorizedSession:
     """Unified entry point for retrieving an authorized session.
 
@@ -483,6 +488,8 @@ def get_credentials(
       config_path: Path to the OAuth2 client config JSON. Only consulted when
         ``provider`` is ``OAUTH2``.
       provider: Which authentication strategy to use.
+      quota_project: Optional GCP project ID to attach as the quota project on
+        credentials that support ``with_quota_project``.
     """
     if provider == AuthProvider.OAUTH2:
         if not config_path:
@@ -492,5 +499,11 @@ def get_credentials(
         creds = _get_adc_credentials()
     else:
         raise ValueError(f"Unknown auth provider: {provider!r}")
+
+    if quota_project and hasattr(creds, "with_quota_project"):
+        try:
+            creds = creds.with_quota_project(quota_project)
+        except Exception as e:
+            logger.debug(f"Could not set quota project on credentials: {e}")
 
     return requests.AuthorizedSession(creds)
