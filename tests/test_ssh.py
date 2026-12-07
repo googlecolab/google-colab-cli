@@ -705,3 +705,10 @@ def test_kill_stale_sshd_body(mock_common_state, mocker):
     rtCls.assert_called_once_with(sess.url, sess.token, kernel_id="k123")
     mockRt.execute_code.assert_called_once()
     mockRt.stop.assert_called_once()
+
+
+def test_ssh_base_args_disables_control_multiplexing():
+    argv = ssh_module._ssh_base_args("proxy-cmd", None)
+    pairs = list(zip(argv, argv[1:]))
+    assert ("-o", "ControlMaster=no") in pairs
+    assert ("-o", "ControlPath=none") in pairs
