@@ -31,6 +31,7 @@ from colab_cli.client import (
     resolve_assign_shape,
     shape_display_label,
 )
+from colab_cli.history import SESSION_CREATED, SESSION_TERMINATED, USER_REQUESTED
 from colab_cli.utils import get_status_code
 from colab_cli.state import SessionState
 from colab_cli.runtime import ColabRuntime
@@ -261,7 +262,7 @@ def new(
     state.store.add(s)
     state.history.log_event(
         name,
-        "session_created",
+        SESSION_CREATED,
         {
             "endpoint": endpoint,
             "variant": variant.value,
@@ -388,7 +389,7 @@ def _stopOne(name: str, s: SessionState) -> None:
         pass
     state.client.unassign(s.endpoint)
     state.store.remove(name)
-    state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
+    state.history.log_event(name, SESSION_TERMINATED, {"reason": USER_REQUESTED})
 
 
 def stop(
@@ -433,10 +434,16 @@ def stop(
 
     typer.echo(f"[colab] Stopping session '{name}'...")
     state.client.unassign(match.endpoint)
+    removed = False
     for local_name, local_s in state.store.list().items():
         if local_s.endpoint == match.endpoint:
             state.store.remove(local_name)
-    state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
+            state.history.log_event(
+                local_name, SESSION_TERMINATED, {"reason": USER_REQUESTED}
+            )
+            removed = True
+    if not removed:
+        state.history.log_event(name, SESSION_TERMINATED, {"reason": USER_REQUESTED})
     typer.echo("[colab] Session terminated.")
 
 

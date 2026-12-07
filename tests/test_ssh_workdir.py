@@ -68,10 +68,10 @@ def test_interactive_ssh_builds_args(mocker, identity):
 
     joined = " ".join(args)
     if identity:
-        assert "-i" in args  # outer ssh identity
+        assert any(a.startswith("IdentityFile=") for a in args)
         assert "--identity" in joined  # inner proxy-mode identity
     else:
-        assert "-i" not in args
+        assert not any(a.startswith("IdentityFile=") for a in args)
         assert "--identity" not in joined
 
 
@@ -90,5 +90,6 @@ def test_ssh_base_args_strips_pub_when_sibling_private_key_exists(
         priv.write_text("(private key)")
 
     args = ssh_module._ssh_base_args("proxy", str(pub))
-    idx = args.index("-i")
-    assert args[idx + 1] == str(priv if priv_exists else pub)
+    expected = priv if priv_exists else pub
+    assert "-i" not in args
+    assert f'IdentityFile="{expected}"' in args
