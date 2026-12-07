@@ -50,7 +50,17 @@ class ContentsClient:
         if get_status_code(response) == 404:
             raise FileNotFoundError(f"File or directory not found: {path}")
 
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as e:
+            status = get_status_code(response)
+            reason = getattr(response, "reason", None)
+            detail = f" {reason}" if isinstance(reason, str) and reason else ""
+            raise requests.HTTPError(
+                f"HTTP {status}{detail} for {method} {path}",
+                request=e.request,
+                response=e.response,
+            ) from None
 
         # DELETE doesn't return JSON
         if method == "DELETE":
