@@ -43,9 +43,18 @@ class ContentsClient:
         if params:
             req_params.update(params)
 
-        response = requests.request(
-            method, url, params=req_params, json=json_data, timeout=REQUEST_TIMEOUT
-        )
+        try:
+            response = requests.request(
+                method, url, params=req_params, json=json_data, timeout=REQUEST_TIMEOUT
+            )
+        except requests.RequestException as e:
+            msg = f"Request failed ({type(e).__name__}) for {method} {path}"
+            try:
+                raise type(e)(msg, request=e.request, response=e.response) from None
+            except TypeError:
+                raise requests.RequestException(
+                    msg, request=e.request, response=e.response
+                ) from None
 
         if get_status_code(response) == 404:
             raise FileNotFoundError(f"File or directory not found: {path}")
