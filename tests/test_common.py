@@ -161,7 +161,4 @@ def test_state_client_applies_saved_quota_project(tmp_path, mocker):
     client = st.client
 
     assert client.quota_project == "colab-cli-public-api-project"
-    assert (
-        mock_get_creds.call_args.kwargs["quota_project"]
-        == "colab-cli-public-api-project"
-    )
+    assert "quota_project" not in mock_get_creds.call_args.kwargs

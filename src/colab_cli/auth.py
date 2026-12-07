@@ -268,7 +268,18 @@ def clear_oauth_token() -> bool:
 # (`764086051850-...`), which is also the client shipped in
 # `colab_cli/oauth_config.json`; reusing another client id with this redirect
 # yields `redirect_uri_mismatch`.
+BUNDLED_OAUTH_CLIENT_ID = (
+    "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com"
+)
 REMOTE_REDIRECT_URI = "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
+
+
+def _extract_client_id(client_config: dict) -> Optional[str]:
+    for key in ("installed", "web"):
+        section = client_config.get(key)
+        if isinstance(section, dict) and isinstance(section.get("client_id"), str):
+            return section["client_id"]
+    return None
 
 
 def _run_remote_flow(client_config: dict) -> Credentials:
@@ -279,6 +290,15 @@ def _run_remote_flow(client_config: dict) -> Credentials:
     code for credentials. See ``REMOTE_REDIRECT_URI`` for why this is preferred
     over a localhost server or the blocked OOB flow.
     """
+    client_id = _extract_client_id(client_config)
+    if client_id and client_id != BUNDLED_OAUTH_CLIENT_ID:
+        logger.warning(
+            "Starting remote OAuth flow with non-bundled client_id %r; %s is "
+            "registered only to the bundled Google Cloud SDK client, so Google "
+            "will reject authorization with redirect_uri_mismatch.",
+            client_id,
+            REMOTE_REDIRECT_URI,
+        )
     flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
     flow.redirect_uri = REMOTE_REDIRECT_URI
     auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")
@@ -305,6 +325,24 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
     if os.path.exists(config_path):
         with open(config_path, "r") as f:
             client_config = json.load(f)
+        client_id = (
+            _extract_client_id(client_config)
+            if isinstance(client_config, dict)
+            else None
+        )
+        if client_id and client_id != BUNDLED_OAUTH_CLIENT_ID:
+            logger.warning(
+                "Loaded non-bundled OAuth client config from %s (client_id=%r). "
+                "Against colaboratory.googleapis.com, ensure the API is enabled on "
+                "this client's GCP project (or set Settings.quota_project to a "
+                "project where you hold serviceusage.services.use); note that "
+                "PUBLIC_SCOPES also requests scopes beyond colaboratory "
+                "(cloud-platform, drive.file), and interactive re-authorization "
+                "uses %s which requires the bundled Cloud SDK client.",
+                config_path,
+                client_id,
+                REMOTE_REDIRECT_URI,
+            )
     else:
         # Last resort: try inlined config
         try:
@@ -480,7 +518,6 @@ def _get_adc_credentials() -> Credentials:
 def get_credentials(
     config_path: Optional[str] = None,
     provider: AuthProvider = AuthProvider.OAUTH2,
-    quota_project: Optional[str] = None,
 ) -> requests.AuthorizedSession:
     """Unified entry point for retrieving an authorized session.
 
@@ -488,8 +525,6 @@ def get_credentials(
       config_path: Path to the OAuth2 client config JSON. Only consulted when
         ``provider`` is ``OAUTH2``.
       provider: Which authentication strategy to use.
-      quota_project: Optional GCP project ID to attach as the quota project on
-        credentials that support ``with_quota_project``.
     """
     if provider == AuthProvider.OAUTH2:
         if not config_path:
@@ -499,11 +534,5 @@ def get_credentials(
         creds = _get_adc_credentials()
     else:
         raise ValueError(f"Unknown auth provider: {provider!r}")
-
-    if quota_project and hasattr(creds, "with_quota_project"):
-        try:
-            creds = creds.with_quota_project(quota_project)
-        except Exception as e:
-            logger.debug(f"Could not set quota project on credentials: {e}")
 
     return requests.AuthorizedSession(creds)

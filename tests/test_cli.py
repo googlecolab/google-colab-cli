@@ -936,11 +936,20 @@ def test_cli_test_public_api_hidden_and_reports_status(mock_common_state):
     sub_help = runner.invoke(app, ["test-public-api", "--help"])
     assert sub_help.exit_code == 0
 
+    mock_common_state.settings_store.load.return_value = Settings(
+        quota_project="my-gcp-proj"
+    )
     mock_common_state.client.check_api_access.return_value = (False, True)
     res = runner.invoke(app, ["test-public-api"])
     assert res.exit_code == 0
+    assert "my-gcp-proj" in res.output
     assert "Public API" in res.output
     assert "Tunnel API" in res.output
+
+    mock_common_state.settings_store.load.return_value = Settings()
+    res_unset = runner.invoke(app, ["test-public-api"])
+    assert res_unset.exit_code == 0
+    assert "<none>" in res_unset.output
 
 
 def test_cli_logout_removes_token(mock_common_state, mock_store, mocker):

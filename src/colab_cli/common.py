@@ -83,7 +83,6 @@ class State:
             creds = get_credentials(
                 self.client_oauth_config,
                 provider=self.auth_provider,
-                quota_project=settings.quota_project,
             )
             use_public = (
                 self.use_public_api

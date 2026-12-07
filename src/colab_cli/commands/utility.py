@@ -293,7 +293,10 @@ def whoami():
     audience = info.get("audience") or info.get("aud") or "<none>"
     scopes = (info.get("scope") or "").split()
 
+    quota_project = state.settings_store.load().quota_project or "<none>"
+
     typer.echo(f"Auth provider: {provider.value}")
+    typer.echo(f"Quota project: {quota_project}")
     typer.echo(f"Email:         {email}")
     typer.echo(f"Audience:      {audience}")
     typer.echo(f"Expires in:    {expires_str}")
@@ -403,70 +406,122 @@ def _run_gcloud_step(cmd: list[str]) -> None:
 
 
 def init_gcp_project_for_public_api(
+    project_name: Annotated[
+        Optional[str],
+        typer.Argument(
+            metavar="PROJECT_NAME",
+            help=(
+                "GCP project ID to configure as the Colab Public API quota "
+                "project. When gcloud is unavailable, passing this saves an "
+                "existing project directly."
+            ),
+        ),
+    ] = None,
     project: Annotated[
-        str,
+        Optional[str],
         typer.Option(
             "--project",
             help="GCP project ID to create or reuse as the Colab Public API quota project.",
         ),
-    ] = DEFAULT_PUBLIC_API_PROJECT,
+    ] = None,
 ):
-    """Initialize a GCP project and ADC quota project for the Colab Public API."""
+    """Initialize a GCP project and quota project for the Colab Public API."""
     import shutil
     import subprocess
 
     from colab_cli.auth import ADC_SCOPES
     from colab_cli.common import state
 
-    gcloud = shutil.which("gcloud")
-    if not gcloud:
+    if project_name is not None:
+        project_name = project_name.strip()
+        if not project_name:
+            typer.echo("[colab] Project name must not be empty.", err=True)
+            raise typer.Exit(code=2)
+    if project is not None:
+        project = project.strip()
+        if not project:
+            typer.echo("[colab] --project must not be empty.", err=True)
+            raise typer.Exit(code=2)
+    if project_name and project and project_name != project:
         typer.echo(
-            "[colab] 'gcloud' CLI not found on PATH. Install Google Cloud SDK and retry.",
+            f"[colab] Conflicting project names: '{project_name}' and '--project {project}'.",
             err=True,
         )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=2)
 
-    scopes_arg = f"--scopes={','.join(ADC_SCOPES)}"
-    _run_gcloud_step([gcloud, "auth", "application-default", "login", scopes_arg])
+    explicit_project = project_name or project
+    target_project = explicit_project or DEFAULT_PUBLIC_API_PROJECT
 
-    describe = subprocess.run(
-        [gcloud, "projects", "describe", project],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    )
-    if describe.returncode == 0:
-        typer.echo(f"[colab] Project '{project}' already exists; skipping creation.")
+    gcloud = shutil.which("gcloud")
+    if not gcloud:
+        if not explicit_project:
+            typer.echo(
+                "[colab] 'gcloud' CLI not found on PATH.\n\n"
+                "To set up a GCP quota project manually (no billing account required):\n"
+                "  1. Create or pick a project at:\n"
+                "     https://console.cloud.google.com/projectcreate\n"
+                f"  2. Enable the Colab API ({COLAB_PUBLIC_API_SERVICE}) on that project:\n"
+                f"     https://console.cloud.google.com/apis/library/{COLAB_PUBLIC_API_SERVICE}\n"
+                "  3. Save the project and verify access with:\n"
+                "     colab init-gcp-project-for-public-api <PROJECT_NAME>\n\n"
+                "Or install Google Cloud SDK and re-run without arguments to automate setup.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        typer.echo(
+            f"[colab] 'gcloud' CLI not found on PATH; skipping automated setup and "
+            f"assuming '{target_project}' already has {COLAB_PUBLIC_API_SERVICE} enabled."
+        )
     else:
-        _run_gcloud_step([gcloud, "projects", "create", project])
+        scopes_arg = f"--scopes={','.join(ADC_SCOPES)}"
+        _run_gcloud_step([gcloud, "auth", "application-default", "login", scopes_arg])
 
-    _run_gcloud_step(
-        [
-            gcloud,
-            "services",
-            "enable",
-            COLAB_PUBLIC_API_SERVICE,
-            f"--project={project}",
-        ]
-    )
-    _run_gcloud_step(
-        [gcloud, "auth", "application-default", "set-quota-project", project]
-    )
-    _run_gcloud_step(
-        [
-            gcloud,
-            "auth",
-            "application-default",
-            "login",
-            scopes_arg,
-            f"--billing-project={project}",
-        ]
-    )
+        describe = subprocess.run(
+            [gcloud, "projects", "describe", target_project],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if describe.returncode == 0:
+            typer.echo(
+                f"[colab] Project '{target_project}' already exists; skipping creation."
+            )
+        else:
+            _run_gcloud_step([gcloud, "projects", "create", target_project])
+
+        _run_gcloud_step(
+            [
+                gcloud,
+                "services",
+                "enable",
+                COLAB_PUBLIC_API_SERVICE,
+                f"--project={target_project}",
+            ]
+        )
+        _run_gcloud_step(
+            [
+                gcloud,
+                "auth",
+                "application-default",
+                "set-quota-project",
+                target_project,
+            ]
+        )
+        _run_gcloud_step(
+            [
+                gcloud,
+                "auth",
+                "application-default",
+                "login",
+                scopes_arg,
+                f"--billing-project={target_project}",
+            ]
+        )
 
     settings = state.settings_store.load()
-    settings.quota_project = project
+    settings.quota_project = target_project
     state.settings_store.save(settings)
     state._client = None
-    typer.echo(f"[colab] Saved quota project '{project}' to settings.")
+    typer.echo(f"[colab] Saved quota project '{target_project}' to settings.")
 
     whoami()
     test_public_api()
@@ -476,7 +531,9 @@ def test_public_api():
     """Probe and cache whether active credentials can access the Public and Tunnel APIs."""
     from colab_cli.common import state
 
+    quota_project = state.settings_store.load().quota_project or "<none>"
     pub_ok, tun_ok = state.client.check_api_access()
+    typer.echo(f"Quota project (settings.json):            {quota_project}")
     typer.echo(
         f"Public API (colaboratory.googleapis.com): {'OK' if pub_ok else 'FAILED'}"
     )

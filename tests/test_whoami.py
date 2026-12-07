@@ -27,6 +27,7 @@ import pytest
 
 from colab_cli.cli import main
 from colab_cli.auth import AuthProvider
+from colab_cli.state import Settings
 
 
 # Unambiguously-fake placeholders so credential-scanner pre-commit hooks
@@ -55,6 +56,9 @@ def test_whoami_prints_human_readable_summary(mock_common_state, capsys):
     a labelled summary including email, the active auth provider, scopes
     (one per line), and an Expires line."""
     mock_common_state.auth_provider = AuthProvider.ADC
+    mock_common_state.settings_store.load.return_value = Settings(
+        quota_project="my-gcp-proj"
+    )
 
     fake_response = MagicMock()
     fake_response.status_code = 200
@@ -85,6 +89,8 @@ def test_whoami_prints_human_readable_summary(mock_common_state, capsys):
     out = capsys.readouterr().out
     assert "user@example.com" in out
     assert "adc" in out.lower()
+    assert "Quota project:" in out
+    assert "my-gcp-proj" in out
     assert "userinfo.email" in out
     assert "colaboratory" in out
     # Expiry should be rendered in a human form (minutes), not raw seconds.

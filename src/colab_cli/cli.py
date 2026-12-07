@@ -58,6 +58,19 @@ app = typer.Typer(
 @app.callback()
 def callback(
     ctx: typer.Context,
+    # Non-bundled OAuth client configs have several caveats with the Public API
+    # (colaboratory.googleapis.com):
+    # - `auth._run_remote_flow` hardcodes Google Cloud SDK's remote redirect URI
+    #   (`https://sdk.cloud.google.com/applicationdefaultauthcode.html`) with
+    #   `token_usage=remote`, which is registered only to the bundled client
+    #   (`764086051850-...`), so interactive authorization with any other client
+    #   ID fails with `redirect_uri_mismatch`.
+    # - Even when reusing a cached token, `auth.PUBLIC_SCOPES` requests extra
+    #   scopes beyond `colaboratory` (such as `cloud-platform` and `drive.file`),
+    #   which affect custom consent-screen setup / Testing-mode behavior, and
+    #   `colaboratory.googleapis.com` must be enabled on the client's GCP project
+    #   (or on `Settings.quota_project` if the caller has
+    #   `serviceusage.services.use`).
     client_oauth_config: Annotated[
         str,
         typer.Option(
