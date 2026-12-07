@@ -92,11 +92,9 @@ class Shape(int, Enum):
     HIGH_RAM = 1
 
 
-# Accelerators that only exist in a single (high-memory) shape; the assign
-# endpoint ignores shape=hm for these (colab-vscode forces STANDARD).
-HIGH_MEM_ONLY_ACCELERATORS = frozenset(
-    {Accelerator.L4, Accelerator.V5E1, Accelerator.V6E1}
-)
+# Accelerators that offer a distinct high-RAM shape (shape=hm) on /tun/m/assign;
+# all other accelerators only have a single shape and reject shape=hm with HTTP 400.
+HIGH_MEM_MACHINES = frozenset({Accelerator.NONE, Accelerator.T4, Accelerator.A100})
 
 
 def resolve_assign_shape(
@@ -109,7 +107,7 @@ def resolve_assign_shape(
     Returns ``Shape.HIGH_RAM`` when high memory was requested and the
     accelerator supports a choice; otherwise ``Shape.STANDARD``.
     """
-    if high_mem and accelerator not in HIGH_MEM_ONLY_ACCELERATORS:
+    if high_mem and (accelerator is None or accelerator in HIGH_MEM_MACHINES):
         return Shape.HIGH_RAM
     return Shape.STANDARD
 

@@ -23,7 +23,7 @@ from colab_cli.client import (
     Accelerator,
     Assignment,
     ColabRequestError,
-    HIGH_MEM_ONLY_ACCELERATORS,
+    HIGH_MEM_MACHINES,
     PostAssignmentResponse,
     Shape,
     TooManyAssignmentsError,
@@ -205,7 +205,8 @@ def new(
             help=(
                 "Request a high-RAM machine shape (CPU, T4, A100, etc.). "
                 "Requires Colab Pro or Pro+ entitlement. Ignored for "
-                "accelerators that only offer a single shape (L4, v5e1, v6e1)."
+                "accelerators that only offer a single shape "
+                "(G4, L4, H100, v5e1, v6e1)."
             ),
         ),
     ] = False,
@@ -216,7 +217,7 @@ def new(
     name = session or uuid.uuid4().hex[:6]
     variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
 
-    if high_mem and accelerator in HIGH_MEM_ONLY_ACCELERATORS:
+    if high_mem and accelerator not in HIGH_MEM_MACHINES:
         typer.echo(
             "[colab] --high-mem ignored: this accelerator only offers one "
             "machine shape.",

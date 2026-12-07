@@ -40,7 +40,7 @@ import typer
 from typing_extensions import Annotated
 
 from colab_cli.client import (
-    HIGH_MEM_ONLY_ACCELERATORS,
+    HIGH_MEM_MACHINES,
     PostAssignmentResponse,
 )
 from colab_cli.commands.execution import (
@@ -192,7 +192,8 @@ def run_command(
             "--high-mem",
             help=(
                 "Request a high-RAM machine shape. Requires Colab Pro or Pro+ "
-                "entitlement. Ignored for L4 and TPU accelerators."
+                "entitlement. Ignored for single-shape accelerators "
+                "(G4, L4, H100, v5e1, v6e1)."
             ),
         ),
     ] = False,
@@ -248,7 +249,7 @@ def run_command(
     name = session or f"run-{uuid.uuid4().hex[:6]}"
     variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
 
-    if high_mem and accelerator in HIGH_MEM_ONLY_ACCELERATORS:
+    if high_mem and accelerator not in HIGH_MEM_MACHINES:
         typer.echo(
             "[colab] --high-mem ignored: this accelerator only offers one "
             "machine shape.",

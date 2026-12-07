@@ -1,5 +1,7 @@
 ---
 log:
+2026-12-06: Inverted `HIGH_MEM_ONLY_ACCELERATORS` into the `HIGH_MEM_MACHINES` allowlist (`NONE`, `T4`, `A100`) so any other accelerator defaults to omitting `shape=hm`.
+2026-12-06: Added `G4` and `H100` to `HIGH_MEM_ONLY_ACCELERATORS` so `--high-mem` resolves to `Shape.STANDARD` (omitting `shape=hm`) and prints the ignored notice instead of triggering HTTP 400 from `/tun/m/assign`.
 2026-12-04: Changed global `--public-api/--no-public-api` CLI option in `cli.py` to `Optional[bool] = None` so `settings.json`'s `use_public_api` takes effect whenever the flag and `COLAB_CLI_PUBLIC_API` are omitted (instead of being overridden to `False`).
 2026-12-04: `colab stop` now rejects combining `-s/--session` with `--all` (printing an error to stderr and exiting with status 2 before syncing or unassigning sessions).
 2026-12-02: `colab stop -s <target>` now falls back to `list_assignments()` and matches by server endpoint when `<target>` is not found in local state, allowing orphaned (`[?]`) assignments to be stopped directly (discussion #309).
@@ -56,7 +58,7 @@ Defines the RAM profile for runtimes that support a choice (CPU, T4, A100, etc.)
 - `STANDARD` (default): omit the `shape` query param on assign.
 - `HIGH_RAM`: send `shape=hm` on assign (requires Colab Pro/Pro+ entitlement).
 
-Accelerators with only one shape (L4, v5e1, v6e1) ignore `--high-mem`.
+Accelerators with only one shape (G4, L4, H100, v5e1, v6e1) ignore `--high-mem`.
 
 ### 4. CLI Mapping
 The CLI maps user flags to these backend parameters:
