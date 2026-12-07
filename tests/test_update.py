@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from typer.testing import CliRunner
 
+from colab_cli import auto_update
 from colab_cli.cli import app
 from colab_cli.state import Settings, UpdateNotice
 
@@ -206,6 +207,26 @@ def test_pypi_upgrade_uses_pip_hint_windows(
         "You can run 'colab update --install' to upgrade in place." not in result.output
     )
     assert "Run 'pip install --upgrade google-colab-cli' to update." in result.output
+
+
+def test_pypi_upgrade_uses_uv_hint_windows(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\user\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe",
+    )
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert (
+        "You can run 'colab update --install' to upgrade in place." not in result.output
+    )
+    assert "Run 'uv tool install -U google-colab-cli' to update." in result.output
 
 
 def test_explicit_update_omits_disable_hint(app_version, fake_settings, mock_pypi):
@@ -514,6 +535,20 @@ def test_install_flag_runs_uv_tool_install(
     args, _ = run.call_args
     cmd = args[0]
     assert cmd == ["uv", "tool", "install", "-U", "google-colab-cli"]
+
+
+def test_self_install_runs_uv_tool_install_windows_separators(mocker):
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\user\AppData\Roaming\UV\Tools\google-colab-cli\Scripts\python.exe",
+    )
+    run = mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        return_value=mocker.Mock(returncode=0),
+    )
+
+    auto_update.self_install()
+    run.assert_called_once_with(["uv", "tool", "install", "-U", "google-colab-cli"])
 
 
 def test_install_flag_errors_on_unsupported_platform(

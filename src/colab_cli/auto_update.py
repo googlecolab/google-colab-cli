@@ -271,9 +271,14 @@ def announce_notices(
     typer.echo("")
 
 
+def _is_uv_tool_install() -> bool:
+    """Return True if sys.executable is inside a uv tools directory."""
+    return "/uv/tools/" in (sys.executable or "").replace("\\", "/").lower()
+
+
 def _get_install_command() -> str:
     """Return the recommended installation command based on the environment."""
-    if is_self_install_supported() and "/uv/tools/" in (sys.executable or ""):
+    if _is_uv_tool_install():
         return f"uv tool install -U {PYPI_PACKAGE_NAME}"
     return f"pip install --upgrade {PYPI_PACKAGE_NAME}"
 
@@ -382,7 +387,7 @@ def run_background_check() -> None:
 def self_install() -> None:
     """Upgrade the CLI in place, detecting uv vs pip."""
 
-    if "/uv/tools/" in sys.executable:
+    if _is_uv_tool_install():
         cmd = ["uv", "tool", "install", "-U", PYPI_PACKAGE_NAME]
     else:
         cmd = [sys.executable, "-m", "pip", "install", "-U", PYPI_PACKAGE_NAME]
