@@ -84,6 +84,7 @@ if [ "$command" = "python" ]; then
     exit 0
 fi
 if [ "$command" = "tool" ]; then
+    printf 'UV_TOOL_BIN_DIR=%s\nUV_PYTHON_BIN_DIR=%s\n' "${UV_TOOL_BIN_DIR:-unset}" "${UV_PYTHON_BIN_DIR:-unset}" >> "${FAKE_UV_ENV_LOG:-/dev/null}"
     if [ "${FAKE_UV_FAIL:-0}" = "1" ]; then
         printf 'fake uv tool install failure\n' >&2
         exit 1
@@ -135,11 +136,13 @@ new_case() {
     export COLAB_WIN_SKIP_WSL2_CHECK=1
     export COLAB_WIN_PYTHON="3.12"
     export FAKE_UV_LOG="$WORK/uv.log"
+    export FAKE_UV_ENV_LOG="$WORK/uv-env.log"
     export FAKE_UV_STATE="$WORK/uv.state"
     export FAKE_UV_FAIL=0
     export FAKE_COLAB_EXIT=0
     export FAKE_READ_STDIN=0
     : > "$FAKE_UV_LOG"
+    : > "$FAKE_UV_ENV_LOG"
 }
 
 run_colab_win() {
@@ -160,6 +163,8 @@ assert_equals "0" "$code" "install succeeds"
 assert_file "$CASE_DATA/$TOOL_SUFFIX" "install creates the tool binary"
 assert_contains "$output" "Using uv:" "install reuses the selected uv"
 assert_contains "$output" "Installed google-colab-cli" "install reports the package"
+assert_contains "$(cat "$FAKE_UV_ENV_LOG")" "UV_TOOL_BIN_DIR=$CASE_DATA/colab-cli-win/bin" "uv tool links stay inside the integration directory"
+assert_contains "$(cat "$FAKE_UV_ENV_LOG")" "UV_PYTHON_BIN_DIR=$CASE_DATA/colab-cli-win/bin" "uv python links stay inside the integration directory"
 assert_contains "$(run_colab_win install 2>&1)" "already installed" "second install is a no-op"
 
 printf '\nWSL uv bootstrap\n'

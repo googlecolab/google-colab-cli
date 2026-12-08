@@ -96,9 +96,17 @@ ensure_uv() {
         UV="$(find_uv)" || fail "Could not find uv after bootstrapping it."
     }
     export UV_PYTHON_INSTALL_DIR="$PYTHON_DIR"
+    export UV_PYTHON_BIN_DIR="$BIN_DIR"
     export UV_TOOL_DIR="$TOOL_DIR"
+    export UV_TOOL_BIN_DIR="$BIN_DIR"
     export UV_CACHE_DIR="$CACHE_DIR"
     say "Using uv: $UV ($("$UV" --version 2>/dev/null || echo 'version unknown'))"
+}
+
+verify_tool() {
+    if ! "$TOOL_BIN" version >/dev/null 2>&1; then
+        fail "The Google Colab CLI is installed but 'colab version' failed. Run 'colab --windows doctor' or retry 'colab --windows install'."
+    fi
 }
 
 install_environment() {
@@ -108,7 +116,8 @@ install_environment() {
     say "Installing $PACKAGE_SPEC from PyPI..."
     "$UV" tool install --force --python "$PYTHON_VERSION" "$PACKAGE_SPEC" || fail "Could not install $PACKAGE_SPEC."
     [ -x "$TOOL_BIN" ] || fail "The installer did not create $TOOL_BIN."
-    say "Installed $("$TOOL_BIN" version 2>/dev/null || echo "$PACKAGE_SPEC")"
+    verify_tool
+    say "Installed $("$TOOL_BIN" version 2>/dev/null | head -n 1)"
 }
 
 action_install() {
@@ -133,7 +142,8 @@ action_update() {
     say "Upgrading $PACKAGE_SPEC (previous: $previous)..."
     "$UV" tool install --force --python "$PYTHON_VERSION" "$PACKAGE_SPEC" || fail "Could not upgrade $PACKAGE_SPEC."
     [ -x "$TOOL_BIN" ] || fail "The upgrade did not create $TOOL_BIN."
-    say "Installed $("$TOOL_BIN" version 2>/dev/null || echo "$PACKAGE_SPEC")"
+    verify_tool
+    say "Installed $("$TOOL_BIN" version 2>/dev/null | head -n 1)"
 }
 
 action_doctor() {
@@ -155,26 +165,38 @@ action_doctor() {
     fi
 
     local uv=""
+    local uv_version=""
     uv="$(find_uv)" || true
-    if [ -n "$uv" ]; then
-        say "[ok] uv: $uv ($("$uv" --version 2>/dev/null || echo 'unknown'))"
-    else
+    if [ -z "$uv" ]; then
         say "[fail] uv is not installed in the integration environment"
         failures=$((failures + 1))
+    elif ! uv_version="$("$uv" --version 2>/dev/null)"; then
+        say "[fail] uv could not run: $uv"
+        failures=$((failures + 1))
+    else
+        say "[ok] uv: $uv ($uv_version)"
     fi
 
-    if [ -x "$TOOL_PYTHON" ]; then
-        say "[ok] Python: $("$TOOL_PYTHON" --version 2>&1)"
-    else
+    local python_version=""
+    if [ ! -x "$TOOL_PYTHON" ]; then
         say "[fail] Python environment is missing: $TOOL_PYTHON"
         failures=$((failures + 1))
+    elif ! python_version="$("$TOOL_PYTHON" --version 2>&1)"; then
+        say "[fail] Python could not run: $TOOL_PYTHON"
+        failures=$((failures + 1))
+    else
+        say "[ok] Python: $python_version"
     fi
 
-    if [ -x "$TOOL_BIN" ]; then
-        say "[ok] Google Colab CLI: $("$TOOL_BIN" version 2>/dev/null || echo 'installed, version unavailable')"
-    else
+    local cli_version=""
+    if [ ! -x "$TOOL_BIN" ]; then
         say "[fail] Google Colab CLI is not installed: $TOOL_BIN"
         failures=$((failures + 1))
+    elif ! cli_version="$("$TOOL_BIN" version 2>/dev/null)"; then
+        say "[fail] Google Colab CLI could not run: $TOOL_BIN"
+        failures=$((failures + 1))
+    else
+        say "[ok] Google Colab CLI: $cli_version"
     fi
 
     if [ -x "$TOOL_PYTHON" ]; then

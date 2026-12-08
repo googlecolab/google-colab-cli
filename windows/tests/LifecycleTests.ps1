@@ -98,6 +98,26 @@ Describe "Environment lifecycle actions" {
         Assert-True ($installCall -contains "COLAB_WIN_PACKAGE_SPEC=google-colab-cli==0.8.1")
         Assert-True ($installCall -contains "env")
     }
+
+    It "uses an explicit distribution even when COLAB_WSL_DISTRO differs" {
+        $fake = New-FakeWsl -Distros @(
+            [pscustomobject]@{ Name = "Ubuntu"; State = "Stopped"; Version = 2; IsDefault = $true },
+            [pscustomobject]@{ Name = "Debian"; State = "Stopped"; Version = 2; IsDefault = $false }
+        )
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $env:COLAB_WSL_DISTRO = "Debian"
+        $code = 0
+        Install-ColabEnvironment -Distro "Ubuntu" -ExitCode ([ref]$code)
+        Assert-Equal 0 $code
+        $installCall = $null
+        foreach ($call in (Get-FakeCalls $fake.LogPath)) {
+            if ($call -contains "install") {
+                $installCall = $call
+            }
+        }
+        Assert-True ($null -ne $installCall)
+        Assert-Equal "Ubuntu" $installCall[1]
+    }
 }
 
 Describe "Uninstallation" {
@@ -134,6 +154,45 @@ Describe "Uninstallation" {
         Assert-True (Test-Path -LiteralPath $credentialFile)
         $actions = @(Get-FakeActionCalls $fake.LogPath)
         Assert-Equal "uninstall" $actions[0][2]
+    }
+
+    It "keeps the Windows launcher when WSL cleanup fails" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $source = Split-Path -Parent $PSScriptRoot
+        $installed = Install-ColabShim -SourceDirectory $source -NoPath
+        $env:COLAB_WIN_FAKE_UNINSTALL_EXIT = "1"
+        $code = 0
+        Uninstall-ColabIntegration -ExitCode ([ref]$code) | Out-Null
+        Assert-Equal 1 $code
+        Assert-True (Test-Path -LiteralPath (Join-Path $installed "colab.cmd"))
+        Assert-True (Test-Path -LiteralPath (Join-Path $installed "ColabWin.psm1"))
+    }
+
+    It "keeps the Windows launcher when the distribution cannot be resolved" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $source = Split-Path -Parent $PSScriptRoot
+        $installed = Install-ColabShim -SourceDirectory $source -NoPath
+        $env:COLAB_WSL_DISTRO = "Fedora"
+        $code = 0
+        Uninstall-ColabIntegration -ExitCode ([ref]$code) | Out-Null
+        Assert-Equal 1 $code
+        Assert-True (Test-Path -LiteralPath (Join-Path $installed "colab.cmd"))
+    }
+
+    It "removes only integration-owned files from a shared directory" {
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $source = Split-Path -Parent $PSScriptRoot
+        $installed = Install-ColabShim -SourceDirectory $source -NoPath
+        $keep = Join-Path $installed "keep.txt"
+        Set-Content -LiteralPath $keep -Value "user data"
+        $code = 0
+        Uninstall-ColabIntegration -SkipWsl -ExitCode ([ref]$code) | Out-Null
+        Assert-Equal 0 $code
+        Assert-True (Test-Path -LiteralPath $keep)
+        Assert-False (Test-Path -LiteralPath (Join-Path $installed "colab.cmd"))
+        Assert-True (Test-Path -LiteralPath $installed)
     }
 }
 
@@ -191,15 +250,40 @@ Describe "Command forwarding" {
 
     It "forwards CLI stderr without aborting the command" {
         $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
         $env:COLAB_WIN_FAKE_RUN_STDERR = "warning: fake notice`n"
-        $previous = $ErrorActionPreference
-        $ErrorActionPreference = "Stop"
-        try {
-            $output = (& { Invoke-TestEntry -Arguments @("version") } 2>&1 | Out-String)
-        } finally {
-            $ErrorActionPreference = $previous
-        }
-        Assert-Match -Pattern "warning: fake notice" -Text $output
+        $result = Invoke-ChildEntry -Arguments @("version")
+        Assert-Equal 0 $result.ExitCode
+        Assert-Match -Pattern "warning: fake notice" -Text ($result.Output + $result.Error)
+    }
+
+    It "forwards PowerShell pipeline input to the CLI stdin" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $env:COLAB_WIN_FAKE_READ_STDIN = "1"
+        $result = Invoke-ChildEntry -Arguments @("exec") -PipelineInput @("print(42)")
+        Assert-Equal 0 $result.ExitCode
+        Assert-Match -Pattern "STDIN:print\(42\)" -Text $result.Output
+    }
+
+    It "forwards redirected stdin when there is no PowerShell pipeline" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $env:COLAB_WIN_FAKE_READ_STDIN = "1"
+        $result = Invoke-ChildEntry -Arguments @("exec") -StandardInputText "print(7)`n"
+        Assert-Equal 0 $result.ExitCode
+        Assert-Match -Pattern "STDIN:print\(7\)" -Text $result.Output
+    }
+
+    It "preserves quotes, dollar signs, and trailing backslashes" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $env:COLAB_WIN_FAKE_RUN_ARG_LOG = Join-Path $fake.Directory "run-args.log"
+        $code = Invoke-TestEntry -Arguments @("exec", 'a"b', 'price$USD', 'C:\path with space\')
+        Assert-Equal 0 $code
+        $lines = @(Read-Utf8Lines $env:COLAB_WIN_FAKE_RUN_ARG_LOG)
+        $forwarded = ConvertFrom-FakeJsonArray $lines[$lines.Count - 1]
+        Assert-SequenceEqual @('exec', 'a"b', 'price$USD', 'C:\path with space\') $forwarded
     }
 
     It "translates exec file paths with spaces and Unicode" {

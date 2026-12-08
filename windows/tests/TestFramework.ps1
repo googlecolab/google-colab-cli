@@ -50,7 +50,9 @@ function Clear-TestEnvironment {
         "COLAB_WIN_FAKE_DOCTOR_EXIT",
         "COLAB_WIN_FAKE_DOCTOR_OUTPUT",
         "COLAB_WIN_FAKE_UTF16",
-        "COLAB_WIN_FAKE_WSL_ROOT"
+        "COLAB_WIN_FAKE_WSL_ROOT",
+        "COLAB_WIN_FAKE_READ_STDIN",
+        "COLAB_WIN_FAKE_UNINSTALL_EXIT"
     )
     foreach ($name in $names) {
         Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue

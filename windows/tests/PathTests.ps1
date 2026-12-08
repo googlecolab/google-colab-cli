@@ -113,6 +113,7 @@ Describe "Windows to WSL path conversion" {
         Assert-Equal "/mnt/c/Users/Me/My Files/ü.py" $result
         $wslPathCalls = @(Get-FakeCalls $fake.LogPath | Where-Object { $_ -contains "wslpath" })
         Assert-Equal 1 $wslPathCalls.Count
+        Assert-True ($wslPathCalls[0] -contains "--exec")
     }
 
     It "translates paths on other drives" {
@@ -202,13 +203,28 @@ Describe "CLI argument translation" {
 Describe "WSL invocation construction" {
     It "builds a run invocation with distro, working directory, and arguments" {
         $result = New-ColabInvocationArguments -Distro "Ubuntu" -WorkingDirectory "C:\work" -ScriptLinuxPath "/mnt/c/windows/wsl/colab-win.sh" -Arguments @("exec", "-f", "/mnt/c/work/train.py")
-        Assert-SequenceEqual @("-d", "Ubuntu", "--cd", "C:\work", "--", "bash", "/mnt/c/windows/wsl/colab-win.sh", "run", "exec", "-f", "/mnt/c/work/train.py") $result
+        Assert-SequenceEqual @("-d", "Ubuntu", "--cd", "C:\work", "--exec", "bash", "/mnt/c/windows/wsl/colab-win.sh", "run", "exec", "-f", "/mnt/c/work/train.py") $result
     }
 
     It "adds isolated installer environment variables when requested" {
         $env:COLAB_WIN_PYTHON = "3.12"
         $env:COLAB_WIN_PACKAGE_SPEC = "google-colab-cli==0.8.1"
         $result = New-ColabActionArguments -Distro "Ubuntu" -ScriptLinuxPath "/mnt/c/colab-win.sh" -Action "install"
-        Assert-SequenceEqual @("-d", "Ubuntu", "--", "env", "COLAB_WIN_PYTHON=3.12", "COLAB_WIN_PACKAGE_SPEC=google-colab-cli==0.8.1", "bash", "/mnt/c/colab-win.sh", "install") $result
+        Assert-SequenceEqual @("-d", "Ubuntu", "--exec", "env", "COLAB_WIN_PYTHON=3.12", "COLAB_WIN_PACKAGE_SPEC=google-colab-cli==0.8.1", "bash", "/mnt/c/colab-win.sh", "install") $result
+    }
+}
+
+Describe "User PATH updates" {
+    It "preserves expandable entries when adding and removing the integration directory" {
+        $value = "%TOOLS_HOME%\bin;C:\existing"
+        $added = Update-UserPathValue -Value $value -Directory "C:\colab-cli-win"
+        Assert-Equal "%TOOLS_HOME%\bin;C:\existing;C:\colab-cli-win" $added
+        $removed = Update-UserPathValue -Value $added -Directory "C:\colab-cli-win" -Remove
+        Assert-Equal "%TOOLS_HOME%\bin;C:\existing" $removed
+    }
+
+    It "does not add a duplicate directory or remove a missing one" {
+        Assert-Equal $null (Update-UserPathValue -Value "C:\one;C:\colab-cli-win" -Directory "C:\colab-cli-win")
+        Assert-Equal $null (Update-UserPathValue -Value "C:\one" -Directory "C:\colab-cli-win" -Remove)
     }
 }

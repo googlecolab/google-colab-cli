@@ -1,6 +1,7 @@
 ---
 log:
 2026-12-09: Initial design and implementation of the Windows WSL 2 integration (`windows/`). Adds a PowerShell bootstrapper that runs the published `google-colab-cli` package inside an existing WSL 2 distribution, with distribution detection and explicit selection, isolated `uv`/Python install under `$XDG_DATA_HOME/colab-cli-win`, Windows→WSL path translation, stdio/exit-code forwarding, `--windows install|update|doctor|distro|uninstall` lifecycle commands, and PowerShell plus shell test suites.
+2026-12-09: Address review findings. Invoke WSL with `--exec` so arguments are not shell-expanded, forward PowerShell pipeline input and redirected stdin to the CLI, launch the live process with an explicit argv serializer for Windows PowerShell 5.1, preserve expandable user PATH entries and their registry value kind, keep uninstall retryable when WSL cleanup fails and delete only integration-owned files, make a saved distribution selection outrank `COLAB_WSL_DISTRO`, pass `install.ps1 -Distro` through to the installer, and keep `uv` tool/Python links inside the integration directory.
 ---
 
 # Design: Windows Integration via WSL 2
@@ -47,6 +48,7 @@ The WSL environment lives in `${XDG_DATA_HOME:-$HOME/.local/share}/colab-cli-win
 ```
 colab-cli-win/
   bin/uv                 bootstrapped uv when none was found
+  bin/                   uv tool and managed-Python executable links
   uv-python/             managed Python 3.12 (UV_PYTHON_INSTALL_DIR)
   uv-tools/              managed tool environment (UV_TOOL_DIR)
   uv-cache/              uv cache (UV_CACHE_DIR)
@@ -54,6 +56,8 @@ colab-cli-win/
 
 `uv` is used when already available (`COLAB_WIN_UV`, then the integration copy,
 then `PATH`); otherwise the official installer is downloaded into `bin/uv`.
+`UV_TOOL_BIN_DIR` and `UV_PYTHON_BIN_DIR` point at `bin/`, so executable links
+stay inside the integration directory instead of `~/.local/bin`.
 `curl`/`wget` are the only external prerequisites for that first step.
 
 ## Distribution detection and selection
@@ -65,9 +69,14 @@ and UTF-8. Headers and install hints are ignored.
 Selection precedence:
 
 1. Explicit request: `install.ps1 -Distro` or `colab --windows distro <NAME>`.
-2. `COLAB_WSL_DISTRO`.
-3. Saved `settings.json` (`distro` key) in the Windows integration directory.
+2. Saved `settings.json` (`distro` key) in the Windows integration directory.
+3. `COLAB_WSL_DISTRO`.
 4. The WSL default distribution.
+
+A saved selection outranks `COLAB_WSL_DISTRO` so that an explicit
+`colab --windows distro <NAME>` takes effect for later commands.
+`colab --windows distro --default` clears the saved selection and lets the
+environment variable apply again.
 
 Rules:
 
@@ -90,11 +99,13 @@ selection.
 Every non-`--windows` command becomes:
 
 ```
-wsl.exe -d <distro> --cd <windows cwd> -- bash <script> run <translated args...>
+wsl.exe -d <distro> --cd <windows cwd> --exec bash <script> run <translated args...>
 ```
 
 - `<script>` is the WSL-side helper, streamed from its `/mnt/<drive>/...` path.
 - `--cd` keeps the working directory equivalent to the Windows shell's directory.
+- `--exec` runs the helper directly instead of through the default Linux shell,
+  so values such as `price$USD` reach the CLI unchanged.
 - `bash ... run` ends in `exec "$TOOL_BIN" "$@"`, so the CLI inherits the TTY,
   stdin, stdout, stderr, signals, and exit status directly. Ctrl+C, interactive
   OAuth prompts, `colab ssh`, and interactive `colab repl` therefore work as they
@@ -103,9 +114,12 @@ wsl.exe -d <distro> --cd <windows cwd> -- bash <script> run <translated args...>
   and tells the user to run `colab --windows install`.
 
 Arguments are passed as an array to `wsl.exe`, not re-quoted into a shell
-string. A small quoting layer handles PowerShell 5.1, where native
-`.ArgumentList` is unavailable: embedded quotes are escaped and trailing
-backslashes are doubled so Unicode, spaces, quotes, and empty arguments survive.
+string. The live process is started with an explicit argv serializer so that
+PowerShell 5.1 does not apply its legacy native argument quoting; embedded
+quotes, spaces, Unicode, `$`, and trailing backslashes survive. Console handles
+are inherited unless PowerShell pipeline input or redirected stdin must be
+forwarded, in which case stdin is connected to the child and closed at EOF.
+
 
 ## Path translation
 
@@ -162,16 +176,21 @@ colab --windows help
   selection, the integration directory, and user PATH; on the WSL side it checks
   the WSL 2 kernel, the environment root, `uv`, Python, the CLI, and the keyring
   backend. Required failures exit non-zero; keyring problems are warnings.
-- `uninstall` removes the integration directory, its PATH entry, and the WSL
-  environment. It refuses unexpected roots (empty/root data directory), never
-  deletes a distribution, and leaves `~/.config/colab-cli` credentials and
-  session state untouched.
+- `uninstall` removes the integration-owned Windows files, its PATH entry, and
+  the WSL environment. It refuses unexpected roots (empty/root data directory),
+  never deletes a distribution, and leaves `~/.config/colab-cli` credentials and
+  session state untouched. It only deletes files it created and leaves a shared
+  directory in place. If WSL cleanup fails or exits non-zero, uninstall returns
+  failure and keeps the Windows launcher and saved selection so it can be
+  retried; `--windows-only` removes just the Windows side explicitly. The user
+  PATH is read from the raw registry value and written back with its original
+  value kind, so expandable entries such as `%TOOLS_HOME%\bin` stay expandable.
 
 ## Environment variables
 
 | Variable | Purpose |
 | --- | --- |
-| `COLAB_WSL_DISTRO` | Override the selected distribution |
+| `COLAB_WSL_DISTRO` | Distribution used when no saved selection exists |
 | `COLAB_WIN_HOME` | Override the Windows integration directory (tests) |
 | `COLAB_WIN_NO_PATH` | `1` skips user PATH changes |
 | `COLAB_WIN_WSL` | Override the `wsl.exe` executable (tests) |
@@ -185,14 +204,17 @@ colab --windows help
 - `windows/tests/Run-Tests.ps1` runs a dependency-free PowerShell suite (Pester
   3.4 is too old for the required features). It covers native quoting, WSL
   output decoding, path translation and caching, argument translation,
-  invocation construction, distro parsing/selection, settings, shim install,
-  lifecycle actions, doctor, command forwarding, and the `colab.cmd` wrapper.
+  `--exec` invocation construction, distro parsing/selection (including saved
+  selection precedence), settings, shim install, lifecycle actions, doctor,
+  command forwarding, pipeline and redirected stdin, exit codes, user PATH
+  updates, uninstall retry/safety, and the `colab.cmd` wrapper.
 - WSL is mocked with `fake-wsl.ps1`/`fake-wsl.cmd`, so Windows CI needs no real
-  distribution.
+  distribution. A real-WSL check covers the argument case the fake cannot:
+  `price$USD` reaches the helper unchanged.
 - `windows/tests/shell/test-colab-win.sh` runs the real WSL helper against a fake
-  `uv`/tool and covers install idempotency, update, doctor, uninstall safety,
-  run argument/stdin/exit forwarding, missing installs, failure/retry, and
-  spaces/Unicode paths.
+  `uv`/tool and covers install idempotency, isolated `uv` link directories,
+  update, doctor, uninstall safety, run argument/stdin/exit forwarding, missing
+  installs, failure/retry, and spaces/Unicode paths.
 - No test allocates compute or starts OAuth.
 - `.github/workflows/windows-integration.yml` runs the PowerShell suite on
   Windows and the shell suite on Ubuntu.

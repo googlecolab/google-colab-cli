@@ -321,10 +321,6 @@ function Resolve-ColabDistro {
     }
     $requested = $ExplicitDistro
     $source = "command line"
-    if ([string]::IsNullOrWhiteSpace($requested) -and $env:COLAB_WSL_DISTRO) {
-        $requested = $env:COLAB_WSL_DISTRO
-        $source = "COLAB_WSL_DISTRO"
-    }
     if ([string]::IsNullOrWhiteSpace($requested)) {
         try {
             $settings = Get-ColabSettings
@@ -337,6 +333,10 @@ function Resolve-ColabDistro {
                 throw
             }
         }
+    }
+    if ([string]::IsNullOrWhiteSpace($requested) -and $env:COLAB_WSL_DISTRO) {
+        $requested = $env:COLAB_WSL_DISTRO
+        $source = "COLAB_WSL_DISTRO"
     }
     $selected = $null
     if (-not [string]::IsNullOrWhiteSpace($requested)) {
@@ -368,7 +368,7 @@ function Resolve-ColabDistro {
         throw "The distribution '$($selected.Name)' uses WSL $($selected.Version). This integration requires WSL 2. Convert the distribution with 'wsl --set-version $($selected.Name) 2' or select a WSL 2 distribution."
     }
     if ($null -eq $selected.Version) {
-        $probe = Invoke-WslCapture -Arguments @("-d", $selected.Name, "--", "uname", "-r")
+        $probe = Invoke-WslCapture -Arguments @("-d", $selected.Name, "--exec", "uname", "-r")
         if ($probe.ExitCode -ne 0) {
             $detail = $probe.Error.Trim()
             if ([string]::IsNullOrWhiteSpace($detail)) {
@@ -436,7 +436,7 @@ function ConvertTo-WslPath {
         if ($script:MountRootCache.ContainsKey($cacheKey)) {
             return $script:MountRootCache[$cacheKey]
         }
-        $result = Invoke-WslCapture -Arguments @("-d", $Distro, "--", "wslpath", "-u", $Root)
+        $result = Invoke-WslCapture -Arguments @("-d", $Distro, "--exec", "wslpath", "-u", $Root)
         if ($result.ExitCode -ne 0) {
             $detail = $result.Error.Trim()
             if ([string]::IsNullOrWhiteSpace($detail)) {
@@ -623,7 +623,7 @@ function New-ColabInvocationArguments {
         [AllowEmptyCollection()]
         [string[]]$Arguments
     )
-    return @("-d", $Distro, "--cd", $WorkingDirectory, "--", "bash", $ScriptLinuxPath, "run") + $Arguments
+    return @("-d", $Distro, "--cd", $WorkingDirectory, "--exec", "bash", $ScriptLinuxPath, "run") + $Arguments
 }
 
 function New-ColabActionArguments {
@@ -635,7 +635,7 @@ function New-ColabActionArguments {
         [Parameter(Mandatory = $true)]
         [string]$Action
     )
-    $arguments = @("-d", $Distro, "--")
+    $arguments = @("-d", $Distro, "--exec")
     $assignments = @()
     if ($env:COLAB_WIN_PYTHON) {
         $assignments += ("COLAB_WIN_PYTHON=" + $env:COLAB_WIN_PYTHON)
@@ -654,18 +654,41 @@ function New-ColabActionArguments {
 function Invoke-WslNative {
     param(
         [Parameter(Mandatory = $true)]
-        [string[]]$Arguments
+        [string[]]$Arguments,
+        [AllowNull()]
+        [string]$StandardInputText,
+        [switch]$ForwardStandardInput
     )
     $executable = Get-WslExecutable
     if (-not (Get-Command -Name $executable -ErrorAction SilentlyContinue)) {
         throw "Executable '$executable' was not found. Install WSL 2 and a Linux distribution, then run this command again."
     }
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $executable
+    $startInfo.Arguments = Join-NativeArguments $Arguments
+    $startInfo.UseShellExecute = $false
+    if ($ForwardStandardInput) {
+        $startInfo.RedirectStandardInput = $true
+    }
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
+    $process = $null
     try {
-        & $executable @Arguments
-        $exitCode = $global:LASTEXITCODE
+        $process = [System.Diagnostics.Process]::Start($startInfo)
+        if ($ForwardStandardInput) {
+            if (-not [string]::IsNullOrEmpty($StandardInputText)) {
+                $bytes = [System.Text.Encoding]::UTF8.GetBytes($StandardInputText)
+                $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                $process.StandardInput.BaseStream.Flush()
+            }
+            $process.StandardInput.Close()
+        }
+        $process.WaitForExit()
+        $exitCode = $process.ExitCode
     } finally {
+        if ($null -ne $process) {
+            $process.Dispose()
+        }
         $ErrorActionPreference = $previousPreference
     }
     if ($null -eq $exitCode) {
@@ -698,6 +721,9 @@ function Invoke-ColabEntry {
         [AllowEmptyCollection()]
         [string[]]$Arguments = @(),
         [string]$WorkingDirectory = (Get-Location).Path,
+        [AllowNull()]
+        [AllowEmptyCollection()]
+        [object[]]$PipelineInput = @(),
         [ref]$ExitCode
     )
     $script:LastExitCode = 0
@@ -723,14 +749,31 @@ function Invoke-ColabEntry {
     $converted = Convert-ColabArguments -Arguments $Arguments -WorkingDirectory $WorkingDirectory -PathConverter $pathConverter
     $scriptLinuxPath = Get-ColabWslScriptLinuxPath -Distro $selected.Name
     $invocation = New-ColabInvocationArguments -Distro $selected.Name -WorkingDirectory $WorkingDirectory -ScriptLinuxPath $scriptLinuxPath -Arguments $converted
-    Invoke-WslNative -Arguments $invocation
+    if ($null -ne $PipelineInput -and $PipelineInput.Count -gt 0) {
+        $lines = @($PipelineInput | ForEach-Object { [string]$_ })
+        $inputText = ($lines -join "`n") + "`n"
+        Invoke-WslNative -Arguments $invocation -StandardInputText $inputText -ForwardStandardInput
+    } else {
+        Invoke-WslNative -Arguments $invocation
+    }
     if ($null -ne $ExitCode) {
         $ExitCode.Value = $script:LastExitCode
     }
 }
 
 function Install-ColabEnvironment {
-    param([ref]$ExitCode)
+    param(
+        [string]$Distro,
+        [ref]$ExitCode
+    )
+    if ($Distro) {
+        if ($null -ne $ExitCode) {
+            Invoke-ColabAction -Action "install" -Distro $Distro -ExitCode $ExitCode
+        } else {
+            Invoke-ColabAction -Action "install" -Distro $Distro
+        }
+        return
+    }
     if ($null -ne $ExitCode) {
         Invoke-ColabAction -Action "install" -ExitCode $ExitCode
     } else {
@@ -756,12 +799,77 @@ function Uninstall-ColabEnvironment {
     }
 }
 
+function Get-UserPathRegistryValue {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey("Environment", $false)
+    if ($null -eq $key) {
+        return $null
+    }
+    try {
+        $value = $key.GetValue("Path", $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+        if ($null -eq $value) {
+            return $null
+        }
+        return [pscustomobject]@{
+            Value = [string]$value
+            Kind  = $key.GetValueKind("Path")
+        }
+    } finally {
+        $key.Close()
+    }
+}
+
+function Set-UserPathRegistryValue {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
+        [string]$Value,
+        [Parameter(Mandatory = $true)]
+        [Microsoft.Win32.RegistryValueKind]$Kind
+    )
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey("Environment")
+    if ($null -eq $key) {
+        throw "Could not open the user environment registry key."
+    }
+    try {
+        $key.SetValue("Path", $Value, $Kind)
+    } finally {
+        $key.Close()
+    }
+}
+
+function Update-UserPathValue {
+    param(
+        [AllowNull()]
+        [AllowEmptyString()]
+        [string]$Value,
+        [Parameter(Mandatory = $true)]
+        [string]$Directory,
+        [switch]$Remove
+    )
+    $entries = @()
+    if (-not [string]::IsNullOrWhiteSpace($Value)) {
+        $entries = @($Value -split ";" | Where-Object { $_.Length -gt 0 })
+    }
+    $normalized = $Directory.TrimEnd('\')
+    $kept = @($entries | Where-Object { $_.TrimEnd('\') -ine $normalized })
+    if ($Remove) {
+        if ($kept.Count -eq $entries.Count) {
+            return $null
+        }
+        return ($kept -join ";")
+    }
+    if ($kept.Count -ne $entries.Count) {
+        return $null
+    }
+    return ((@($entries) + $Directory) -join ";")
+}
+
 function Get-UserPathEntries {
-    $value = [Environment]::GetEnvironmentVariable("Path", "User")
-    if ([string]::IsNullOrWhiteSpace($value)) {
+    $entry = Get-UserPathRegistryValue
+    if ($null -eq $entry -or [string]::IsNullOrWhiteSpace($entry.Value)) {
         return @()
     }
-    return @($value -split ";" | Where-Object { $_.Length -gt 0 })
+    return @($entry.Value -split ";" | Where-Object { $_.Length -gt 0 })
 }
 
 function Add-ColabToUserPath {
@@ -772,14 +880,20 @@ function Add-ColabToUserPath {
     if ($env:COLAB_WIN_NO_PATH -eq "1") {
         return $false
     }
-    $entries = Get-UserPathEntries
-    foreach ($entry in $entries) {
-        if ($entry.TrimEnd('\') -ieq $Directory.TrimEnd('\')) {
-            return $false
-        }
+    $current = Get-UserPathRegistryValue
+    $value = $null
+    if ($null -ne $current) {
+        $value = $current.Value
     }
-    $newValue = (@($entries) + $Directory) -join ";"
-    [Environment]::SetEnvironmentVariable("Path", $newValue, "User")
+    $newValue = Update-UserPathValue -Value $value -Directory $Directory
+    if ($null -eq $newValue) {
+        return $false
+    }
+    $kind = [Microsoft.Win32.RegistryValueKind]::ExpandString
+    if ($null -ne $current) {
+        $kind = $current.Kind
+    }
+    Set-UserPathRegistryValue -Value $newValue -Kind $kind
     return $true
 }
 
@@ -788,12 +902,15 @@ function Remove-ColabFromUserPath {
         [Parameter(Mandatory = $true)]
         [string]$Directory
     )
-    $entries = Get-UserPathEntries
-    $kept = @($entries | Where-Object { $_.TrimEnd('\') -ine $Directory.TrimEnd('\') })
-    if ($kept.Count -eq $entries.Count) {
+    $current = Get-UserPathRegistryValue
+    if ($null -eq $current) {
         return $false
     }
-    [Environment]::SetEnvironmentVariable("Path", ($kept -join ";"), "User")
+    $newValue = Update-UserPathValue -Value $current.Value -Directory $Directory -Remove
+    if ($null -eq $newValue) {
+        return $false
+    }
+    Set-UserPathRegistryValue -Value $newValue -Kind $current.Kind
     return $true
 }
 
@@ -887,9 +1004,7 @@ function Show-ColabDistroList {
     }
     $settings = Get-ColabSettings
     $selectedName = $settings.Distro
-    if ($env:COLAB_WSL_DISTRO) {
-        $selectedName = $env:COLAB_WSL_DISTRO
-    }
+    $environmentName = $env:COLAB_WSL_DISTRO
     foreach ($distro in $inventory.Distros) {
         $markers = @()
         if ($distro.IsDefault) {
@@ -897,6 +1012,9 @@ function Show-ColabDistroList {
         }
         if ($selectedName -and $distro.Name -ieq $selectedName) {
             $markers += "selected"
+        }
+        if ($environmentName -and $distro.Name -ieq $environmentName -and $distro.Name -ine $selectedName) {
+            $markers += "env"
         }
         $suffix = ""
         if ($markers.Count -gt 0) {
@@ -995,6 +1113,36 @@ function Get-ColabDoctor {
     return 1
 }
 
+function Remove-ColabWindowsFiles {
+    param(
+        [Parameter(Mandatory = $true)]
+        [string]$HomePath
+    )
+    $owned = @(
+        "ColabWin.psm1",
+        "colab.ps1",
+        "colab.cmd",
+        "README.md",
+        "settings.json",
+        (Join-Path "wsl" $script:WslScriptName)
+    )
+    foreach ($relative in $owned) {
+        $file = Join-Path $HomePath $relative
+        if (Test-Path -LiteralPath $file -PathType Leaf) {
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        }
+    }
+    $wslDirectory = Join-Path $HomePath "wsl"
+    if ((Test-Path -LiteralPath $wslDirectory -PathType Container) -and (@(Get-ChildItem -LiteralPath $wslDirectory -Force).Count -eq 0)) {
+        Remove-Item -LiteralPath $wslDirectory -Force -ErrorAction SilentlyContinue
+    }
+    if (@(Get-ChildItem -LiteralPath $HomePath -Force).Count -eq 0) {
+        Remove-Item -LiteralPath $HomePath -Force -ErrorAction SilentlyContinue
+        return $true
+    }
+    return $false
+}
+
 function Uninstall-ColabIntegration {
     param(
         [switch]$SkipWsl,
@@ -1002,7 +1150,7 @@ function Uninstall-ColabIntegration {
     )
     $script:LastExitCode = 0
     $homePath = Get-ColabIntegrationHome
-    $wslExitCode = 0
+    $wslSucceeded = $true
     if (-not $SkipWsl) {
         try {
             if ($null -ne $ExitCode) {
@@ -1010,29 +1158,40 @@ function Uninstall-ColabIntegration {
             } else {
                 Uninstall-ColabEnvironment
             }
-            $wslExitCode = $script:LastExitCode
+            if ($script:LastExitCode -ne 0) {
+                $wslSucceeded = $false
+                Write-Host ("[warn] WSL cleanup failed with exit code {0}." -f $script:LastExitCode)
+            }
         } catch {
+            $wslSucceeded = $false
             Write-Host ("[warn] Could not remove the WSL environment: {0}" -f $_.Exception.Message)
-            $wslExitCode = 0
         }
+    }
+    if (-not $wslSucceeded) {
+        Write-Host "The Windows launcher and saved distribution selection were kept so you can retry."
+        Write-Host "To remove only the Windows side, run 'colab --windows uninstall --windows-only'."
+        $script:LastExitCode = 1
+        if ($null -ne $ExitCode) {
+            $ExitCode.Value = $script:LastExitCode
+        }
+        return
     }
     $removedFromPath = Remove-ColabFromUserPath -Directory $homePath
     if ($removedFromPath) {
         Write-Host "Removed the integration directory from the user PATH."
     }
     if (Test-Path -LiteralPath $homePath) {
-        try {
-            Remove-Item -LiteralPath $homePath -Recurse -Force -ErrorAction Stop
+        $removed = Remove-ColabWindowsFiles -HomePath $homePath
+        if ($removed) {
             Write-Host ("Removed the Windows integration directory: {0}" -f $homePath)
-        } catch {
-            Write-Host ("[warn] Could not fully remove '{0}': {1}" -f $homePath, $_.Exception.Message)
-            Write-Host "Close other PowerShell windows and delete the directory manually."
+        } else {
+            Write-Host ("[warn] Kept '{0}' because it contains files the integration did not create." -f $homePath)
         }
     } else {
         Write-Host "The Windows integration directory is already absent."
     }
     Write-Host "Credentials and session state stored by the official CLI were left untouched."
-    $script:LastExitCode = $wslExitCode
+    $script:LastExitCode = 0
     if ($null -ne $ExitCode) {
         $ExitCode.Value = $script:LastExitCode
     }
@@ -1049,6 +1208,8 @@ Commands:
   distro [NAME]           List distributions or select one explicitly
   distro --default        Clear the saved distribution selection
   uninstall               Remove integration-owned files and environment
+  uninstall --windows-only
+                          Remove only the Windows launcher and PATH entry
   help                    Show this help
 
 The default 'colab' commands are forwarded to the official Google Colab CLI
@@ -1059,7 +1220,8 @@ inside WSL 2. Examples:
   colab exec -f .\train.py
   colab stop
 
-Set COLAB_WSL_DISTRO to override the saved distribution selection.
+A saved selection from 'colab --windows distro NAME' takes precedence over
+COLAB_WSL_DISTRO. Use 'colab --windows distro --default' to clear it.
 "@
     Write-Host $usage
     return 0
@@ -1087,7 +1249,11 @@ function Invoke-WindowsCommand {
                 $script:LastExitCode = Get-ColabDoctor
             }
             "uninstall" {
-                Uninstall-ColabIntegration
+                $skipWsl = $false
+                if ($Arguments.Count -gt 1 -and ($Arguments[1] -eq "--windows-only" -or $Arguments[1] -eq "--skip-wsl")) {
+                    $skipWsl = $true
+                }
+                Uninstall-ColabIntegration -SkipWsl:$skipWsl
             }
             "distro" {
                 if ($Arguments.Count -eq 1) {
@@ -1146,5 +1312,8 @@ Export-ModuleMember -Function @(
     "Uninstall-ColabIntegration",
     "Test-ColabOnPath",
     "Add-ColabToUserPath",
-    "Remove-ColabFromUserPath"
+    "Remove-ColabFromUserPath",
+    "Update-UserPathValue",
+    "Get-UserPathRegistryValue",
+    "Set-UserPathRegistryValue"
 )

@@ -36,7 +36,7 @@ try {
     }
     if (-not $SkipWslSetup) {
         $exitCode = 0
-        Install-ColabEnvironment -ExitCode ([ref]$exitCode)
+        Install-ColabEnvironment -Distro $Distro -ExitCode ([ref]$exitCode)
         if ($exitCode -ne 0) {
             [Console]::Error.WriteLine("[colab] The WSL setup failed with exit code $exitCode.")
             exit $exitCode

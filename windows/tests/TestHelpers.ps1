@@ -129,10 +129,11 @@ function Read-Utf8Lines {
 function Invoke-TestEntry {
     param(
         [string[]]$Arguments,
-        [string]$WorkingDirectory = "C:\work"
+        [string]$WorkingDirectory = "C:\work",
+        [object[]]$PipelineInput = @()
     )
     $exitCode = 0
-    Invoke-ColabEntry -Arguments $Arguments -WorkingDirectory $WorkingDirectory -ExitCode ([ref]$exitCode) | Out-Null
+    Invoke-ColabEntry -Arguments $Arguments -WorkingDirectory $WorkingDirectory -PipelineInput $PipelineInput -ExitCode ([ref]$exitCode) | Out-Null
     return $exitCode
 }
 
@@ -141,4 +142,53 @@ function Invoke-TestWindowsCommand {
     $exitCode = 0
     Invoke-WindowsCommand -Arguments $Arguments -ExitCode ([ref]$exitCode) | Out-Null
     return $exitCode
+}
+
+function Invoke-ChildEntry {
+    param(
+        [string[]]$Arguments = @(),
+        [object[]]$PipelineInput = @(),
+        [AllowNull()]
+        [string]$StandardInputText
+    )
+    $entry = Join-Path (Split-Path -Parent $PSScriptRoot) "colab.ps1"
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = (Get-Process -Id $PID).Path
+    $startInfo.UseShellExecute = $false
+    $startInfo.RedirectStandardOutput = $true
+    $startInfo.RedirectStandardError = $true
+    $startInfo.RedirectStandardInput = $true
+    $target = $entry
+    if ($null -ne $PipelineInput -and $PipelineInput.Count -gt 0) {
+        $runner = Join-Path (New-TestDirectory) "runner.ps1"
+        $items = @($PipelineInput | ForEach-Object { "'" + ([string]$_).Replace("'", "''") + "'" })
+        $array = "@(" + ($items -join ", ") + ")"
+        $content = @(
+            "`$ErrorActionPreference = 'Stop'",
+            ($array + " | & '" + $entry.Replace("'", "''") + "' @args")
+        ) -join "`r`n"
+        Set-Content -LiteralPath $runner -Value $content -Encoding UTF8
+        $target = $runner
+    }
+    $startInfo.Arguments = "-NoProfile -ExecutionPolicy Bypass -File " + (ConvertTo-NativeArgument $target)
+    if ($Arguments.Count -gt 0) {
+        $startInfo.Arguments += " " + (Join-NativeArguments $Arguments)
+    }
+    $process = [System.Diagnostics.Process]::Start($startInfo)
+    try {
+        if (-not [string]::IsNullOrEmpty($StandardInputText)) {
+            $process.StandardInput.Write($StandardInputText)
+        }
+        $process.StandardInput.Close()
+        $output = $process.StandardOutput.ReadToEnd()
+        $errorText = $process.StandardError.ReadToEnd()
+        $process.WaitForExit()
+        return [pscustomobject]@{
+            ExitCode = $process.ExitCode
+            Output   = $output
+            Error    = $errorText
+        }
+    } finally {
+        $process.Dispose()
+    }
 }

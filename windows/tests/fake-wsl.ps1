@@ -76,9 +76,12 @@ if ($arguments.Count -ge 1 -and ($arguments[0] -eq "--list" -or $arguments[0] -e
 }
 
 if ($arguments.Count -ge 2 -and $arguments[0] -eq "-d") {
-    $separator = [Array]::IndexOf($arguments, "--")
+    $separator = [Array]::IndexOf($arguments, "--exec")
     if ($separator -lt 0) {
-        [Console]::Error.WriteLine("fake-wsl: missing -- separator")
+        $separator = [Array]::IndexOf($arguments, "--")
+    }
+    if ($separator -lt 0) {
+        [Console]::Error.WriteLine("fake-wsl: missing --exec separator")
         exit 1
     }
     $command = @()
@@ -123,6 +126,12 @@ if ($arguments.Count -ge 2 -and $arguments[0] -eq "-d") {
             $forwarded = @($command[3..($command.Count - 1)])
         }
         if ($action -eq "run") {
+            if ($env:COLAB_WIN_FAKE_READ_STDIN -eq "1") {
+                $line = [Console]::In.ReadLine()
+                if ($null -ne $line) {
+                    [Console]::Out.Write("STDIN:" + $line + "`n")
+                }
+            }
             if ($env:COLAB_WIN_FAKE_RUN_STDOUT) {
                 [Console]::Out.Write($env:COLAB_WIN_FAKE_RUN_STDOUT)
             }
@@ -174,6 +183,9 @@ if ($arguments.Count -ge 2 -and $arguments[0] -eq "-d") {
             exit $doctorExit
         }
         if ($action -eq "uninstall") {
+            if ($env:COLAB_WIN_FAKE_UNINSTALL_EXIT) {
+                exit [int]$env:COLAB_WIN_FAKE_UNINSTALL_EXIT
+            }
             if ($env:COLAB_WIN_FAKE_WSL_ROOT -and (Test-Path -LiteralPath $env:COLAB_WIN_FAKE_WSL_ROOT)) {
                 Remove-Item -LiteralPath $env:COLAB_WIN_FAKE_WSL_ROOT -Recurse -Force
             }

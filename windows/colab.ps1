@@ -15,8 +15,9 @@
 Import-Module (Join-Path $PSScriptRoot "ColabWin.psm1") -Force
 
 $exitCode = 0
+$pipelineInput = @($input)
 try {
-    Invoke-ColabEntry -Arguments @($args) -WorkingDirectory (Get-Location).Path -ExitCode ([ref]$exitCode)
+    Invoke-ColabEntry -Arguments @($args) -WorkingDirectory (Get-Location).Path -PipelineInput $pipelineInput -ExitCode ([ref]$exitCode)
 } catch {
     [Console]::Error.WriteLine("[colab] " + $_.Exception.Message)
     $exitCode = 1

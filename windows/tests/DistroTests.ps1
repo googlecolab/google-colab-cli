@@ -89,13 +89,25 @@ Describe "Distribution selection" {
         Assert-Equal "Debian" $selected.Name
     }
 
-    It "honors the COLAB_WSL_DISTRO environment variable" {
+    It "honors the COLAB_WSL_DISTRO environment variable when nothing is saved" {
         $fake = New-FakeWsl -Distros @(
             [pscustomobject]@{ Name = "Ubuntu"; State = "Stopped"; Version = 2; IsDefault = $true },
             [pscustomobject]@{ Name = "Debian"; State = "Stopped"; Version = 2; IsDefault = $false }
         )
+        $env:COLAB_WIN_HOME = New-TestDirectory
         $env:COLAB_WSL_DISTRO = "Debian"
         Assert-Equal "Debian" (Resolve-ColabDistro).Name
+    }
+
+    It "keeps an explicit saved selection ahead of COLAB_WSL_DISTRO" {
+        $fake = New-FakeWsl -Distros @(
+            [pscustomobject]@{ Name = "Ubuntu"; State = "Stopped"; Version = 2; IsDefault = $true },
+            [pscustomobject]@{ Name = "Debian"; State = "Stopped"; Version = 2; IsDefault = $false }
+        )
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $env:COLAB_WSL_DISTRO = "Debian"
+        $null = Set-ColabDistroSelection -Name "Ubuntu"
+        Assert-Equal "Ubuntu" (Resolve-ColabDistro).Name
     }
 
     It "honors the saved distribution selection" {

@@ -58,9 +58,14 @@ Open a new PowerShell window after installing so the PATH change is visible.
 The integration picks a distribution in this order:
 
 1. `-Distro` on `install.ps1`, or `colab --windows distro <NAME>`.
-2. The `COLAB_WSL_DISTRO` environment variable.
-3. The saved selection in `%LOCALAPPDATA%\colab-cli-win\settings.json`.
+2. The saved selection in `%LOCALAPPDATA%\colab-cli-win\settings.json`.
+3. The `COLAB_WSL_DISTRO` environment variable.
 4. The WSL default distribution.
+
+A saved selection takes precedence over `COLAB_WSL_DISTRO`, so an explicit
+`colab --windows distro <NAME>` takes effect for later commands. Run
+`colab --windows distro --default` to clear the saved selection and let
+`COLAB_WSL_DISTRO` apply again.
 
 `docker-desktop` is never auto-selected. If the WSL default is unusable and more
 than one other distribution exists, the integration stops and asks for an
@@ -109,7 +114,9 @@ and `~/x` pass through unchanged. UNC paths (`\\server\share`) are rejected.
 
 Interactive commands (`colab ssh`, interactive `colab repl`, OAuth prompts) run
 through the WSL TTY, so keyboard input, Ctrl+C, and terminal output behave as
-they do in a normal Linux shell.
+they do in a normal Linux shell. Piped input is forwarded to the CLI's stdin, so
+`'print(42)' | colab exec` and `Get-Content script.py | colab exec` behave like
+their Linux equivalents.
 
 ## Updating
 
@@ -138,10 +145,19 @@ when a required check fails.
 colab --windows uninstall
 ```
 
-This removes the Windows integration directory, removes its entry from the user
-PATH, and deletes the integration-owned WSL environment. It does **not** remove
-the WSL distribution, and it does **not** delete credentials or session state
-stored under `~/.config/colab-cli`, so reinstalling keeps your login.
+This removes the integration-owned Windows files, removes their entry from the
+user PATH, and deletes the integration-owned WSL environment. It only deletes
+files it created and leaves the directory in place if it also contains unrelated
+files. It does **not** remove the WSL distribution, and it does **not** delete
+credentials or session state stored under `~/.config/colab-cli`, so reinstalling
+keeps your login.
+
+If the WSL distribution is unavailable, uninstall keeps the Windows launcher and
+saved selection so you can retry. To remove only the Windows side anyway:
+
+```powershell
+colab --windows uninstall --windows-only
+```
 
 ## Known limitations
 
