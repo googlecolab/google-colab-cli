@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
+import fnmatch
 import hashlib
 import os
 from pathlib import Path
+import shutil
 import time
-from typing import Any, Callable
+from typing import Any
 
 from colab_cli.contents import (
     ChecksumMismatchError,
@@ -30,6 +33,113 @@ from better_colab.protocol import (
     MAX_COLLECTION_LIMIT,
     page_items,
 )
+
+
+DEFAULT_UPLOAD_IGNORE_PATTERNS: tuple[str, ...] = (
+    ".git",
+    "__pycache__",
+    ".env",
+    ".env.*",
+    "*.pem",
+    "*.key",
+    "*.p12",
+    "*.pfx",
+    "node_modules",
+    ".venv",
+    ".mypy_cache",
+    ".pytest_cache",
+    ".ruff_cache",
+)
+DEFAULT_DOWNLOAD_MIN_FREE_MB = 512
+
+
+def _matches_ignore_pattern(
+    rel_posix: str,
+    name: str,
+    patterns: Sequence[str],
+) -> bool:
+    """Return True if a relative POSIX path, basename, or any path segment matches."""
+    if not patterns:
+        return False
+    segments = [seg for seg in rel_posix.split("/") if seg]
+    for pattern in patterns:
+        if (
+            fnmatch.fnmatch(name, pattern)
+            or fnmatch.fnmatch(rel_posix, pattern)
+            or any(fnmatch.fnmatch(segment, pattern) for segment in segments)
+        ):
+            return True
+    return False
+
+
+def _effective_upload_ignore_patterns(
+    *,
+    include_ignored: bool,
+    ignore_patterns: Sequence[str] | None,
+) -> tuple[str, ...]:
+    extra = tuple(ignore_patterns) if ignore_patterns is not None else ()
+    if include_ignored:
+        return extra
+    if not extra:
+        return DEFAULT_UPLOAD_IGNORE_PATTERNS
+    return DEFAULT_UPLOAD_IGNORE_PATTERNS + extra
+
+
+def _resolve_min_free_mb(min_free_mb: int | None) -> int:
+    if min_free_mb is None:
+        return DEFAULT_DOWNLOAD_MIN_FREE_MB
+    if isinstance(min_free_mb, bool) or not isinstance(min_free_mb, int) or min_free_mb < 0:
+        raise api_error(
+            "INVALID_MIN_FREE_MB",
+            "min_free_mb must be a non-negative integer",
+            exit_code=ExitCode.USAGE,
+            retryable=False,
+            suggested_action="use_a_non_negative_min_free_mb",
+        )
+    return min_free_mb
+
+
+def _existing_ancestor(path: Path) -> Path:
+    candidate = path.resolve(strict=False)
+    while not candidate.exists():
+        parent = candidate.parent
+        if parent == candidate:
+            break
+        candidate = parent
+    return candidate
+
+
+def _check_local_disk_space(
+    destination: Path,
+    *,
+    required_bytes: int,
+    min_free_mb: int,
+) -> None:
+    """Verify sufficient local disk space remains after a planned download."""
+    if min_free_mb == 0:
+        return
+    ancestor = _existing_ancestor(destination)
+    usage = shutil.disk_usage(ancestor)
+    available_bytes = int(usage.free)
+    req_bytes = max(0, int(required_bytes))
+    min_free_bytes = int(min_free_mb) * 1024 * 1024
+    if available_bytes - req_bytes < min_free_bytes:
+        raise api_error(
+            "INSUFFICIENT_LOCAL_DISK",
+            (
+                "Insufficient local disk space for download: "
+                f"{available_bytes} bytes available, requires {req_bytes} bytes "
+                f"plus {min_free_bytes} bytes minimum free margin"
+            ),
+            exit_code=ExitCode.CONFLICT,
+            retryable=False,
+            suggested_action="free_local_disk_space_or_lower_min_free_mb",
+            details={
+                "available_bytes": available_bytes,
+                "required_bytes": req_bytes,
+                "min_free_bytes": min_free_bytes,
+            },
+        )
 
 
 def normalize_remote_path(path: str) -> str:
@@ -118,6 +228,7 @@ class RemoteFileService:
     def __init__(self, session_name: str, contents: ContentsClient):
         self.session_name = session_name
         self.contents = contents
+        self.last_upload_ignored_count: int = 0
 
     def _call(self, fn, *args, **kwargs):
         started = time.monotonic()
@@ -336,7 +447,10 @@ class RemoteFileService:
         skip_existing: bool = False,
         concurrency: int = 1,
         progress: Callable[[TransferProgress], None] | None = None,
+        include_ignored: bool = False,
+        ignore_patterns: Sequence[str] | None = None,
     ) -> FileTransferResult:
+        self.last_upload_ignored_count = 0
         if isinstance(concurrency, bool) or not isinstance(concurrency, int) or concurrency < 1:
             raise api_error(
                 "INVALID_CONCURRENCY",
@@ -378,6 +492,8 @@ class RemoteFileService:
                 skip_existing=skip_existing,
                 concurrency=concurrency,
                 progress=progress,
+                include_ignored=include_ignored,
+                ignore_patterns=ignore_patterns,
             )
         if not local.is_file():
             raise api_error(
@@ -444,7 +560,14 @@ class RemoteFileService:
         skip_existing: bool = False,
         concurrency: int = 1,
         progress: Callable[[TransferProgress], None] | None = None,
+        include_ignored: bool = False,
+        ignore_patterns: Sequence[str] | None = None,
     ) -> FileTransferResult:
+        patterns = _effective_upload_ignore_patterns(
+            include_ignored=include_ignored,
+            ignore_patterns=ignore_patterns,
+        )
+        ignored_count = 0
         ensured_dirs: set[str] = set()
         preexisting_dirs: set[str] = set()
         root_before = len(ensured_dirs)
@@ -460,8 +583,13 @@ class RemoteFileService:
             rel_dir = current.relative_to(local_root).as_posix()
             parent_remote = remote_root if rel_dir == "." else f"{remote_root}/{rel_dir}"
 
+            kept_dirnames: list[str] = []
             for dirname in dirnames:
                 candidate = current / dirname
+                rel_child = candidate.relative_to(local_root).as_posix()
+                if patterns and _matches_ignore_pattern(rel_child, dirname, patterns):
+                    ignored_count += 1
+                    continue
                 if candidate.is_symlink():
                     raise api_error(
                         "UNSAFE_LOCAL_SYMLINK",
@@ -470,15 +598,22 @@ class RemoteFileService:
                         retryable=False,
                         suggested_action="remove_symlinks_from_upload_tree",
                     )
-                child_remote = f"{remote_root}/{candidate.relative_to(local_root).as_posix()}"
+                child_remote = f"{remote_root}/{rel_child}"
                 _, created = self._ensure_remote_dir(
                     child_remote, ensured=ensured_dirs
                 )
                 if created == 0:
                     preexisting_dirs.add(child_remote)
                 dirs_created += created
+                kept_dirnames.append(dirname)
+            dirnames[:] = kept_dirnames
+
             for filename in filenames:
                 candidate = current / filename
+                rel = candidate.relative_to(local_root).as_posix()
+                if patterns and _matches_ignore_pattern(rel, filename, patterns):
+                    ignored_count += 1
+                    continue
                 if candidate.is_symlink():
                     raise api_error(
                         "UNSAFE_LOCAL_SYMLINK",
@@ -487,7 +622,6 @@ class RemoteFileService:
                         retryable=False,
                         suggested_action="remove_symlinks_from_upload_tree",
                     )
-                rel = candidate.relative_to(local_root).as_posix()
                 file_tasks.append(
                     (
                         candidate,
@@ -496,6 +630,8 @@ class RemoteFileService:
                         candidate.stat().st_size,
                     )
                 )
+
+        self.last_upload_ignored_count = ignored_count
 
         remote_listings: dict[str, dict[str, dict[str, Any]]] = {}
         if skip_existing and preexisting_dirs:
@@ -573,17 +709,20 @@ class RemoteFileService:
                     total_bytes += int(meta["byte_size"])
                     files_transferred += 1
 
-        return FileTransferResult(
-            session=self.session_name,
-            operation="upload",
-            local_path=str(local_root),
-            remote_path=remote_root,
-            byte_size=total_bytes,
-            files_transferred=files_transferred,
-            directories_created=dirs_created,
-            files_skipped=files_skipped,
-            bytes_skipped=bytes_skipped,
-        )
+        result_kwargs: dict[str, Any] = {
+            "session": self.session_name,
+            "operation": "upload",
+            "local_path": str(local_root),
+            "remote_path": remote_root,
+            "byte_size": total_bytes,
+            "files_transferred": files_transferred,
+            "directories_created": dirs_created,
+            "files_skipped": files_skipped,
+            "bytes_skipped": bytes_skipped,
+        }
+        if "ignored_count" in FileTransferResult.model_fields:
+            result_kwargs["ignored_count"] = ignored_count
+        return FileTransferResult(**result_kwargs)
 
     def _download_file_call(
         self,
@@ -635,7 +774,9 @@ class RemoteFileService:
         expected_sha256: str | None = None,
         skip_existing: bool = False,
         progress: Callable[[TransferProgress], None] | None = None,
+        min_free_mb: int | None = None,
     ) -> FileTransferResult:
+        effective_min_free_mb = _resolve_min_free_mb(min_free_mb)
         normalized = normalize_remote_path(remote_path)
         dest = Path(local_path)
         stat_data = self._call(self.contents.stat, normalized)
@@ -661,6 +802,7 @@ class RemoteFileService:
                 dest,
                 skip_existing=skip_existing,
                 progress=progress,
+                min_free_mb=effective_min_free_mb,
             )
 
         if not dest.parent.is_dir():
@@ -708,6 +850,17 @@ class RemoteFileService:
                 files_skipped=1,
                 bytes_skipped=size,
             )
+        raw_size = stat_data.get("size")
+        required_bytes = (
+            raw_size
+            if isinstance(raw_size, int) and not isinstance(raw_size, bool) and raw_size > 0
+            else 0
+        )
+        _check_local_disk_space(
+            dest,
+            required_bytes=required_bytes,
+            min_free_mb=effective_min_free_mb,
+        )
         meta = self._download_file_call(
             normalized,
             dest,
@@ -731,6 +884,7 @@ class RemoteFileService:
         *,
         skip_existing: bool = False,
         progress: Callable[[TransferProgress], None] | None = None,
+        min_free_mb: int = DEFAULT_DOWNLOAD_MIN_FREE_MB,
     ) -> FileTransferResult:
         if local_root.exists() and not local_root.is_dir():
             raise api_error(
@@ -741,18 +895,10 @@ class RemoteFileService:
                 suggested_action="choose_another_local_directory",
             )
         resolved_root = local_root.resolve(strict=False)
-        dirs_created = 0
-        if not local_root.exists():
-            local_root.mkdir(parents=True, exist_ok=True)
-            dirs_created += 1
+        planned_dirs: list[Path] = []
+        planned_files: list[tuple[str, Path, Any]] = []
 
-        total_bytes = 0
-        files_transferred = 0
-        files_skipped = 0
-        bytes_skipped = 0
-
-        def walk_remote(remote_dir: str, local_dir: Path) -> None:
-            nonlocal dirs_created, total_bytes, files_transferred, files_skipped, bytes_skipped
+        def plan_remote(remote_dir: str, local_dir: Path) -> None:
             listing = self._call(self.contents.list_dir, remote_dir)
             items = sorted(
                 listing.get("content") or [],
@@ -782,40 +928,75 @@ class RemoteFileService:
                             retryable=False,
                             suggested_action="choose_another_local_directory",
                         )
-                    if not target_local.exists():
-                        target_local.mkdir(parents=True, exist_ok=True)
-                        dirs_created += 1
-                    walk_remote(child_remote, target_local)
+                    planned_dirs.append(target_local)
+                    plan_remote(child_remote, target_local)
                 else:
-                    if skip_existing and self._local_matches_remote(
-                        target_local, remote_size=item.get("size")
-                    ):
-                        size = int(item["size"])
-                        files_skipped += 1
-                        bytes_skipped += size
-                        if progress is not None:
-                            progress(
-                                TransferProgress(
-                                    operation="download",
-                                    remote_path=child_remote,
-                                    bytes_transferred=size,
-                                    total_bytes=size,
-                                    chunk_index=0,
-                                    chunks_total=0,
-                                    elapsed_s=0.0,
-                                    skipped=True,
-                                )
-                            )
-                        continue
-                    meta = self._download_file_call(
-                        child_remote,
-                        target_local,
-                        progress=progress,
-                    )
-                    total_bytes += int(meta["byte_size"])
-                    files_transferred += 1
+                    planned_files.append((child_remote, target_local, item.get("size")))
 
-        walk_remote(remote_root, resolved_root)
+        plan_remote(remote_root, resolved_root)
+
+        to_download: list[tuple[str, Path]] = []
+        skipped_entries: list[tuple[str, int]] = []
+        required_bytes = 0
+        for child_remote, target_local, remote_size in planned_files:
+            if skip_existing and self._local_matches_remote(
+                target_local, remote_size=remote_size
+            ):
+                skipped_entries.append((child_remote, int(remote_size)))
+            else:
+                to_download.append((child_remote, target_local))
+                if (
+                    isinstance(remote_size, int)
+                    and not isinstance(remote_size, bool)
+                    and remote_size > 0
+                ):
+                    required_bytes += remote_size
+
+        _check_local_disk_space(
+            local_root,
+            required_bytes=required_bytes,
+            min_free_mb=min_free_mb,
+        )
+
+        dirs_created = 0
+        if not local_root.exists():
+            local_root.mkdir(parents=True, exist_ok=True)
+            dirs_created += 1
+        for planned_dir in planned_dirs:
+            if not planned_dir.exists():
+                planned_dir.mkdir(parents=True, exist_ok=True)
+                dirs_created += 1
+
+        files_skipped = 0
+        bytes_skipped = 0
+        for child_remote, size in skipped_entries:
+            files_skipped += 1
+            bytes_skipped += size
+            if progress is not None:
+                progress(
+                    TransferProgress(
+                        operation="download",
+                        remote_path=child_remote,
+                        bytes_transferred=size,
+                        total_bytes=size,
+                        chunk_index=0,
+                        chunks_total=0,
+                        elapsed_s=0.0,
+                        skipped=True,
+                    )
+                )
+
+        total_bytes = 0
+        files_transferred = 0
+        for child_remote, target_local in to_download:
+            meta = self._download_file_call(
+                child_remote,
+                target_local,
+                progress=progress,
+            )
+            total_bytes += int(meta["byte_size"])
+            files_transferred += 1
+
         return FileTransferResult(
             session=self.session_name,
             operation="download",
