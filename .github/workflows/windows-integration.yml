@@ -20,7 +20,7 @@ jobs:
     name: PowerShell launcher tests (pwsh)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Run PowerShell tests
         shell: pwsh
         run: ./windows/tests/Run-Tests.ps1
@@ -29,7 +29,7 @@ jobs:
     name: PowerShell launcher tests (Windows PowerShell)
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Run PowerShell tests
         shell: powershell
         run: ./windows/tests/Run-Tests.ps1
@@ -38,6 +38,6 @@ jobs:
     name: WSL helper tests
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Run shell tests
         run: bash windows/tests/shell/test-colab-win.sh
