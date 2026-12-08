@@ -30,13 +30,14 @@ Designed to support shebangs:
 See docs/run-command.md for the full design.
 """
 
+import contextlib
 import datetime
 import os
 import uuid
-from typing import List, Optional
+from typing import Any
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.durable_commands import _client_from_cli_state
 from colab_cli.client import (
@@ -44,10 +45,12 @@ from colab_cli.client import (
     ColabRequestError,
     PostAssignmentResponse,
     Variant,
+    resolve_assign_shape,
 )
 from colab_cli.commands.session import (
     _is_scope_error,
     _scope_remediation_message,
+    resolve_accelerator,
     spawn_keep_alive,
 )
 from colab_cli.runtime import ColabRuntime
@@ -55,28 +58,14 @@ from colab_cli.state import SessionState
 from colab_cli.utils import get_status_code, is_terminal_error
 
 
-# TODO(sethtroisi): dedupe this logic with similar in session.py
-def _resolve_accelerator(gpu: Optional[str], tpu: Optional[str]):
-    """Mirror the mapping logic in `commands.session.new`. Centralised so the
-    two commands stay in lock-step on supported accelerator names.
-    """
-    if tpu:
-        variant = Variant.TPU
-        accelerator = Accelerator.V5E1 if tpu.lower() == "v5e1" else Accelerator.V6E1
-        return variant, accelerator
-    if gpu:
-        mapping = {
-            "a100": Accelerator.A100,
-            "h100": Accelerator.H100,
-            "l4": Accelerator.L4,
-            "t4": Accelerator.T4,
-            "g4": Accelerator.G4,
-        }
-        return Variant.GPU, mapping.get(gpu.lower(), Accelerator.A100)
-    return Variant.DEFAULT, Accelerator.NONE
+def _resolve_accelerator(
+    gpu: str | None, tpu: str | None
+) -> tuple[Variant, Accelerator]:
+    """Delegate to the strict validator shared with `commands.session.new`."""
+    return resolve_accelerator(gpu, tpu)
 
 
-def _build_script_payload(script_path: str, script_args: List[str]) -> str:
+def _build_script_payload(script_path: str, script_args: list[str]) -> str:
     """Wrap the script body so it executes with native-`python`-like semantics.
 
     Specifically:
@@ -91,7 +80,7 @@ def _build_script_payload(script_path: str, script_args: List[str]) -> str:
     traceback line numbers from user code remain close to the original.
     """
     basename = os.path.basename(script_path)
-    with open(script_path, "r", encoding="utf-8") as f:
+    with open(script_path, encoding="utf-8") as f:
         body = f.read()
 
     # `repr()` produces a safe, round-trippable Python literal for arbitrary
@@ -197,7 +186,7 @@ def run_command(
         ),
     ],
     script_args: Annotated[
-        Optional[List[str]],
+        list[str] | None,
         typer.Argument(
             help=(
                 "Arguments forwarded to the script as sys.argv[1:]. "
@@ -206,7 +195,7 @@ def run_command(
         ),
     ] = None,
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             "-s",
             "--session",
@@ -217,11 +206,11 @@ def run_command(
         ),
     ] = None,
     tpu: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(help="TPU accelerator variant. Supported: v5e1, v6e1."),
     ] = None,
     gpu: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             help=(
                 "GPU accelerator variant. Supported: T4, L4, G4, H100, A100. "
@@ -229,6 +218,13 @@ def run_command(
             ),
         ),
     ] = None,
+    high_mem: Annotated[
+        bool,
+        typer.Option(
+            "--high-mem",
+            help="Request a high-RAM machine shape (Shape.HIGHMEM).",
+        ),
+    ] = False,
     keep: Annotated[
         bool,
         typer.Option(
@@ -240,7 +236,7 @@ def run_command(
         ),
     ] = False,
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="Timeout in seconds for code execution"),
     ] = 30.0,
 ):
@@ -270,6 +266,7 @@ def run_command(
             session=session,
             gpu=gpu,
             tpu=tpu,
+            high_mem=high_mem,
             keep=keep,
             timeout=timeout,
         )
@@ -277,11 +274,12 @@ def run_command(
 
     name = session or f"run-{uuid.uuid4().hex[:6]}"
     variant, accelerator = _resolve_accelerator(gpu, tpu)
+    shape = resolve_assign_shape(variant, accelerator, high_mem)
 
     typer.echo(f"[colab] Creating session '{name}'...", err=True)
     try:
         res = state.client.assign(
-            uuid.uuid4(), variant=variant, accelerator=accelerator
+            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
         )
     except ColabRequestError as e:
         # Mirror `colab new`'s friendly accelerator-quota message.
@@ -293,7 +291,7 @@ def run_command(
                 "--gpu/--tpu for a CPU runtime.",
                 err=True,
             )
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from e
         raise
 
     if isinstance(res, PostAssignmentResponse):
@@ -330,11 +328,9 @@ def run_command(
                 err=True,
             )
             typer.echo(_scope_remediation_message(state.auth_provider), err=True)
-            try:
+            with contextlib.suppress(Exception):
                 state.client.unassign(endpoint)
-            except Exception:
-                pass
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from e
         # Other failures: don't block — the daemon will retry.
 
     # AGENTS.md item 17: persist BEFORE spawning the daemon so the daemon's
@@ -394,7 +390,7 @@ def run_command(
                     err=True,
                 )
                 state.prune_session(name)
-                raise typer.Exit(1)
+                raise typer.Exit(1) from e
             raise
 
         payload = _build_script_payload(script, script_args)
@@ -429,10 +425,8 @@ def run_command(
         s.running = None
         state.store.add(s)
         # Best-effort runtime close (keeps remote kernel alive for --keep).
-        try:
+        with contextlib.suppress(Exception):
             runtime.stop()
-        except Exception:
-            pass
 
         if not keep:
             _teardown(name, s, reason=cleanup_reason)
@@ -448,6 +442,7 @@ def _durable_run(
     session: str | None,
     gpu: str | None,
     tpu: str | None,
+    high_mem: bool = False,
     keep: bool,
     timeout: float | None,
 ) -> None:
@@ -460,7 +455,10 @@ def _durable_run(
     name = session or f"run-{uuid.uuid4().hex[:6]}"
     source = _build_script_payload(script, script_args)
     with _client_from_cli_state() as client:
-        client.ensure_session(name, gpu=gpu, tpu=tpu)
+        ensure_kwargs: dict[str, Any] = {"gpu": gpu, "tpu": tpu}
+        if high_mem:
+            ensure_kwargs["high_mem"] = True
+        client.ensure_session(name, **ensure_kwargs)
         try:
             result = client.start_execution(
                 session=name,
@@ -471,9 +469,12 @@ def _durable_run(
                 },
                 execution_timeout=timeout,
             )
+            page = getattr(result, "output", None)
+            if page is None:
+                page = client.execution_output(result.execution_id)
             _render_durable_page(
                 client,
-                result.output,
+                page,
                 None,
                 suppress_error_names={"SystemExit"},
             )
@@ -510,31 +511,21 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
 
     typer.echo(f"[colab] Stopping session '{name}'...", err=True)
     if s.keep_alive_pid:
-        try:
+        with contextlib.suppress(Exception):
             kill_process(s.keep_alive_pid)
-        except Exception:
-            pass
 
-    try:
+    with contextlib.suppress(Exception):
         rt = ColabRuntime(s.url, s.token, kernel_id=s.kernel_id)
         rt.stop(shutdown_kernel=True)
-    except Exception:
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         state.client.unassign(s.endpoint)
-    except Exception:
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         state.store.remove(name)
-    except Exception:
-        pass
 
-    try:
+    with contextlib.suppress(Exception):
         state.history.log_event(name, "session_terminated", {"reason": reason})
-    except Exception:
-        pass
     typer.echo("[colab] Session terminated.", err=True)
 
 

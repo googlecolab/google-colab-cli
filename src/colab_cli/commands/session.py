@@ -12,14 +12,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import os
 import subprocess
 import sys
 import time
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.durable_commands import _client_from_cli_state
 from better_colab.errors import ExitCode, api_error
@@ -42,6 +43,7 @@ from colab_cli.client import (
     ColabRequestError,
     PostAssignmentResponse,
     Variant,
+    resolve_assign_shape,
 )
 from colab_cli.utils import get_status_code
 from colab_cli.state import SessionState
@@ -110,7 +112,7 @@ def _format_session_line(
     endpoint: str,
     accelerator: str,
     variant: str,
-    status: Optional[str] = None,
+    status: str | None = None,
 ) -> str:
     """Single source of truth for session display lines.
 
@@ -128,18 +130,88 @@ def _format_session_line(
     return " | ".join(parts)
 
 
+SUPPORTED_GPUS: dict[str, Accelerator] = {
+    "a100": Accelerator.A100,
+    "h100": Accelerator.H100,
+    "l4": Accelerator.L4,
+    "t4": Accelerator.T4,
+    "g4": Accelerator.G4,
+}
+SUPPORTED_TPUS: dict[str, Accelerator] = {
+    "v5e1": Accelerator.V5E1,
+    "v6e1": Accelerator.V6E1,
+}
+
+
+def resolve_accelerator(
+    gpu: str | None,
+    tpu: str | None,
+    *,
+    json_output: bool = False,
+) -> tuple[Variant, Accelerator]:
+    """Validate and resolve --gpu / --tpu flags without silent fallback."""
+    if gpu and tpu:
+        msg = "Options --gpu and --tpu are mutually exclusive."
+        if json_output:
+            emit_json_error(
+                "CONFLICTING_HARDWARE",
+                msg,
+                exit_code=ExitCode.USAGE,
+                retryable=False,
+                suggested_action="choose_gpu_or_tpu",
+            )
+        typer.echo(f"[colab] Error: {msg}", err=True)
+        raise typer.Exit(code=2)
+
+    if tpu:
+        accelerator = SUPPORTED_TPUS.get(tpu.lower())
+        if accelerator is None:
+            supported = ", ".join(k.upper() for k in SUPPORTED_TPUS)
+            msg = f"Unsupported TPU '{tpu}'. Supported TPUs: {supported}."
+            if json_output:
+                emit_json_error(
+                    "INVALID_TPU",
+                    msg,
+                    exit_code=ExitCode.USAGE,
+                    retryable=False,
+                    suggested_action="choose_a_supported_tpu",
+                )
+            typer.echo(f"[colab] Error: {msg}", err=True)
+            raise typer.Exit(code=2)
+        return Variant.TPU, accelerator
+
+    if gpu:
+        accelerator = SUPPORTED_GPUS.get(gpu.lower())
+        if accelerator is None:
+            supported = ", ".join(k.upper() for k in SUPPORTED_GPUS)
+            msg = f"Unsupported GPU '{gpu}'. Supported GPUs: {supported}."
+            if json_output:
+                emit_json_error(
+                    "INVALID_GPU",
+                    msg,
+                    exit_code=ExitCode.USAGE,
+                    retryable=False,
+                    suggested_action="choose_a_supported_gpu",
+                )
+            typer.echo(f"[colab] Error: {msg}", err=True)
+            raise typer.Exit(code=2)
+        return Variant.GPU, accelerator
+
+    return Variant.DEFAULT, Accelerator.NONE
+
+
 def new(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     tpu: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             help="TPU accelerator variant. Supported: v5e1, v6e1.",
         ),
     ] = None,
     gpu: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             help=(
                 "GPU accelerator variant. Supported: T4, L4, G4, H100, A100."
@@ -148,6 +220,13 @@ def new(
             ),
         ),
     ] = None,
+    high_mem: Annotated[
+        bool,
+        typer.Option(
+            "--high-mem",
+            help="Request a high-RAM machine shape (Shape.HIGHMEM).",
+        ),
+    ] = False,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -161,7 +240,10 @@ def new(
 
         def operation():
             with _client_from_cli_state() as client:
-                return client.ensure_session(name, gpu=gpu, tpu=tpu)
+                ensure_kwargs: dict[str, Any] = {"gpu": gpu, "tpu": tpu}
+                if high_mem:
+                    ensure_kwargs["high_mem"] = True
+                return client.ensure_session(name, **ensure_kwargs)
 
         _format_durable_operation(
             output_format,
@@ -172,28 +254,14 @@ def new(
 
     json_output = wants_json(output_format)
     name = session or uuid.uuid4().hex[:6]
-    variant = Variant.DEFAULT
-    accelerator = Accelerator.NONE
-
-    if tpu:
-        variant = Variant.TPU
-        accelerator = Accelerator.V5E1 if tpu.lower() == "v5e1" else Accelerator.V6E1
-    elif gpu:
-        variant = Variant.GPU
-        mapping = {
-            "a100": Accelerator.A100,
-            "h100": Accelerator.H100,
-            "l4": Accelerator.L4,
-            "t4": Accelerator.T4,
-            "g4": Accelerator.G4,
-        }
-        accelerator = mapping.get(gpu.lower(), Accelerator.A100)
+    variant, accelerator = resolve_accelerator(gpu, tpu, json_output=json_output)
+    shape = resolve_assign_shape(variant, accelerator, high_mem)
 
     if not json_output:
         typer.echo(f"[colab] Creating session '{name}'...")
     try:
         res = state.client.assign(
-            uuid.uuid4(), variant=variant, accelerator=accelerator
+            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
         )
     except ColabRequestError as e:
         # The Colab backend returns 400 when the caller is not entitled to the
@@ -217,7 +285,7 @@ def new(
                 "--gpu/--tpu for a CPU runtime.",
                 err=True,
             )
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from e
         if json_output:
             status_code = get_status_code(e)
             emit_json_error(
@@ -272,10 +340,8 @@ def new(
     except ColabRequestError as e:
         if get_status_code(e) == 403 and _is_scope_error(e):
             # Don't leak the assignment we just created.
-            try:
+            with contextlib.suppress(Exception):
                 state.client.unassign(endpoint)
-            except Exception:
-                pass
             if json_output:
                 emit_json_error(
                     "AUTHORIZATION_FAILED",
@@ -290,7 +356,7 @@ def new(
                 err=True,
             )
             typer.echo(_scope_remediation_message(state.auth_provider), err=True)
-            raise typer.Exit(code=1)
+            raise typer.Exit(code=1) from e
         # Other failures: don't block session creation — the daemon will
         # retry and log via the existing keep_alive_error event path.
 
@@ -324,7 +390,7 @@ def new(
 
 def restart_kernel(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     output_format: Annotated[
         str,
@@ -459,7 +525,7 @@ def _print_status_for(s: SessionState) -> None:
 
 def status(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     output_format: Annotated[
         str,
@@ -532,7 +598,7 @@ def status(
 
 def stop(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     endpoint: Annotated[str | None, typer.Option("--endpoint")] = None,
     output_format: Annotated[
@@ -594,11 +660,9 @@ def stop(
 
         kill_process(s.keep_alive_pid)
 
-    try:
+    with contextlib.suppress(Exception):
         runtime = ColabRuntime(s.url, s.token, kernel_id=s.kernel_id)
         runtime.stop(shutdown_kernel=True)
-    except Exception:
-        pass
 
     state.client.unassign(s.endpoint)
     state.store.remove(name)
@@ -654,7 +718,7 @@ def spawn_keep_alive(
         cmd.extend(["--config", config_path])
     cmd.extend(["keep-alive", endpoint, session_name])
     # Detach process
-    kwargs = {}
+    kwargs: dict[str, Any] = {}
     if sys.platform != "win32":
         kwargs["start_new_session"] = True
     else:
@@ -663,7 +727,7 @@ def spawn_keep_alive(
         DETACHED_PROCESS = 0x00000008
         kwargs["creationflags"] = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
 
-    p = subprocess.Popen(
+    p = subprocess.Popen(  # noqa: S603
         cmd,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
@@ -691,10 +755,10 @@ def keep_alive(
     max_duration = 24 * 3600
     consecutive_4xx = 0
     iterations = 0
-    last_error: Optional[Dict[str, Any]] = None
+    last_error: dict[str, Any] | None = None
 
     reason = "time_limit_reached"
-    extra: Dict[str, Any] = {}
+    extra: dict[str, Any] = {}
     while time.time() - start_time < max_duration:
         iterations += 1
         # Check if session still exists in local state
@@ -741,7 +805,7 @@ def keep_alive(
 
         time.sleep(60)
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "reason": reason,
         "iterations": iterations,
         "duration_seconds": round(time.time() - start_time, 2),

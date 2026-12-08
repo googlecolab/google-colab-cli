@@ -14,14 +14,19 @@
 
 import abc
 from dataclasses import dataclass
-from enum import Enum
+from enum import Enum, StrEnum
 import json
 import logging
 import re
-from typing import Dict, List, Optional, Union
+from typing import Any
 from urllib.parse import urljoin, urlparse, urlsplit, urlunsplit
 import uuid
 
+from colab_cli.consumption import (
+    CcuInfo,
+    ConsumptionUserInfo,
+    consumption_user_info_from_tunnel,
+)
 from colab_cli.utils import get_status_code
 from pydantic import BaseModel, Field, TypeAdapter
 import requests
@@ -65,7 +70,7 @@ def uuid_to_web_safe_base64(uuid_val: uuid.UUID) -> str:
     return transformed + padding
 
 
-class Accelerator(str, Enum):
+class Accelerator(StrEnum):
     NONE = "NONE"
     G4 = "G4"
     T4 = "T4"
@@ -76,7 +81,7 @@ class Accelerator(str, Enum):
     V6E1 = "V6E1"
 
 
-class Variant(str, Enum):
+class Variant(StrEnum):
     DEFAULT = "DEFAULT"
     GPU = "GPU"
     TPU = "TPU"
@@ -90,7 +95,31 @@ class AssignmentVariant(int, Enum):
 
 class Shape(int, Enum):
     STANDARD = 0
+    HIGHMEM = 1
     HIGH_RAM = 1
+
+
+def resolve_assign_shape(
+    variant: Variant | None,
+    accelerator: Accelerator | None,
+    high_mem: bool,
+) -> Shape:
+    """Resolve the requested machine shape for a Colab assignment.
+
+    Returns ``Shape.HIGHMEM`` when ``high_mem`` is True and ``Shape.STANDARD``
+    otherwise. Rejects contradictory variant/accelerator pairs.
+    """
+    if (
+        variant == Variant.DEFAULT
+        and accelerator is not None
+        and accelerator != Accelerator.NONE
+    ):
+        raise ValueError(
+            f"Accelerator '{accelerator.value}' cannot be combined with DEFAULT variant"
+        )
+    if high_mem:
+        return Shape.HIGHMEM
+    return Shape.STANDARD
 
 
 class RuntimeProxyInfo(BaseModel):
@@ -102,7 +131,7 @@ class RuntimeProxyInfo(BaseModel):
 class RuntimeProxyTokenResponse(BaseModel):
     token: str
     token_expires_in_seconds: int = Field(..., alias="tokenExpiresInSeconds")
-    url: Optional[str] = None
+    url: str | None = None
 
 
 class ListedAssignment(BaseModel):
@@ -114,7 +143,7 @@ class ListedAssignment(BaseModel):
 
 
 class ListedAssignments(BaseModel):
-    assignments: List[ListedAssignment]
+    assignments: list[ListedAssignment]
 
 
 class PostAssignmentResponse(BaseModel):
@@ -179,11 +208,11 @@ class Client:
         self,
         endpoint: str,
         method: str = "GET",
-        headers: Dict[str, str] = None,
-        params: Dict[str, str] = None,
-        schema: Optional[BaseModel] = None,
-        **kwargs,
-    ):
+        headers: dict[str, str] | None = None,
+        params: dict[str, str] | None = None,
+        schema: Any = None,
+        **kwargs: Any,
+    ) -> Any:
         parsed_endpoint = urlparse(endpoint)
         colab_hostname = urlparse(self.colab_domain).hostname
         if (
@@ -205,6 +234,16 @@ class Client:
             (parsed_log_url.scheme, parsed_log_url.netloc, parsed_log_url.path, "", "")
         )
         self.logger.debug(f"Request: {method} {safe_endpoint}")
+
+        # Upstream PR #316: Google's frontend rejects body-less POST requests
+        # (e.g. /tun/m/assign, /tun/m/unassign) with HTTP 411 Length Required.
+        if (
+            method.upper() == "POST"
+            and "data" not in kwargs
+            and "json" not in kwargs
+            and "files" not in kwargs
+        ):
+            kwargs["json"] = {}
 
         kwargs.setdefault("timeout", DEFAULT_HTTP_TIMEOUT)
         response = self.session.request(
@@ -239,12 +278,12 @@ class Client:
             return
         return TypeAdapter(schema).validate_python(json.loads(body))
 
-    def list_assignments(self) -> List[ListedAssignment]:
+    def list_assignments(self) -> list[ListedAssignment]:
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/assignments")
         assignments = self._issue_request(url, schema=ListedAssignments)
         return assignments.assignments
 
-    def refresh_runtime_proxy_info(self, endpoint: str) -> Optional[RuntimeProxyInfo]:
+    def refresh_runtime_proxy_info(self, endpoint: str) -> RuntimeProxyInfo | None:
         """Mint a fresh runtime proxy token (and URL) for an active assignment."""
         endpoint = _validate_endpoint(endpoint)
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/runtime-proxy-token")
@@ -294,23 +333,42 @@ class Client:
             url, method="POST", headers=headers, schema=BaseModel
         )
 
+    def get_consumption_user_info(self) -> ConsumptionUserInfo:
+        """Fetch compute unit balance, burn rate, and assignment count via TFE."""
+        url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/ccu-info")
+        ccu = self._issue_request(url, method="GET", schema=CcuInfo)
+        if ccu is None:
+            ccu = CcuInfo(
+                currentBalance=0.0,
+                consumptionRateHourly=0.0,
+                assignmentsCount=0,
+            )
+        return consumption_user_info_from_tunnel(ccu)
+
     def assign(
         self,
         notebook_hash: uuid.UUID,
-        variant: Optional[Variant] = None,
-        accelerator: Optional[Accelerator] = None,
-    ) -> Union[PostAssignmentResponse, Assignment]:
-        assignment = self._get_assignment(notebook_hash, variant, accelerator)
+        variant: Variant | None = None,
+        accelerator: Accelerator | None = None,
+        shape: Shape | None = None,
+    ) -> PostAssignmentResponse | Assignment:
+        assignment = self._get_assignment(
+            notebook_hash, variant, accelerator, shape=shape
+        )
         if isinstance(assignment, Assignment):
             return assignment
 
         try:
             res = self._post_assignment(
-                notebook_hash, assignment.token, variant, accelerator
+                notebook_hash,
+                assignment.token,
+                variant,
+                accelerator,
+                shape=shape,
             )
         except ColabRequestError as e:
             if get_status_code(e) == 412:
-                raise TooManyAssignmentsError(str(e))
+                raise TooManyAssignmentsError(str(e)) from e
             raise e
 
         return res
@@ -318,37 +376,48 @@ class Client:
     def _build_assign_url(
         self,
         notebook_hash: uuid.UUID,
-        variant: Optional[Variant] = None,
-        accelerator: Optional[Accelerator] = None,
+        variant: Variant | None = None,
+        accelerator: Accelerator | None = None,
+        shape: Shape | None = None,
     ) -> str:
         url = urljoin(self.colab_domain, f"{TUN_ENDPOINT}/assign")
-        params = {"nbh": uuid_to_web_safe_base64(notebook_hash)}
+        params: dict[str, str] = {"nbh": uuid_to_web_safe_base64(notebook_hash)}
         if variant:
             params["variant"] = variant.value
         if accelerator:
             params["accelerator"] = accelerator.value
+        if shape is not None and shape != Shape.STANDARD:
+            params["shape"] = str(shape.value)
 
         req = requests.Request("GET", url, params=params)
         prep = req.prepare()
+        if prep.url is None:
+            raise ValueError("Failed to prepare assignment request URL")
         return prep.url
 
     def _get_assignment(
         self,
         notebook_hash: uuid.UUID,
-        variant: Optional[Variant] = None,
-        accelerator: Optional[Accelerator] = None,
-    ) -> Union[GetAssignmentResponse, Assignment]:
-        url = self._build_assign_url(notebook_hash, variant, accelerator)
-        return self._issue_request(url, schema=Union[GetAssignmentResponse, Assignment])
+        variant: Variant | None = None,
+        accelerator: Accelerator | None = None,
+        shape: Shape | None = None,
+    ) -> GetAssignmentResponse | Assignment:
+        url = self._build_assign_url(
+            notebook_hash, variant, accelerator, shape=shape
+        )
+        return self._issue_request(url, schema=GetAssignmentResponse | Assignment)
 
     def _post_assignment(
         self,
         notebook_hash: uuid.UUID,
         xsrf_token: str,
-        variant: Optional[Variant] = None,
-        accelerator: Optional[Accelerator] = None,
+        variant: Variant | None = None,
+        accelerator: Accelerator | None = None,
+        shape: Shape | None = None,
     ) -> PostAssignmentResponse:
-        url = self._build_assign_url(notebook_hash, variant, accelerator)
+        url = self._build_assign_url(
+            notebook_hash, variant, accelerator, shape=shape
+        )
         headers = {COLAB_XSRF_TOKEN_HEADER["key"]: xsrf_token}
         return self._issue_request(
             url, method="POST", headers=headers, schema=PostAssignmentResponse
