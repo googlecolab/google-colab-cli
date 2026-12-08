@@ -43,6 +43,13 @@ COLAB_CLIENT_AGENT_HEADER = {
 COLAB_XSRF_TOKEN_HEADER = {"key": "X-Goog-Colab-Token", "value": ""}
 
 
+class _EmptyChunkedBody:
+    """A re-iterable empty body that requests sends with chunked encoding."""
+
+    def __iter__(self):
+        return iter(())
+
+
 @dataclass
 class ColabEnvironment(abc.ABC):
     domain: str
@@ -272,6 +279,18 @@ class Client:
             return v
         return v[len(XSSI_PREFIX) :]
 
+    def _uses_proxy(self, endpoint: str) -> bool:
+        """Whether requests would send this endpoint through a proxy."""
+        proxies = (
+            requests.utils.get_environ_proxies(endpoint)
+            if getattr(self.session, "trust_env", True)
+            else {}
+        )
+        session_proxies = getattr(self.session, "proxies", None)
+        if isinstance(session_proxies, dict):
+            proxies = {**proxies, **session_proxies}
+        return bool(requests.utils.select_proxy(endpoint, proxies))
+
     def _issue_request(
         self,
         endpoint: str,
@@ -299,12 +318,15 @@ class Client:
             if timeout:
                 kwargs["timeout"] = float(timeout)
 
-        # Some Google frontend edges reject body-less POSTs with 411 Length
-        # Required even when requests emits Content-Length: 0.
+        # A body-less POST picks the shape its transport can deliver:
+        # direct requests keep a minimal JSON body, while proxied requests
+        # use an empty chunked body when the proxy rejects Content-Length.
         if method.upper() == "POST" and not any(
             kwargs.get(k) is not None for k in ("data", "json", "files")
         ):
-            kwargs["data"] = b"{}"
+            kwargs["data"] = (
+                _EmptyChunkedBody() if self._uses_proxy(endpoint) else b"{}"
+            )
 
         self.logger.debug(f"Request: {method} {endpoint}")
         self.logger.debug(f"Params: {params}")

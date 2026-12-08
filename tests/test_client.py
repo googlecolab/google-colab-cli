@@ -47,6 +47,24 @@ def client(mock_session):
     return Client(Prod(), mock_session)
 
 
+@pytest.fixture(autouse=True)
+def isolate_proxies(monkeypatch):
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(requests.utils, "getproxies", lambda: {})
+
+
+@pytest.fixture
+def env_proxies(monkeypatch):
+    import urllib.request
+
+    monkeypatch.setattr(
+        requests.utils, "getproxies", urllib.request.getproxies_environment
+    )
+    return monkeypatch
+
+
 def test_request_timeout_override_and_explicit_precedence(
     client, mock_session, monkeypatch
 ):
@@ -319,6 +337,91 @@ def test_get_does_not_attach_default_post_body(client, mock_session):
 
     client._issue_request("https://colab.research.google.com/test", method="GET")
     assert "data" not in mock_session.request.call_args.kwargs
+
+
+def test_proxied_bodyless_post_uses_chunked_body(client, mock_session, env_proxies):
+    env_proxies.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    mock_session.request.return_value.text = ""
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign", method="POST"
+    )
+
+    data = mock_session.request.call_args.kwargs["data"]
+    assert not isinstance(data, (bytes, str))
+    assert list(data) == []
+    prepared = requests.Request(
+        "POST", "https://colab.research.google.com/tun/m/assign", data=data
+    ).prepare()
+    assert prepared.headers.get("Transfer-Encoding") == "chunked"
+    assert "Content-Length" not in prepared.headers
+
+
+def test_session_proxy_uses_chunked_body(client, mock_session):
+    mock_session.proxies = {"https": "http://proxy.example:3128"}
+    mock_session.request.return_value.text = ""
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign", method="POST"
+    )
+
+    data = mock_session.request.call_args.kwargs["data"]
+    assert not isinstance(data, (bytes, str))
+    assert list(data) == []
+
+
+def test_trust_env_false_ignores_environment_proxy(client, mock_session, env_proxies):
+    env_proxies.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    mock_session.trust_env = False
+    mock_session.proxies = {}
+    mock_session.request.return_value.text = ""
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign", method="POST"
+    )
+
+    assert mock_session.request.call_args.kwargs["data"] == b"{}"
+
+
+def test_proxied_bodyless_post_respects_no_proxy(client, mock_session, env_proxies):
+    env_proxies.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    env_proxies.setenv("NO_PROXY", "colab.research.google.com")
+    mock_session.request.return_value.text = ""
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign", method="POST"
+    )
+
+    assert mock_session.request.call_args.kwargs["data"] == b"{}"
+
+
+def test_proxied_post_with_explicit_body_is_unchanged(
+    client, mock_session, env_proxies
+):
+    env_proxies.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    mock_session.request.return_value.text = ""
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign",
+        method="POST",
+        json={"accelerator": "NONE"},
+    )
+
+    assert "data" not in mock_session.request.call_args.kwargs
+    assert mock_session.request.call_args.kwargs["json"] == {"accelerator": "NONE"}
+
+
+def test_lowercase_proxied_post_uses_chunked_body(client, mock_session, env_proxies):
+    env_proxies.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    mock_session.request.return_value.text = ""
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign", method="post"
+    )
+
+    data = mock_session.request.call_args.kwargs["data"]
+    assert not isinstance(data, (bytes, str))
+    assert list(data) == []
 
 
 def test_client_assign_existing(client, mock_session):
