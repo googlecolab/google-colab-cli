@@ -6,7 +6,7 @@ import argparse
 import asyncio
 import contextlib
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 import logging
 import math
 import os
@@ -14,7 +14,8 @@ from pathlib import Path
 import signal
 import threading
 import time
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 from colab_cli.utils import get_status_code
 
@@ -32,7 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def _timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 def _configured_interval(interval_seconds: float | None) -> float:

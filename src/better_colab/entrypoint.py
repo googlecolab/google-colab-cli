@@ -49,24 +49,24 @@ def _parse_fast_status(args: list[str]) -> dict[str, Any] | None:
     include: list[str] = []
     output_format: str | None = None
     while index < len(args):
-        token = args[index]
-        if token in {"--format", "--include"}:
+        arg = args[index]
+        if arg in {"--format", "--include"}:
             index += 1
             if index >= len(args):
                 return None
             value = args[index]
-            if token == "--format":
+            if arg == "--format":
                 output_format = value
             else:
                 include.append(value)
-        elif token.startswith("--format="):
-            output_format = token.split("=", 1)[1]
-        elif token.startswith("--include="):
-            include.append(token.split("=", 1)[1])
-        elif token.startswith("-") or execution_id is not None:
+        elif arg.startswith("--format="):
+            output_format = arg.split("=", 1)[1]
+        elif arg.startswith("--include="):
+            include.append(arg.split("=", 1)[1])
+        elif arg.startswith("-") or execution_id is not None:
             return None
         else:
-            execution_id = token
+            execution_id = arg
         index += 1
 
     if execution_id is None or (output_format or "").lower() != "json":

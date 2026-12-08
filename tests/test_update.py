@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 
 import pytest
 from typer.testing import CliRunner
@@ -241,7 +241,7 @@ def test_non_update_command_never_runs_background_check(
     """Update checks are explicit; ordinary commands never touch the network."""
     app_version("1.0.0")
     mock_pypi({"info": {"version": "1.1.0"}})
-    fake_settings(last_check=datetime.now(timezone.utc) - timedelta(days=2))
+    fake_settings(last_check=datetime.now(UTC) - timedelta(days=2))
     check = mocker.spy(auto_update, "check_for_updates")
 
     result = runner.invoke(app, ["sessions"])
@@ -256,7 +256,7 @@ def test_non_update_command_never_shows_cached_banner(
     """Cached update state must not pollute command output."""
     app_version("1.0.0")
     fake_settings(
-        last_check=datetime.now(timezone.utc) - timedelta(hours=1),
+        last_check=datetime.now(UTC) - timedelta(hours=1),
         latest_version="1.2.0",
     )
     mocker.patch("colab_cli.auto_update.check_for_updates")
@@ -289,7 +289,7 @@ def test_auto_update_does_not_run_when_stale(
 ):
     app_version("1.0.0")
     mock_pypi({"info": {"version": "1.1.0"}})
-    fake_settings(last_check=datetime.now(timezone.utc) - timedelta(days=2))
+    fake_settings(last_check=datetime.now(UTC) - timedelta(days=2))
     check = mocker.spy(auto_update, "check_for_updates")
 
     result = runner.invoke(app, ["sessions"])
@@ -299,7 +299,7 @@ def test_auto_update_does_not_run_when_stale(
 
 
 def test_auto_update_skips_when_recent(mocker, fake_settings):
-    fake_settings(last_check=datetime.now(timezone.utc) - timedelta(hours=1))
+    fake_settings(last_check=datetime.now(UTC) - timedelta(hours=1))
     mock_check = mocker.patch("colab_cli.auto_update.check_for_updates")
 
     runner.invoke(app, ["sessions"])
@@ -368,7 +368,7 @@ def test_cached_banner_not_shown_when_throttled(
     """Cached versions are observed only by the explicit update command."""
     app_version("1.0.0")
     fake_settings(
-        last_check=datetime.now(timezone.utc) - timedelta(hours=1),
+        last_check=datetime.now(UTC) - timedelta(hours=1),
         latest_version="1.2.0",
     )
     mock_check = mocker.patch("colab_cli.auto_update.check_for_updates")
@@ -384,7 +384,7 @@ def test_cached_banner_suppressed_when_up_to_date(mocker, app_version, fake_sett
     no banner should appear."""
     app_version("1.2.0")
     fake_settings(
-        last_check=datetime.now(timezone.utc) - timedelta(hours=1),
+        last_check=datetime.now(UTC) - timedelta(hours=1),
         latest_version="1.2.0",
     )
     mock_check = mocker.patch("colab_cli.auto_update.check_for_updates")
@@ -402,7 +402,7 @@ def test_cached_banner_skipped_for_update_subcommand(
     duplicate the banner from the cache."""
     app_version("1.0.0")
     fake_settings(
-        last_check=datetime.now(timezone.utc) - timedelta(hours=1),
+        last_check=datetime.now(UTC) - timedelta(hours=1),
         latest_version="1.2.0",
     )
     # Stub check_for_updates so we can assert the callback didn't print twice.
@@ -452,7 +452,7 @@ def test_background_check_skipped_for_quiet_subcommands(
     fake_settings(
         # Force the daily fetch to be DUE: if the callback runs at all, it
         # would call check_for_updates() and we'd see the assertion fail.
-        last_check=datetime.now(timezone.utc) - timedelta(days=2),
+        last_check=datetime.now(UTC) - timedelta(days=2),
         # Also seed a cached newer version so we'd see the cached banner if
         # the callback fell through to maybe_show_cached_banner instead.
         latest_version="1.2.0",

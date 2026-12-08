@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import contextlib
 import json
 import logging
 import os
@@ -102,15 +103,11 @@ def on_open(ws):
                         # wait a short grace period for the shell's goodbye
                         # output to drain back to us, then close the websocket
                         # ourselves to guarantee the client unblocks.
-                        try:
+                        with contextlib.suppress(Exception):
                             ws.send(json.dumps({"data": "exit\n"}))
-                        except Exception:
-                            pass
                         time.sleep(PIPED_EOF_GRACE_SECONDS)
-                        try:
+                        with contextlib.suppress(Exception):
                             ws.close()
-                        except Exception:
-                            pass
                     break
                 ws.send(json.dumps({"data": char}))
             except Exception:
@@ -133,8 +130,8 @@ def connect_console(session: SessionState):
     ws_url = f"{ws_scheme}://{parsed.netloc}/colab/tty?colab-runtime-proxy-token={session.token}"
 
     is_tty = sys.stdin.isatty()
-    fd = sys.stdin.fileno() if is_tty else None
-    old_settings = termios.tcgetattr(fd) if is_tty else None
+    fd: int | None = sys.stdin.fileno() if is_tty else None
+    old_settings = termios.tcgetattr(fd) if fd is not None else None
 
     ws = websocket.WebSocketApp(
         url=ws_url,
@@ -150,7 +147,7 @@ def connect_console(session: SessionState):
             send_terminal_size(ws)
 
     try:
-        if is_tty:
+        if fd is not None:
             tty.setraw(fd, termios.TCSANOW)
             signal.signal(signal.SIGWINCH, handle_sigwinch)
 
@@ -164,7 +161,7 @@ def connect_console(session: SessionState):
                 # We raise a standard exception that the caller can recognize
                 raise RuntimeError(f"Connection failed: {err_msg}")
     finally:
-        if is_tty:
+        if fd is not None and old_settings is not None:
             # Always ensure the terminal is restored to its original state
             termios.tcsetattr(fd, termios.TCSANOW, old_settings)
             # Restore the default signal handler for resize

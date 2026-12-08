@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.client import BetterColabClient
 from better_colab.commands import _emit_json_operation
@@ -22,7 +22,7 @@ def _run_text(operation, render) -> None:
         result = operation()
     except BetterColabError as error:
         typer.echo(error.error.message, err=True)
-        raise typer.Exit(code=int(error.exit_code))
+        raise typer.Exit(code=int(error.exit_code)) from error
     render(result)
 
 

@@ -6,6 +6,7 @@ import pytest
 from better_colab.execution import ExecutionCoordinator
 from better_colab.kernel_transport import KernelEvent, PreparedExecution, ReadinessProof
 from better_colab.storage import DurableStore, ProfileSpec, StatePaths
+from datetime import UTC
 
 
 @pytest.fixture
@@ -160,8 +161,8 @@ class _ProbeTransport:
     def next_event(self, timeout):
         try:
             return self.events.get(timeout=timeout)
-        except queue.Empty:
-            raise TimeoutError
+        except queue.Empty as error:
+            raise TimeoutError from error
 
     def close(self):
         self.closed = True
@@ -205,10 +206,10 @@ def test_nonce_probe_is_serialized_cached_and_invalidated_on_close(
 def test_kernel_worker_refreshes_expiring_token_and_retries_once_on_auth_error(
     paths, profile
 ):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
     from websocket import WebSocketBadStatusException
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     iso = lambda dt: dt.isoformat().replace("+00:00", "Z")  # noqa: E731
     store = DurableStore(paths=paths, profile=profile)
     try:

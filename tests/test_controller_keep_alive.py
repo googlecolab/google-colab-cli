@@ -17,6 +17,7 @@ from better_colab.protocol import INTERNAL_PROTOCOL_VERSION
 from better_colab.session_manager import SessionManager
 from better_colab.storage import DurableStore, ProfileSpec, StatePaths
 from colab_cli.client import Client, ColabRequestError, DEFAULT_HTTP_TIMEOUT, Prod
+from datetime import UTC
 
 
 runner = CliRunner()
@@ -421,11 +422,11 @@ def test_keep_alive_manager_invokes_refresh_token_and_survives_transient_error(
 def test_controller_refreshes_expiring_token_via_keep_alive_connection_and_health(
     tmp_path, monkeypatch
 ):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
     paths = StatePaths(state_dir=tmp_path / "s", runtime_dir=tmp_path / "r")
     profile = _profile(tmp_path)
-    soon = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat().replace(
+    soon = (datetime.now(UTC) + timedelta(minutes=2)).isoformat().replace(
         "+00:00", "Z"
     )
     canary = "CANARY-FRESH-PROXY-TOKEN"
@@ -495,12 +496,12 @@ def test_controller_refreshes_expiring_token_via_keep_alive_connection_and_healt
 def test_session_connection_auto_refreshes_and_client_refresh_calls_rpc(
     tmp_path, monkeypatch, mocker
 ):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
     from better_colab import BetterColabClient, BetterColabError
 
     paths = StatePaths(state_dir=tmp_path / "s", runtime_dir=tmp_path / "r")
     profile = _profile(tmp_path)
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     iso = lambda dt: dt.isoformat().replace("+00:00", "Z")  # noqa: E731
     with DurableStore(paths=paths, profile=profile) as store:
         store.upsert_session(

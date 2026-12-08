@@ -113,7 +113,7 @@ def _run_isolated_remote(
     output = io.StringIO()
     namespace = {}
     with redirect_stdout(output):
-        exec(
+        exec(  # noqa: S102
             compile(isolated, "<drive-readonly-runtime>", "exec"),
             namespace,
         )
@@ -179,7 +179,7 @@ def test_loopback_capture_rejects_wrong_state_then_accepts_exact_callback(
 
         def callback():
             try:
-                urlopen(
+                urlopen(  # noqa: S310
                     redirect_uri
                     + "?"
                     + urlencode({"state": "wrong", "code": "wrong-code"}),
@@ -187,7 +187,7 @@ def test_loopback_capture_rejects_wrong_state_then_accepts_exact_callback(
                 )
             except HTTPError as error:
                 assert error.code == 400
-            with urlopen(
+            with urlopen(  # noqa: S310
                 redirect_uri + "?" + urlencode({"state": state, "code": "right-code"}),
                 timeout=2,
             ) as response:

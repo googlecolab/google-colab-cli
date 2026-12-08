@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 
 from typer.testing import CliRunner
 
@@ -21,7 +21,7 @@ def test_execution_prune_defaults_to_dry_run_json(monkeypatch, mocker, tmp_path)
             "execution",
             "prune",
             "--before",
-            datetime(2099, 1, 1, tzinfo=timezone.utc).isoformat(),
+            datetime(2099, 1, 1, tzinfo=UTC).isoformat(),
             "--format=json",
         ],
     )

@@ -2,7 +2,7 @@ import json
 import os
 import sqlite3
 import stat
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
 
 import pytest
@@ -20,7 +20,7 @@ from better_colab.storage import (
 
 
 def _utc(year: int, month: int, day: int) -> datetime:
-    return datetime(year, month, day, tzinfo=timezone.utc)
+    return datetime(year, month, day, tzinfo=UTC)
 
 
 @pytest.fixture
@@ -300,24 +300,26 @@ def test_legacy_import_is_one_time_non_destructive_and_detects_changes(paths, pr
 
 
 def test_transactions_roll_back_at_crash_boundaries(store):
-    with pytest.raises(RuntimeError, match="simulated crash"):
-        with store.transaction() as connection:
-            connection.execute(
-                "INSERT INTO execution_batches "
-                "(batch_id, profile_id, session_name, state, "
-                "continue_on_error, created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    "batch-crash",
-                    store.profile.profile_id,
-                    "training",
-                    "queued",
-                    0,
-                    "2026-01-01T00:00:00Z",
-                    "2026-01-01T00:00:00Z",
-                ),
-            )
-            raise RuntimeError("simulated crash")
+    with (
+        pytest.raises(RuntimeError, match="simulated crash"),
+        store.transaction() as connection,
+    ):
+        connection.execute(
+            "INSERT INTO execution_batches "
+            "(batch_id, profile_id, session_name, state, "
+            "continue_on_error, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                "batch-crash",
+                store.profile.profile_id,
+                "training",
+                "queued",
+                0,
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+        raise RuntimeError("simulated crash")
 
     assert store.get_batch("batch-crash") is None
 

@@ -12,10 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from typing import Optional
 
+import contextlib
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from colab_cli import auto_update
 from colab_cli.auto_update import get_app_version
@@ -33,7 +33,7 @@ def pay():
 
 def url(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     host: Annotated[
         str,
@@ -128,7 +128,7 @@ def url(
 
 def log(
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             "-s",
             "--session",
@@ -136,13 +136,13 @@ def log(
         ),
     ] = None,
     lines: Annotated[
-        Optional[int],
+        int | None,
         typer.Option(
             "-n", "--lines", help="Number of lines to show/export (default: all)"
         ),
     ] = None,
     type: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             "-t",
             "--type",
@@ -150,7 +150,7 @@ def log(
         ),
     ] = None,
     output: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             "-o",
             "--output",
@@ -273,7 +273,7 @@ def whoami():
         creds.refresh(_GoogleAuthRequest())
     except Exception as e:
         typer.echo(f"[colab] whoami: failed to refresh credentials: {e}", err=True)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     token = creds.token
     if not token:
@@ -290,7 +290,7 @@ def whoami():
     qs = urllib.parse.urlencode({"access_token": token})
     url = f"https://oauth2.googleapis.com/tokeninfo?{qs}"
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        with urllib.request.urlopen(url, timeout=10) as resp:  # noqa: S310
             body = resp.read().decode("utf-8")
             info = json.loads(body)
     except urllib.error.HTTPError as e:
@@ -305,10 +305,10 @@ def whoami():
             f"[colab] whoami: tokeninfo returned HTTP {e.code}: {err_body or e.reason}",
             err=True,
         )
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
     except Exception as e:
         typer.echo(f"[colab] whoami: tokeninfo request failed: {e}", err=True)
-        raise typer.Exit(code=1)
+        raise typer.Exit(code=1) from None
 
     # Format. Provider name from the AuthProvider enum (e.g. "adc"); email
     # may be missing for tokens scoped without `userinfo.email`, in which
@@ -382,13 +382,11 @@ def _print_resource(filename: str) -> None:
     import os
 
     content = None
-    try:
+    with contextlib.suppress(Exception):
         # Try reading from package resources
         ref = importlib.resources.files("colab_cli").joinpath(filename)
         if ref.is_file():
             content = ref.read_text(encoding="utf-8")
-    except Exception:
-        pass
 
     if not content:
         # Fallback to local file for development
@@ -396,11 +394,10 @@ def _print_resource(filename: str) -> None:
             os.path.join(os.path.dirname(__file__), f"../../../{filename}")
         )
         if os.path.exists(local_path):
-            try:
-                with open(local_path, "r", encoding="utf-8") as f:
-                    content = f.read()
-            except Exception:
-                pass
+            with contextlib.suppress(Exception), open(
+                local_path, encoding="utf-8"
+            ) as f:
+                content = f.read()
 
     if content:
         typer.echo(content)

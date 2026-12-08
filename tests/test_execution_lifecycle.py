@@ -85,10 +85,10 @@ class _ScriptedTransport:
     def next_event(self, timeout):
         try:
             return self.events.get(timeout=timeout)
-        except queue.Empty:
+        except queue.Empty as error:
             if self.block:
-                raise TimeoutError
-            raise RuntimeError("script exhausted")
+                raise TimeoutError from error
+            raise RuntimeError("script exhausted") from error
 
     def interrupt(self):
         self.interrupt_calls += 1

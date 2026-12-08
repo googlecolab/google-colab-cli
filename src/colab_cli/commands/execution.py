@@ -23,8 +23,7 @@ import typer
 import uuid
 from nbformat.v4 import new_output
 from rich.console import Console
-from typing import Optional
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.compatibility import compatibility_session_lease
 from better_colab.durable_commands import _client_from_cli_state
@@ -176,7 +175,10 @@ def _render_durable_page(
 
 
 def _render_durable_execution(client, result, output_image: str | None) -> None:
-    _render_durable_page(client, result.output, output_image)
+    page = getattr(result, "output", None)
+    if page is None:
+        page = client.execution_output(result.execution_id)
+    _render_durable_page(client, page, output_image)
     if result.state in FAILED_EXECUTION_STATES and result.error_name:
         typer.echo(
             f"{result.error_name}: {result.error_value or ''}",
@@ -258,16 +260,16 @@ def _durable_notebook_execution(
 
 def exec_command(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     file: Annotated[
-        Optional[str], typer.Option("-f", "--file", help="File to execute")
+        str | None, typer.Option("-f", "--file", help="File to execute")
     ] = None,
     output_image: Annotated[
-        Optional[str], typer.Option("--output-image", help="Path to save plot")
+        str | None, typer.Option("--output-image", help="Path to save plot")
     ] = None,
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="Timeout in seconds for code execution"),
     ] = 30.0,
     write_output: Annotated[
@@ -326,7 +328,7 @@ def exec_command(
     if file:
         if file.endswith(".ipynb"):
             typer.echo(f"[colab] Parsing notebook '{file}'...")
-            with open(file, "r", encoding="utf-8") as f:
+            with open(file, encoding="utf-8") as f:
                 nb = nbformat.read(f, as_version=4)
                 for cell in nb.cells:
                     # nbformat v4.5+ requires 'id' at the top level
@@ -338,7 +340,7 @@ def exec_command(
                             {"code": cell.source, "id": cell.id, "cell": cell}
                         )
         else:
-            with open(file, "r") as f:
+            with open(file) as f:
                 code_blocks.append({"code": f.read(), "id": None})
     else:
         if is_stdin_tty():
@@ -376,7 +378,7 @@ def exec_command(
                 f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
             )
             state.prune_session(name)
-            raise typer.Exit(1)
+            raise typer.Exit(1) from None
         raise e
 
     try:
@@ -438,10 +440,10 @@ def exec_command(
 
 def repl(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     output_image: Annotated[
-        Optional[str], typer.Option("--output-image", help="Path to save plot")
+        str | None, typer.Option("--output-image", help="Path to save plot")
     ] = None,
 ):
     """Start an interactive REPL"""
@@ -502,7 +504,7 @@ def repl(
                     "(404/401). Cleaning up."
                 )
                 state.prune_session(name)
-                raise typer.Exit(1)
+                raise typer.Exit(1) from None
             raise e
 
         if not interactive:
@@ -553,7 +555,7 @@ def repl(
 
 def console(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
 ):
     """Connect to raw TTY console"""
@@ -577,7 +579,7 @@ def console(
                     "(404/401). Cleaning up."
                 )
                 state.prune_session(name)
-                raise typer.Exit(1)
+                raise typer.Exit(1) from None
             raise e
         finally:
             s.running = None

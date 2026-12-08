@@ -28,9 +28,13 @@
 # If you `colab stop` or the session expires, you'll need to re-pipe it (step 2).
 # -----------------------------------------------------------------------------
 
-import os
+import subprocess
+import sys
 
-os.system("pip install -q -U 'bitsandbytes>=0.46.1'")
+subprocess.run(  # noqa: S603
+    [sys.executable, "-m", "pip", "install", "-q", "-U", "bitsandbytes>=0.46.1"],
+    check=True,
+)
 
 import torch  # noqa: E402
 from datasets import load_dataset  # noqa: E402

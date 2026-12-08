@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import hashlib
 import http.server
 import json
@@ -31,12 +32,13 @@ GOOGLE_AUTH_URIS = frozenset(
         "https://accounts.google.com/o/oauth2/v2/auth",
     }
 )
-GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"
+GOOGLE_TOKEN_URI = "https://oauth2.googleapis.com/token"  # noqa: S105
 GOOGLE_REVOKE_URI = "https://oauth2.googleapis.com/revoke"
+# Remote Colab VM tmpfs path for volatile credentials (never local host).
 REMOTE_CREDENTIAL_PATH = (
-    "/dev/shm/better-colab/credentials/google-drive-readonly.json"
+    "/dev/shm/better-colab/credentials/google-drive-readonly.json"  # noqa: S108
 )
-REMOTE_SECRET_PROMPT = "BETTER_COLAB_DRIVE_READONLY_PAYLOAD"
+REMOTE_SECRET_PROMPT = "BETTER_COLAB_DRIVE_READONLY_PAYLOAD"  # noqa: S105
 REMOTE_RESULT_PREFIX = "BETTER_COLAB_DRIVE_READONLY_RESULT:"
 MAX_OAUTH_CONFIG_BYTES = 64 * 1024
 MAX_REMOTE_RESULT_BYTES = 64 * 1024
@@ -324,10 +326,10 @@ def capture_authorization_code(
                 self.send_error(400)
                 return
             body = (
-                "<!doctype html><meta charset=utf-8>"
-                "<title>Better Colab authorization received</title>"
-                "Authorization response received. Return to Better Colab."
-            ).encode("utf-8")
+                b"<!doctype html><meta charset=utf-8>"
+                b"<title>Better Colab authorization received</title>"
+                b"Authorization response received. Return to Better Colab."
+            )
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -884,10 +886,8 @@ class DriveRuntimeExecutor:
         finally:
             payload_text = None
             if runtime is not None:
-                try:
+                with contextlib.suppress(Exception):
                     runtime.stop()
-                except Exception:
-                    pass
 
     def authorize(
         self,

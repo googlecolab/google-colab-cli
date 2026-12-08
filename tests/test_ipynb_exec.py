@@ -204,7 +204,7 @@ class TestIpynbExec(unittest.TestCase):
 
             output_nb_path = self.nb_path.replace(".ipynb", "_output.ipynb")
             self.assertTrue(os.path.exists(output_nb_path))
-            with open(output_nb_path, "r", encoding="utf-8") as f:
+            with open(output_nb_path, encoding="utf-8") as f:
                 output_nb = nbformat.read(f, as_version=4)
 
             self.assertEqual(len(output_nb.cells), 3)

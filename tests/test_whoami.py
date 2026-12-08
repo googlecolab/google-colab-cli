@@ -68,19 +68,21 @@ def test_whoami_prints_human_readable_summary(mock_common_state, capsys):
         "audience": "32555940559.apps.googleusercontent.com",
     }
 
-    with patch("colab_cli.auth.get_credentials", return_value=_fake_authed_session()):
-        with patch("urllib.request.urlopen") as mock_urlopen:
-            cm = MagicMock()
-            cm.__enter__ = MagicMock(return_value=cm)
-            cm.__exit__ = MagicMock(return_value=False)
-            cm.read.return_value = b'{"email":"user@example.com","scope":"https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/colaboratory","expires_in":"2847","audience":"32555940559.apps.googleusercontent.com"}'
-            cm.status = 200
-            mock_urlopen.return_value = cm
+    with (
+        patch("colab_cli.auth.get_credentials", return_value=_fake_authed_session()),
+        patch("urllib.request.urlopen") as mock_urlopen,
+    ):
+        cm = MagicMock()
+        cm.__enter__ = MagicMock(return_value=cm)
+        cm.__exit__ = MagicMock(return_value=False)
+        cm.read.return_value = b'{"email":"user@example.com","scope":"https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/colaboratory","expires_in":"2847","audience":"32555940559.apps.googleusercontent.com"}'
+        cm.status = 200
+        mock_urlopen.return_value = cm
 
-            with patch.object(sys, "argv", ["colab", "--auth=adc", "whoami"]):
-                with pytest.raises(SystemExit) as error:
-                    main()
-                assert error.value.code == 0
+        with patch.object(sys, "argv", ["colab", "--auth=adc", "whoami"]):
+            with pytest.raises(SystemExit) as error:
+                main()
+            assert error.value.code == 0
 
     out = capsys.readouterr().out
     assert "user@example.com" in out
@@ -98,22 +100,24 @@ def test_whoami_handles_tokeninfo_error_gracefully(mock_common_state, capsys):
     """
     mock_common_state.auth_provider = AuthProvider.ADC
 
-    with patch("colab_cli.auth.get_credentials", return_value=_fake_authed_session()):
-        with patch("urllib.request.urlopen") as mock_urlopen:
-            import urllib.error
+    with (
+        patch("colab_cli.auth.get_credentials", return_value=_fake_authed_session()),
+        patch("urllib.request.urlopen") as mock_urlopen,
+    ):
+        import urllib.error
 
-            mock_urlopen.side_effect = urllib.error.HTTPError(
-                url="https://oauth2.googleapis.com/tokeninfo",
-                code=400,
-                msg="Bad Request",
-                hdrs=None,
-                fp=None,
-            )
+        mock_urlopen.side_effect = urllib.error.HTTPError(
+            url="https://oauth2.googleapis.com/tokeninfo",
+            code=400,
+            msg="Bad Request",
+            hdrs=None,
+            fp=None,
+        )
 
-            with patch.object(sys, "argv", ["colab", "--auth=adc", "whoami"]):
-                with pytest.raises(SystemExit) as error:
-                    main()
-                assert error.value.code != 0
+        with patch.object(sys, "argv", ["colab", "--auth=adc", "whoami"]):
+            with pytest.raises(SystemExit) as error:
+                main()
+            assert error.value.code != 0
 
     captured = capsys.readouterr()
     assert "tokeninfo" in (captured.out + captured.err).lower() or "400" in (
@@ -154,19 +158,23 @@ def test_whoami_refreshes_credentials_before_reading_token(mock_common_state):
     mock_common_state.auth_provider = AuthProvider.ADC
     sess = _fake_authed_session(token="TEST-TOKEN-AFTER-REFRESH")
 
-    with patch("colab_cli.auth.get_credentials", return_value=sess):
-        with patch("urllib.request.urlopen") as mock_urlopen:
-            cm = MagicMock()
-            cm.__enter__ = MagicMock(return_value=cm)
-            cm.__exit__ = MagicMock(return_value=False)
-            cm.read.return_value = (
-                b'{"email":"x@y.com","scope":"a b","expires_in":"60"}'
-            )
-            cm.status = 200
-            mock_urlopen.return_value = cm
+    with (
+        patch("colab_cli.auth.get_credentials", return_value=sess),
+        patch("urllib.request.urlopen") as mock_urlopen,
+    ):
+        cm = MagicMock()
+        cm.__enter__ = MagicMock(return_value=cm)
+        cm.__exit__ = MagicMock(return_value=False)
+        cm.read.return_value = (
+            b'{"email":"x@y.com","scope":"a b","expires_in":"60"}'
+        )
+        cm.status = 200
+        mock_urlopen.return_value = cm
 
-            with patch.object(sys, "argv", ["colab", "--auth=adc", "whoami"]):
-                with pytest.raises(SystemExit):
-                    main()
+        with (
+            patch.object(sys, "argv", ["colab", "--auth=adc", "whoami"]),
+            pytest.raises(SystemExit),
+        ):
+            main()
 
     sess.credentials.refresh.assert_called_once()

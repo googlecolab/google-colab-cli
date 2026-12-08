@@ -229,10 +229,9 @@ def test_keep_alive_loop_basic(mock_common_state):
 
     with (
         patch("time.sleep", side_effect=InterruptedError),
-        patch("time.time", side_effect=[0, 100]),
+        patch("time.time", side_effect=[0, 100]),pytest.raises(InterruptedError)
     ):
-        with pytest.raises(InterruptedError):
-            keep_alive("e1", "test")
+        keep_alive("e1", "test")
 
     mock_common_state.client.keep_alive_assignment.assert_called_once_with("e1")
 

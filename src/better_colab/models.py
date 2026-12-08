@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from enum import Enum
+from enum import StrEnum
 from typing import Any, ClassVar
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,7 +35,7 @@ class ErrorDetail(PublicModel):
     details: dict[str, Any] | None = None
 
 
-class ExecutionState(str, Enum):
+class ExecutionState(StrEnum):
     CREATED = "created"
     QUEUED = "queued"
     DISPATCHING = "dispatching"
@@ -48,13 +48,13 @@ class ExecutionState(str, Enum):
     UNKNOWN = "unknown"
 
 
-class CompletionSource(str, Enum):
+class CompletionSource(StrEnum):
     LIVE = "live"
     RECOVERY = "recovery"
     DURABLE_EVIDENCE = "durable_evidence"
 
 
-class BatchState(str, Enum):
+class BatchState(StrEnum):
     QUEUED = "queued"
     RUNNING = "running"
     CANCELLING = "cancelling"

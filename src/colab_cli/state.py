@@ -16,7 +16,6 @@ import json
 import os
 from datetime import datetime
 from io import StringIO
-from typing import Dict, Optional, Tuple
 
 import filelock
 from pydantic import BaseModel
@@ -41,25 +40,25 @@ class SessionState(BaseModel):
     endpoint: str
     variant: str = "DEFAULT"
     accelerator: str = "NONE"
-    kernel_id: Optional[str] = None
-    session_id: Optional[str] = None
-    last_execution: Optional[Tuple[str, Optional[str], str]] = None
-    running: Optional[str] = None
-    keep_alive_pid: Optional[int] = None
+    kernel_id: str | None = None
+    session_id: str | None = None
+    last_execution: tuple[str, str | None, str] | None = None
+    running: str | None = None
+    keep_alive_pid: int | None = None
 
 
 class Settings(BaseModel):
     update_url: str = "https://pypi.org/pypi/better-google-colab-cli/json"
-    last_check: Optional[datetime] = None
+    last_check: datetime | None = None
     enable_update_check: bool = True
     # Highest version seen on the update source; cached for the banner.
-    latest_version: Optional[str] = None
+    latest_version: str | None = None
 
 
 class _LockedFileStore:
     def __init__(self, path: str, *, managed_directory: bool = False):
         self.path = path
-        self.lock_path = "%s.lock" % self.path
+        self.lock_path = f"{self.path}.lock"
         # ReadWriteLock gives us shared (concurrent) readers and exclusive
         # writers -- the cross-platform equivalent of fcntl LOCK_SH/LOCK_EX.
         # is_singleton=False keeps each store's lock independent: with the
@@ -103,7 +102,7 @@ class _LockedFileStore:
 
 
 class SettingsStore(_LockedFileStore):
-    def __init__(self, path: Optional[str] = None):
+    def __init__(self, path: str | None = None):
         managed_directory = path is None
         if not path:
             path = os.path.expanduser("~/.config/colab-cli/settings.json")
@@ -126,13 +125,13 @@ class SettingsStore(_LockedFileStore):
 
 
 class StateStore(_LockedFileStore):
-    def __init__(self, path: Optional[str] = None):
+    def __init__(self, path: str | None = None):
         managed_directory = path is None
         if not path:
             path = os.path.expanduser("~/.config/colab-cli/sessions.json")
         super().__init__(path, managed_directory=managed_directory)
 
-    def _load_raw(self, f: StringIO) -> Dict[str, SessionState]:
+    def _load_raw(self, f: StringIO) -> dict[str, SessionState]:
         content = f.read()
         if not content or content.isspace():
             return {}
@@ -144,7 +143,7 @@ class StateStore(_LockedFileStore):
         except Exception as error:
             raise self._invalid("session", error) from error
 
-    def _save_raw(self, sessions: Dict[str, SessionState]):
+    def _save_raw(self, sessions: dict[str, SessionState]):
         content = json.dumps({k: v.model_dump() for k, v in sessions.items()}, indent=2)
         self._write_text(content)
 
@@ -154,7 +153,7 @@ class StateStore(_LockedFileStore):
             sessions[state.name] = state
             self._save_raw(sessions)
 
-    def get(self, name: str) -> Optional[SessionState]:
+    def get(self, name: str) -> SessionState | None:
         with self._rwlock.read_lock():
             sessions = self._load_raw(StringIO(self._read_text()))
             return sessions.get(name)
@@ -166,6 +165,6 @@ class StateStore(_LockedFileStore):
                 del sessions[name]
                 self._save_raw(sessions)
 
-    def list(self) -> Dict[str, SessionState]:
+    def list(self) -> dict[str, SessionState]:
         with self._rwlock.read_lock():
             return self._load_raw(StringIO(self._read_text()))

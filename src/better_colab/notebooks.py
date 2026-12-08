@@ -173,7 +173,8 @@ class NotebookDocument:
                     suggested_action="list_notebook_cells",
                 )
             return matches[0]
-        assert index is not None
+        if index is None:
+            raise RuntimeError("Expected cell index when cell_id is not provided")
         if index < 0 or index >= len(notebook.cells):
             raise api_error(
                 "CELL_NOT_FOUND",
@@ -584,7 +585,7 @@ class NotebookDocument:
             }:
                 mime_type = event.get("mime_type")
                 display_id = event.get("display_id")
-                chunks: list[str] = []
+                display_chunks: list[str] = []
                 selected = event
                 while (
                     position < len(events)
@@ -595,14 +596,14 @@ class NotebookDocument:
                     current = events[position]
                     if current.get("artifact") is not None:
                         selected = current
-                    chunks.append(str(current.get("text") or ""))
+                    display_chunks.append(str(current.get("text") or ""))
                     position += 1
                 data: dict[str, Any] = {}
                 if mime_type:
                     if selected.get("artifact") is not None:
                         value = cls._artifact_value(selected)
                     else:
-                        value = "".join(chunks)
+                        value = "".join(display_chunks)
                         if (
                             mime_type == "application/json"
                             or str(mime_type).endswith("+json")

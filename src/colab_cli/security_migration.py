@@ -23,11 +23,15 @@ REDACTED = "<redacted>"
 def _redact_event(event: dict[str, Any]) -> bool:
     changed = False
     event_type = event.get("event_type")
-    field = {
-        "drive_auth_needed": "uri",
-        "stdin_request": "prompt",
-        "input_reply": "value",
-    }.get(event_type)
+    field = (
+        {
+            "drive_auth_needed": "uri",
+            "stdin_request": "prompt",
+            "input_reply": "value",
+        }.get(event_type)
+        if isinstance(event_type, str)
+        else None
+    )
     if field and event.get(field) != REDACTED:
         event[field] = REDACTED
         changed = True

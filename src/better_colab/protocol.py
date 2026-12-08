@@ -6,7 +6,8 @@ import json
 import re
 import sys
 from enum import Enum
-from typing import Any, Iterable, Sequence, TypeVar
+from typing import Any
+from collections.abc import Iterable, Sequence
 
 from better_colab.errors import ExitCode
 from better_colab.models import ErrorDetail, PublicModel
@@ -23,7 +24,6 @@ DEFAULT_NOTEBOOK_CELL_LIMIT = 100
 MAX_COLLECTION_LIMIT = 100
 MAX_CONTROLLER_REQUEST_BYTES = 16 * 1024 * 1024
 
-T = TypeVar("T")
 _CURSOR_PATTERN = re.compile(r"^c1_([0-9a-z]+)$")
 
 
@@ -140,7 +140,7 @@ def decode_cursor(cursor: str | None) -> int:
     return int(match.group(1), 36)
 
 
-def page_items(
+def page_items[T](
     items: Sequence[T] | Iterable[T],
     *,
     cursor: str | None,

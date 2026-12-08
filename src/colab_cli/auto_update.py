@@ -23,11 +23,11 @@ this module: network access and update output happen only after an explicit
 import json
 import platform
 import subprocess
+import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from importlib.metadata import PackageNotFoundError, version as installed_version
 from packaging.version import InvalidVersion, Version
-from typing import Optional
 
 import typer
 
@@ -55,7 +55,7 @@ def get_app_version() -> str:
 
     try:
         return subprocess.check_output(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "rev-parse", "--short", "HEAD"],  # noqa: S607
             stderr=subprocess.DEVNULL,
             encoding="utf-8",
         ).strip()
@@ -66,15 +66,17 @@ def get_app_version() -> str:
 # ---------- Source fetchers ---------------------------------------------
 
 
-def _parse_version(payload: Optional[dict]) -> Optional[str]:
+def _parse_version(payload: dict | None) -> str | None:
     """Returns ``info.version`` from a PyPI-style payload, or None."""
     return (payload or {}).get("info", {}).get("version")
 
 
-def _fetch_pypi(url: str, quiet: bool) -> Optional[dict]:
+def _fetch_pypi(url: str, quiet: bool) -> dict | None:
     """Fetches and parses the PyPI-style JSON document at ``url``."""
     try:
-        with urllib.request.urlopen(url, timeout=5) as response:
+        if urllib.parse.urlparse(url).scheme not in {"http", "https"}:
+            raise ValueError(f"Unsupported update URL scheme: {url}")
+        with urllib.request.urlopen(url, timeout=5) as response:  # noqa: S310
             return json.loads(response.read().decode("utf-8"))
     except Exception as e:
         if not quiet:
@@ -85,7 +87,7 @@ def _fetch_pypi(url: str, quiet: bool) -> Optional[dict]:
 # ---------- Version comparison ------------------------------------------
 
 
-def _is_newer(candidate: Optional[str], current: str) -> bool:
+def _is_newer(candidate: str | None, current: str) -> bool:
     """True when ``candidate`` strictly exceeds ``current`` (PEP 440)."""
     if not candidate:
         return False
@@ -154,7 +156,7 @@ def check_for_updates(quiet: bool = False) -> None:
         pypi = _fetch_pypi(settings.update_url, quiet)
         pypi_v = _parse_version(pypi)
 
-        if _is_newer(pypi_v, current):
+        if pypi_v is not None and _is_newer(pypi_v, current):
             announce_upgrade(
                 pypi_v,
                 current,
@@ -170,7 +172,7 @@ def check_for_updates(quiet: bool = False) -> None:
         if _is_newer(pypi_v, cached):
             settings.latest_version = pypi_v
 
-        settings.last_check = datetime.now(timezone.utc)
+        settings.last_check = datetime.now(UTC)
         state.settings_store.save(settings)
 
     except Exception as e:
@@ -181,11 +183,11 @@ def check_for_updates(quiet: bool = False) -> None:
 # ---------- Background hooks (called from cli.py) -----------------------
 
 
-def _is_throttled(settings: Settings, *, now: Optional[datetime] = None) -> bool:
+def _is_throttled(settings: Settings, *, now: datetime | None = None) -> bool:
     """True if the once-per-day fetch should be skipped."""
     if settings.last_check is None:
         return False
-    now = now or datetime.now(timezone.utc)
+    now = now or datetime.now(UTC)
     return (now - settings.last_check).days < 1
 
 
@@ -234,6 +236,6 @@ def self_install() -> None:
         cmd = [sys.executable, "-m", "pip", "install", "-U", PYPI_PACKAGE_NAME]
 
     typer.echo(f"[colab] Running: {' '.join(cmd)}")
-    result = subprocess.run(cmd)
+    result = subprocess.run(cmd)  # noqa: S603
     if result.returncode != 0:
         raise typer.Exit(code=result.returncode)

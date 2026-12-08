@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import os
 import queue
 import signal
@@ -137,8 +138,8 @@ class _RecoveryTransport:
     def next_event(self, timeout):
         try:
             return self.events.get(timeout=timeout)
-        except queue.Empty:
-            raise TimeoutError
+        except queue.Empty as error:
+            raise TimeoutError from error
 
     def interrupt(self):
         pass
@@ -354,7 +355,5 @@ def test_hard_controller_death_elects_one_replacement(paths):
         assert len(replacement_pids) == 1
         assert original["pid"] not in replacement_pids
     finally:
-        try:
+        with contextlib.suppress(Exception):
             clients[0].stop(force=True)
-        except Exception:
-            pass

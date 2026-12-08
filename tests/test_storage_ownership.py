@@ -303,6 +303,8 @@ def test_deleted_wal_blocks_apparently_successful_writes_across_restart(tmp_path
             )
         assert error.value.error.code == "STORAGE_FAILED"
         assert paths.failure_marker.exists()
-    with DurableStore(paths=paths, profile=profile(tmp_path)) as store:
-        with pytest.raises(BetterColabError):
-            store.begin_allocation("s", "DEFAULT", "NONE")
+    with (
+        DurableStore(paths=paths, profile=profile(tmp_path)) as store,
+        pytest.raises(BetterColabError),
+    ):
+        store.begin_allocation("s", "DEFAULT", "NONE")

@@ -11,6 +11,7 @@ import shutil
 import sqlite3
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import filelock
 
@@ -177,7 +178,7 @@ def check_state(paths: StatePaths) -> StateCheckResult:
 def recover_state(paths: StatePaths, output: Path) -> StateRecoveryResult:
     with offline_ownership(paths):
         copy = _copy_evidence(paths, output)
-        diagnostics = []
+        diagnostics: list[dict[str, Any]] = []
         sources = [("working-copy", copy)]
         # Native .recover scans surviving pages. Rebuild only a separate quarantine.
         executable = shutil.which("sqlite3")
@@ -185,7 +186,7 @@ def recover_state(paths: StatePaths, output: Path) -> StateRecoveryResult:
             with (output / "salvage.sql").open("wb") as sql:
                 os.fchmod(sql.fileno(), 0o600)
                 try:
-                    completed = subprocess.run(
+                    completed = subprocess.run(  # noqa: S603
                         [executable, str(copy), ".recover"],
                         stdout=sql,
                         stderr=subprocess.DEVNULL,
@@ -219,7 +220,8 @@ def recover_state(paths: StatePaths, output: Path) -> StateRecoveryResult:
             sources.append(("native-salvage", rebuilt_path))
         else:
             diagnostics.append({"native_salvage_available": False})
-        candidates, quarantine = [], []
+        candidates: list[dict[str, Any]] = []
+        quarantine: list[dict[str, Any]] = []
         for origin, database in sources:
             connection = sqlite3.connect(database)
             for table, fields, target in (
@@ -235,10 +237,13 @@ def recover_state(paths: StatePaths, output: Path) -> StateRecoveryResult:
                 ),
             ):
                 try:
-                    cursor = connection.execute(f"SELECT {fields} FROM {table}")
+                    # Both table and column lists are constant literals from above.
+                    cursor = connection.execute(
+                        f"SELECT {fields} FROM {table}"  # noqa: S608
+                    )
                     names = [item[0] for item in cursor.description]
                     for row in cursor:
-                        candidate = dict(zip(names, row))
+                        candidate = dict(zip(names, row, strict=True))
                         if candidate not in target:
                             target.append(candidate)
                 except sqlite3.DatabaseError:

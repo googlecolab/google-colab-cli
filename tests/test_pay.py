@@ -19,12 +19,14 @@ from colab_cli.cli import main
 
 
 def test_cli_pay(mock_common_state):
-    with patch.object(sys, "argv", ["colab", "pay"]):
-        with patch("webbrowser.open") as mock_open:
-            with pytest.raises(SystemExit) as error:
-                main()
+    with (
+        patch.object(sys, "argv", ["colab", "pay"]),
+        patch("webbrowser.open") as mock_open,
+    ):
+        with pytest.raises(SystemExit) as error:
+            main()
 
-            assert error.value.code == 0
-            mock_open.assert_called_once_with(
-                "https://colab.research.google.com/signup"
-            )
+        assert error.value.code == 0
+        mock_open.assert_called_once_with(
+            "https://colab.research.google.com/signup"
+        )

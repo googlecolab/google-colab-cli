@@ -60,7 +60,7 @@ class Transport:
         try:
             return self.events.get(timeout=timeout)
         except queue.Empty:
-            raise TimeoutError
+            raise TimeoutError from None
 
     def interrupt(self):
         pass
@@ -121,7 +121,7 @@ def main(root):
                 runtime_token="STRESS-CANARY",
                 hardware="CPU",
             )
-    for restart in range(2):
+    for _restart in range(2):
         server = subprocess.Popen([sys.executable, __file__, "serve", str(root)])
         control = ControllerClient(paths=paths, startup_timeout=5, connect_timeout=5)
         try:
@@ -136,7 +136,7 @@ def main(root):
                     if server.poll() is not None:
                         raise RuntimeError(
                             f"simulated server exited: {server.returncode}"
-                        )
+                        ) from None
                     if time.monotonic() > deadline:
                         raise
                     time.sleep(0.02)

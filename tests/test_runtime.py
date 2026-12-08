@@ -265,9 +265,11 @@ def test_colab_runtime_ctrl_c_interrupts_remote_and_propagates():
         return {"outputs": []}
 
     mock_kc.execute.side_effect = execute
-    with patch("colab_cli.runtime.input", side_effect=KeyboardInterrupt):
-        with pytest.raises(KeyboardInterrupt):
-            runtime.execute_code("code", allow_stdin=True)
+    with (
+        patch("colab_cli.runtime.input", side_effect=KeyboardInterrupt),
+        pytest.raises(KeyboardInterrupt),
+    ):
+        runtime.execute_code("code", allow_stdin=True)
 
     mock_kc.interrupt.assert_called_once()
 

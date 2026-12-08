@@ -426,7 +426,8 @@ def test_file_upload_skip_existing_concurrency_and_progress(mocker, tmp_path):
     }
 
     def fake_upload_with_metadata(local_file, remote_file, *, progress=None, file_index=1, files_total=1):
-        size = len(open(local_file, "rb").read())
+        with open(local_file, "rb") as handle:
+            size = len(handle.read())
         return {
             "byte_size": size,
             "sha256": f"sha256:{size}",

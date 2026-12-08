@@ -277,9 +277,11 @@ def test_typed_session_lease_always_releases(mocker, tmp_path):
     ).return_value
     controller.acquire_session_lease.return_value = {"lease_id": "lease"}
 
-    with pytest.raises(RuntimeError):
-        with client.session_lease("training", reconnect=True):
-            raise RuntimeError("interactive command failed")
+    with (
+        pytest.raises(RuntimeError),
+        client.session_lease("training", reconnect=True),
+    ):
+        raise RuntimeError("interactive command failed")
 
     controller.release_session_lease.assert_called_once_with(
         profile=client.profile,

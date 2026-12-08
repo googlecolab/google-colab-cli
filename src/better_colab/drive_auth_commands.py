@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.commands import _emit_json_operation
 from better_colab.durable_commands import _client_from_cli_state
@@ -31,7 +31,7 @@ def _format_operation(output_format: str, operation, render) -> None:
         result = operation()
     except BetterColabError as error:
         typer.echo(error.error.message, err=True)
-        raise typer.Exit(code=int(error.exit_code))
+        raise typer.Exit(code=int(error.exit_code)) from error
     render(result)
 
 

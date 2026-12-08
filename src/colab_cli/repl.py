@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import datetime
-from typing import Any, List, Optional
+from typing import Any
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.history import InMemoryHistory
@@ -33,9 +33,9 @@ class ColabREPL:
     def __init__(
         self,
         runtime: ColabRuntime,
-        session_name: Optional[str] = None,
-        history_logger: Optional[Any] = None,
-        output_image: Optional[str] = None,
+        session_name: str | None = None,
+        history_logger: Any | None = None,
+        output_image: str | None = None,
     ):
         self.runtime = runtime
         self.session_name = session_name
@@ -43,7 +43,7 @@ class ColabREPL:
         self.output_image = output_image
         self.kb = KeyBindings()
         self.console = Console()
-        self.repl_history: List[dict] = []
+        self.repl_history: list[dict] = []
 
         @self.kb.add("enter")
         def _(event):
@@ -54,7 +54,7 @@ class ColabREPL:
         def _(event):
             event.current_buffer.insert_text("\n")
 
-        self.session = PromptSession(
+        self.session: PromptSession[str] = PromptSession(
             history=InMemoryHistory(),
             lexer=PygmentsLexer(PythonLexer),
             include_default_pygments_style=False,
@@ -93,12 +93,15 @@ class ColabREPL:
             text = render_display_data(data)
             if text is not None:
                 # Skip generic IPython object reprs if we already showed an image
-                if isinstance(text, Text) and image_displayed:
-                    if any(
+                if (
+                    isinstance(text, Text)
+                    and image_displayed
+                    and any(
                         x in text.plain
                         for x in ["<IPython.core.display.Image", "<Figure size"]
-                    ):
-                        return
+                    )
+                ):
+                    return
                 self.console.print(text)
         elif output.get("output_type") == "error":
             ename = output.get("ename", "Error")

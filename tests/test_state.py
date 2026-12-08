@@ -97,7 +97,8 @@ def test_state_store_invalid_json(temp_config):
 
     # A read failure must not silently turn into an empty store that a later
     # write can overwrite.
-    assert open(temp_config, encoding="utf-8").read() == "invalid json"
+    with open(temp_config, encoding="utf-8") as handle:
+        assert handle.read() == "invalid json"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")

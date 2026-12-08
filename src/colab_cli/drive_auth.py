@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import queue
 import select
 import threading
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 
@@ -89,10 +91,8 @@ def _wait_for_continue(
                 raise DriveAuthError("tty_eof", phase="consent")
             return
     finally:
-        try:
+        with contextlib.suppress(OSError):
             tty.close()
-        except OSError:
-            pass
 
 
 class DriveAuthCoordinator:
@@ -337,7 +337,7 @@ class DriveAuthCoordinator:
         dry_run_params = {**base_params, "dryrun": "true"}
         dry_run = self._propagation_attempt(
             dry_run_params,
-            token_phase="dry_run_token",
+            token_phase="dry_run_token",  # noqa: S106
             post_phase="dry_run",
         )
         if dry_run.get("success") is not True:
@@ -347,7 +347,7 @@ class DriveAuthCoordinator:
         final_params = {**base_params, "dryrun": "false"}
         propagated = self._propagation_attempt(
             final_params,
-            token_phase="propagate_token",
+            token_phase="propagate_token",  # noqa: S106
             post_phase="propagate",
         )
         if propagated.get("success") is not True:

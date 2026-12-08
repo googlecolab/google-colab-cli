@@ -89,7 +89,7 @@ class TestLogExport(unittest.TestCase):
         output_file = f"{self.session_name}.ipynb"
         self.assertTrue(os.path.exists(output_file))
 
-        with open(output_file, "r") as f:
+        with open(output_file) as f:
             nb = json.load(f)
             # Should have title, session_created md, execution code, and file_op md cells
             # Total cells: 4 (title, session_created, execution, file_op)

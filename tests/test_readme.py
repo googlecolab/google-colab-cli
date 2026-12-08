@@ -65,11 +65,13 @@ def test_readme_fallback_to_file(mock_resources):
             return mock_open(read_data="Fake local README")(*args, **kwargs)
         return real_open(file, *args, **kwargs)
 
-    with patch("os.path.exists", return_value=True):
-        with patch("builtins.open", side_effect=mock_open_impl):
-            result = runner.invoke(app, ["README"])
-            assert result.exit_code == 0
-            assert result.output.strip() == "Fake local README"
+    with (
+        patch("os.path.exists", return_value=True),
+        patch("builtins.open", side_effect=mock_open_impl),
+    ):
+        result = runner.invoke(app, ["README"])
+        assert result.exit_code == 0
+        assert result.output.strip() == "Fake local README"
 
 
 def test_readme_failure(mock_resources):

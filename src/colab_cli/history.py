@@ -16,7 +16,7 @@ import datetime
 import json
 import os
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 import filelock
 
@@ -54,7 +54,7 @@ class HistoryLogger:
         ensure_private_file(lock_path)
         return filelock.ReadWriteLock(lock_path, is_singleton=False)
 
-    def log_event(self, session_name: str, event_type: str, data: Dict[str, Any]):
+    def log_event(self, session_name: str, event_type: str, data: dict[str, Any]):
         """
         Appends a structured event to the session's history file.
 
@@ -73,7 +73,7 @@ class HistoryLogger:
             )
         log_path = self._get_log_path(session_name)
         event = {
-            "timestamp": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "timestamp": datetime.datetime.now(datetime.UTC).isoformat(),
             "event_type": event_type,
             **data,
         }
@@ -81,7 +81,7 @@ class HistoryLogger:
         with lock.write_lock():
             append_private_text(log_path, json.dumps(event) + "\n")
 
-    def list_sessions(self) -> List[str]:
+    def list_sessions(self) -> list[str]:
         if not os.path.exists(self.log_dir):
             return []
         sessions = []
@@ -91,7 +91,7 @@ class HistoryLogger:
                 sessions.append(name[:-6])
         return sessions
 
-    def get_history(self, session_name: str) -> List[Dict[str, Any]]:
+    def get_history(self, session_name: str) -> list[dict[str, Any]]:
         log_path = self._get_log_path(session_name)
         if not os.path.exists(log_path):
             return []

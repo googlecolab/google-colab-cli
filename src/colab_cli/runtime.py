@@ -19,7 +19,8 @@ import os
 import signal
 import threading
 import time
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any
+from collections.abc import Callable, Iterator
 
 import jupyter_kernel_client
 import requests
@@ -28,12 +29,12 @@ import requests
 logger = logging.getLogger(__name__)
 REDACTED = "<redacted>"
 INTERRUPT_TIMEOUT_SEC = 5
-StdinHook = Callable[[Dict[str, Any]], None]
-ColabRequestHook = Callable[[Dict[str, Any], Any], bool]
+StdinHook = Callable[[dict[str, Any]], None]
+ColabRequestHook = Callable[[dict[str, Any], Any], bool]
 
 
 @contextlib.contextmanager
-def _execution_deadline(timeout: Optional[float]) -> Iterator[None]:
+def _execution_deadline(timeout: float | None) -> Iterator[None]:
     if timeout is None:
         yield
         return
@@ -65,12 +66,12 @@ class ColabRuntime:
         self,
         url: str,
         token: str,
-        session_name: Optional[str] = None,
-        history: Optional[Any] = None,
-        kernel_id: Optional[str] = None,
-        session_id: Optional[str] = None,
-        on_kernel_started: Optional[Callable[[str], None]] = None,
-        on_session_started: Optional[Callable[[str], None]] = None,
+        session_name: str | None = None,
+        history: Any | None = None,
+        kernel_id: str | None = None,
+        session_id: str | None = None,
+        on_kernel_started: Callable[[str], None] | None = None,
+        on_session_started: Callable[[str], None] | None = None,
     ):
         self.url = url
         self.token = token
@@ -80,8 +81,8 @@ class ColabRuntime:
         self.session_id = session_id
         self.on_kernel_started = on_kernel_started
         self.on_session_started = on_session_started
-        self._kernel_client = None
-        self.colab_request_hook: Optional[ColabRequestHook] = None
+        self._kernel_client: Any = None
+        self.colab_request_hook: ColabRequestHook | None = None
 
     @property
     def _raw_client(self):
@@ -116,11 +117,11 @@ class ColabRuntime:
 
                 if deserialize_msg:
                     msg_type = deserialize_msg.get("msg_type")
-                    if msg_type == "colab_request":
-                        # We pass the deserialized msg and the wsclient to the hook
-                        if self.colab_request_hook(deserialize_msg, wsclient):
-                            # If the hook returns True, we intercept and do NOT pass to original
-                            return
+                    if msg_type == "colab_request" and self.colab_request_hook(
+                        deserialize_msg, wsclient
+                    ):
+                        # If the hook returns True, we intercept and do NOT pass to original
+                        return
 
             except Exception as error:
                 logger.debug("Error in colab_request hook: %s", type(error).__name__)
@@ -190,7 +191,7 @@ class ColabRuntime:
 
     def restart(
         self,
-        timeout: Optional[float] = None,
+        timeout: float | None = None,
     ):
         self.kernel_client.restart(timeout=timeout)
 
@@ -198,11 +199,11 @@ class ColabRuntime:
         self,
         code: str,
         allow_stdin: bool = False,
-        stdin_hook: Optional[StdinHook] = None,
-        output_hook: Optional[Callable[[Dict[str, Any]], None]] = None,
-        timeout: Optional[float] = None,
-    ) -> List[Dict[str, Any]]:
-        kwargs = {"allow_stdin": allow_stdin}
+        stdin_hook: StdinHook | None = None,
+        output_hook: Callable[[dict[str, Any]], None] | None = None,
+        timeout: float | None = None,
+    ) -> list[dict[str, Any]]:
+        kwargs: dict[str, Any] = {"allow_stdin": allow_stdin}
         if timeout is not None:
             kwargs["timeout"] = timeout
 
@@ -221,7 +222,7 @@ class ColabRuntime:
         self._append_synthetic_error(outputs, reply_content)
         return outputs
 
-    def _log_history(self, event_type: str, data: Dict[str, Any]) -> None:
+    def _log_history(self, event_type: str, data: dict[str, Any]) -> None:
         if self.history and self.session_name:
             self.history.log_event(self.session_name, event_type, data)
 
@@ -231,8 +232,8 @@ class ColabRuntime:
             or self._raw_client.shell_channel.msg_ready()
         )
 
-    def _make_stdin_hook(self, custom_hook: Optional[StdinHook]) -> StdinHook:
-        def handle_stdin(message: Dict[str, Any]) -> None:
+    def _make_stdin_hook(self, custom_hook: StdinHook | None) -> StdinHook:
+        def handle_stdin(message: dict[str, Any]) -> None:
             content = message.get("content", {})
             prompt_text = str(content.get("prompt", ""))
             is_password = bool(content.get("password", False))
@@ -266,7 +267,7 @@ class ColabRuntime:
 
         return handle_stdin
 
-    def _valid_input_request(self, message: Dict[str, Any]) -> bool:
+    def _valid_input_request(self, message: dict[str, Any]) -> bool:
         message_type = message.get("msg_type") or message.get("header", {}).get(
             "msg_type"
         )
@@ -295,7 +296,7 @@ class ColabRuntime:
     def _execute_streaming(self, code, output_hook, kwargs):
         from jupyter_kernel_client.client import output_hook as default_output_hook
 
-        outputs = []
+        outputs: list[dict[str, Any]] = []
 
         def wrapped_output_hook(message):
             new_indexes = default_output_hook(outputs, message)

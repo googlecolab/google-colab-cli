@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import base64
+import contextlib
 from dataclasses import dataclass
 import hashlib
 import math
@@ -21,7 +22,8 @@ from pathlib import Path
 import tempfile
 import threading
 import time
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 from urllib.parse import quote
 
 import requests
@@ -143,6 +145,17 @@ def _build_diagnostic_details(
     return details
 
 
+def _attach_diagnostic_details(
+    error: requests.RequestException,
+    source_error: Exception | None = None,
+    **diag: Any,
+) -> None:
+    error_obj: Any = error
+    error_obj.diagnostic_details = _build_diagnostic_details(
+        source_error or error, **diag
+    )
+
+
 def _sanitize_request_error(
     error: requests.RequestException,
     **diag: Any,
@@ -163,7 +176,7 @@ def _sanitize_request_error(
                 sanitized.response = response
         except TypeError:
             sanitized = requests.RequestException(message, response=response)
-    sanitized.diagnostic_details = _build_diagnostic_details(error, **diag)
+    _attach_diagnostic_details(sanitized, source_error=error, **diag)
     return sanitized
 
 
@@ -350,7 +363,7 @@ class ContentsClient:
                         f"Unexpected redirect during Contents request (HTTP {status})",
                         response=response,
                     )
-                    redirect_error.diagnostic_details = _build_diagnostic_details(
+                    _attach_diagnostic_details(
                         redirect_error,
                         elapsed_s=time.monotonic() - started,
                         attempts=attempts,
@@ -452,7 +465,7 @@ class ContentsClient:
                 response = self._request("PUT", remote_path, json_data=payload)
                 return response, 1, False
             except requests.RequestException as error:
-                error.diagnostic_details = _build_diagnostic_details(
+                _attach_diagnostic_details(
                     error,
                     elapsed_s=time.monotonic() - started,
                     chunk_index=chunk_ordinal,
@@ -484,7 +497,7 @@ class ContentsClient:
                     self._sleep(self._backoff(transient_used))
                     transient_used += 1
                 else:
-                    error.diagnostic_details = _build_diagnostic_details(
+                    _attach_diagnostic_details(
                         error,
                         elapsed_s=time.monotonic() - started,
                         chunk_index=chunk_ordinal,
@@ -501,7 +514,7 @@ class ContentsClient:
                 except FileNotFoundError:
                     remote_size = None
                 except requests.RequestException as stat_error:
-                    stat_error.diagnostic_details = _build_diagnostic_details(
+                    _attach_diagnostic_details(
                         stat_error,
                         elapsed_s=time.monotonic() - started,
                         chunk_index=chunk_ordinal,
@@ -516,7 +529,7 @@ class ContentsClient:
                     return remote_meta, attempts, False
                 if file_restarts_used < max(1, self.retries) and self.retries > 0:
                     return None, attempts, True
-                error.diagnostic_details = _build_diagnostic_details(
+                _attach_diagnostic_details(
                     error,
                     elapsed_s=time.monotonic() - started,
                     chunk_index=chunk_ordinal,
@@ -547,7 +560,6 @@ class ContentsClient:
             hasher = hashlib.sha256()
             byte_size = 0
             chunks = 0
-            restart_file = False
             with open(local_path, "rb") as f:
                 chunk_ordinal = 1
                 content = f.read(chunk_size)
@@ -574,7 +586,6 @@ class ContentsClient:
                     )
                     if chunk_restart:
                         file_restarts += 1
-                        restart_file = True
                         break
                     hasher.update(content)
                     byte_size += len(content)
@@ -601,8 +612,6 @@ class ContentsClient:
                         }
                     content = following
                     chunk_ordinal += 1
-            if not restart_file:
-                break
 
     def upload(self, local_path: str, remote_path: str, **kwargs: Any):
         response, _meta = self._upload_stream(local_path, remote_path, **kwargs)
@@ -647,7 +656,7 @@ class ContentsClient:
                     self._sleep(self._backoff(transient_used))
                     transient_used += 1
                     continue
-                error.diagnostic_details = _build_diagnostic_details(
+                _attach_diagnostic_details(
                     error,
                     elapsed_s=time.monotonic() - started,
                     bytes_transferred=0,
@@ -713,7 +722,7 @@ class ContentsClient:
                         f"Unexpected redirect during file download (HTTP {status})",
                         response=response,
                     )
-                    err.diagnostic_details = _build_diagnostic_details(
+                    _attach_diagnostic_details(
                         err,
                         elapsed_s=time.monotonic() - started,
                         bytes_transferred=0,
@@ -826,10 +835,8 @@ class ContentsClient:
                 if callable(close):
                     close()
                 if tmp_path is not None:
-                    try:
+                    with contextlib.suppress(FileNotFoundError):
                         os.unlink(tmp_path)
-                    except FileNotFoundError:
-                        pass
             if not retry_loop:
                 break
 

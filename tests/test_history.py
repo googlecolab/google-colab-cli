@@ -63,9 +63,11 @@ class TestHistory(unittest.TestCase):
 
     def test_session_path_traversal_is_rejected(self):
         for name in ("../escape", "nested/name", r"nested\\name", ".", ".."):
-            with self.subTest(name=name):
-                with self.assertRaisesRegex(ValueError, "session name"):
-                    self.logger.log_event(name, "event", {})
+            with (
+                self.subTest(name=name),
+                self.assertRaisesRegex(ValueError, "session name"),
+            ):
+                self.logger.log_event(name, "event", {})
 
     def test_concurrent_events_remain_complete_json_lines(self):
         def writer(prefix):

@@ -1,3 +1,4 @@
+import contextlib
 import logging
 import os
 import socket
@@ -30,10 +31,8 @@ def controller_paths(tmp_path):
 def controller_client(controller_paths):
     client = ControllerClient(paths=controller_paths, startup_timeout=5)
     yield client
-    try:
+    with contextlib.suppress(BetterColabError):
         client.stop(force=True)
-    except BetterColabError:
-        pass
 
 
 def _profile(tmp_path, provider: str) -> ProfileSpec:

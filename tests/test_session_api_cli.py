@@ -16,6 +16,7 @@ from better_colab.cli import app
 from better_colab.errors import ExitCode, api_error
 from better_colab.storage import DurableStore, StatePaths
 from colab_cli.client import ColabRequestError, PostAssignmentResponse
+from datetime import UTC
 
 
 runner = CliRunner()
@@ -327,9 +328,11 @@ def test_typed_session_ensure_allocation_error_captures_redacted_details(
         response_body=f"<html>secret={canary}</html>",
     )
 
-    with caplog.at_level(logging.WARNING, logger="better_colab"):
-        with pytest.raises(BetterColabError) as raised:
-            client.ensure_session("training", gpu="G4")
+    with (
+        caplog.at_level(logging.WARNING, logger="better_colab"),
+        pytest.raises(BetterColabError) as raised,
+    ):
+        client.ensure_session("training", gpu="G4")
 
     err = raised.value
     assert err.error.code == "ALLOCATION_UNCERTAIN"
@@ -354,9 +357,11 @@ def test_typed_session_ensure_validation_error_captures_field_locations_without_
     control = mocker.patch.object(client, "_control_client").return_value
     control.assign.side_effect = validation_exc.value
 
-    with caplog.at_level(logging.WARNING, logger="better_colab"):
-        with pytest.raises(BetterColabError) as raised:
-            client.ensure_session("training", gpu="G4")
+    with (
+        caplog.at_level(logging.WARNING, logger="better_colab"),
+        pytest.raises(BetterColabError) as raised,
+    ):
+        client.ensure_session("training", gpu="G4")
 
     err = raised.value
     assert err.error.code == "ALLOCATION_UNCERTAIN"
@@ -446,11 +451,11 @@ def test_reconcile_sessions_rotates_runtime_token_and_url(mocker, client):
 
 
 def test_token_needs_refresh_handles_expiry_margin_and_legacy_fallback():
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
     from better_colab.session_manager import token_is_expired, token_needs_refresh
     from better_colab.storage import StoredSession
 
-    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=timezone.utc)
+    now = datetime(2026, 6, 1, 12, 0, 0, tzinfo=UTC)
     iso = lambda dt: dt.isoformat().replace("+00:00", "Z")  # noqa: E731
 
     fresh_without_ttl = StoredSession(
@@ -487,9 +492,9 @@ def test_token_needs_refresh_handles_expiry_margin_and_legacy_fallback():
 
 
 def test_refresh_session_token_rotates_and_sanitizes_failures(mocker, client, caplog):
-    from datetime import datetime, timedelta, timezone
+    from datetime import datetime, timedelta
 
-    soon = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat().replace(
+    soon = (datetime.now(UTC) + timedelta(minutes=2)).isoformat().replace(
         "+00:00", "Z"
     )
     with client.store.view(client.profile) as store:
@@ -512,9 +517,11 @@ def test_refresh_session_token_rotates_and_sanitizes_failures(mocker, client, ca
         response_body=f"token={canary}",
     )
 
-    with caplog.at_level(logging.WARNING, logger="better_colab"):
-        with pytest.raises(BetterColabError) as raised:
-            client.refresh_session_token("training")
+    with (
+        caplog.at_level(logging.WARNING, logger="better_colab"),
+        pytest.raises(BetterColabError) as raised,
+    ):
+        client.refresh_session_token("training")
     assert raised.value.error.code == "TOKEN_REFRESH_FAILED"
     assert raised.value.error.retryable is True
     assert raised.value.error.details["status_code"] == 503

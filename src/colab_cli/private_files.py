@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 import stat
 import tempfile
@@ -126,7 +127,7 @@ def read_private_bytes(path: str | os.PathLike[str]) -> bytes:
     try:
         _validate_stat(file_path, os.fstat(descriptor))
         os.fchmod(descriptor, PRIVATE_FILE_MODE)
-        chunks = []
+        chunks: list[bytes] = []
         while True:
             chunk = os.read(descriptor, 64 * 1024)
             if not chunk:
@@ -175,10 +176,8 @@ def atomic_write_private_text(path: str | os.PathLike[str], data: str) -> None:
         if descriptor >= 0:
             os.close(descriptor)
         if not replaced:
-            try:
+            with contextlib.suppress(FileNotFoundError):
                 temporary.unlink()
-            except FileNotFoundError:
-                pass
 
 
 def append_private_text(path: str | os.PathLike[str], data: str) -> None:

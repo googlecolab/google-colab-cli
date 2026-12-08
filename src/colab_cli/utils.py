@@ -18,20 +18,17 @@ import logging
 import sys
 import tempfile
 
-from typing import Optional, Union
 
 from rich.markdown import Markdown
 from rich.text import Text
 
 
-def get_status_code(e: Exception) -> Optional[int]:
-    """Safely extracts status code from various exception types."""
-    if hasattr(e, "response") and e.response is not None:
-        if hasattr(e.response, "status_code"):
-            return e.response.status_code
-    if hasattr(e, "status_code"):
-        return e.status_code
-    return None
+def get_status_code(e: object) -> int | None:
+    """Safely extracts status code from various exception or response types."""
+    response = getattr(e, "response", None)
+    if response is not None and hasattr(response, "status_code"):
+        return response.status_code
+    return getattr(e, "status_code", None)
 
 
 def is_terminal_error(e: Exception) -> bool:
@@ -41,9 +38,7 @@ def is_terminal_error(e: Exception) -> bool:
         return True
     # Some exceptions from jupyter-kernel-client might wrap the real one or be different
     err_msg = str(e)
-    if "404" in err_msg or "401" in err_msg:
-        return True
-    return False
+    return "404" in err_msg or "401" in err_msg
 
 
 def print_kitty(image_bytes: bytes):
@@ -69,7 +64,7 @@ def print_kitty(image_bytes: bytes):
         logging.exception("Kitty rendering failed")
 
 
-def render_display_data(data: dict) -> Union[Markdown, Text, None]:
+def render_display_data(data: dict) -> Markdown | Text | None:
     """Extract the best text representation from a display_data dict.
 
     Priority: text/markdown > text/html (via html2text) > text/plain.
@@ -85,7 +80,9 @@ def render_display_data(data: dict) -> Union[Markdown, Text, None]:
     return None
 
 
-def handle_image(image_b64: str, mime_type: str = "image/png", target_path: str = None):
+def handle_image(
+    image_b64: str, mime_type: str = "image/png", target_path: str | None = None
+):
     image_bytes = base64.b64decode(image_b64)
     # Print inline using Kitty protocol
     print_kitty(image_bytes)
@@ -98,7 +95,11 @@ def handle_image(image_b64: str, mime_type: str = "image/png", target_path: str 
     else:
         # Save to temp file as fallback
         ext = mime_type.split("/")[-1]
-        tmp = tempfile.NamedTemporaryFile(delete=False, suffix=f".{ext}")
-        tmp.write(image_bytes)
-        tmp.close()
+        tmp = tempfile.NamedTemporaryFile(  # noqa: SIM115
+            delete=False, suffix=f".{ext}"
+        )
+        try:
+            tmp.write(image_bytes)
+        finally:
+            tmp.close()
         print(f"\n[Image saved to: {tmp.name}]")

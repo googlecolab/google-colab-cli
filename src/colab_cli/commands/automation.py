@@ -21,10 +21,9 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Optional, List
 import typer
 from rich.console import Console
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.commands import _emit_json_operation
 from better_colab.compatibility import compatibility_session_lease
@@ -163,8 +162,8 @@ def run_automation(
     op: str,
     code: str,
     allow_stdin: bool = False,
-    path: str = None,
-    timeout: Optional[float] = None,
+    path: str | None = None,
+    timeout: float | None = None,
     emit_output: bool = True,
     session_state: SessionState | None = None,
     persist_session: Callable[[SessionState], None] | None = None,
@@ -316,7 +315,7 @@ def _automation_runtime_session(
 
 def auth(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     drive_read_only: Annotated[
         bool,
@@ -326,7 +325,7 @@ def auth(
         ),
     ] = False,
     oauth_config: Annotated[
-        Optional[Path],
+        Path | None,
         typer.Option(
             "--oauth-config",
             help="Protected development desktop OAuth config (non-authorizing)",
@@ -395,7 +394,7 @@ def auth(
 
 def drivemount(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     path: Annotated[str, typer.Argument(help="Mount path")] = "/content/drive",
     read_only: Annotated[
@@ -437,13 +436,13 @@ def drivemount(
 
 def install(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     packages: Annotated[
-        Optional[List[str]], typer.Argument(help="Packages to install")
+        list[str] | None, typer.Argument(help="Packages to install")
     ] = None,
     requirement: Annotated[
-        Optional[str], typer.Option("-r", "--requirement", help="Requirements file")
+        str | None, typer.Option("-r", "--requirement", help="Requirements file")
     ] = None,
     output_format: Annotated[
         str,
@@ -555,7 +554,7 @@ def _durable_install(
         client, _name, result = execute()
     except BetterColabError as error:
         typer.echo(error.error.message, err=True)
-        raise typer.Exit(code=int(error.exit_code))
+        raise typer.Exit(code=int(error.exit_code)) from None
     _render_durable_execution(client, result, None)
     if result.state in FAILED_EXECUTION_STATES:
         raise typer.Exit(code=int(ExitCode.EXECUTION_FAILED))
@@ -591,7 +590,7 @@ def _durable_install_source(
                 details={"error": str(error)},
             ) from error
         digest = hashlib.sha256(raw).hexdigest()
-        remote_path = f"/tmp/better-colab-requirements-{digest[:16]}.txt"
+        remote_path = f"/tmp/better-colab-requirements-{digest[:16]}.txt"  # noqa: S108
         encoded = base64.b64encode(raw).decode("ascii")
         setup = (
             f"_requirement_path = {remote_path!r}\n"

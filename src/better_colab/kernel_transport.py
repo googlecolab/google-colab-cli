@@ -424,12 +424,12 @@ class KernelTransportAdapter:
                 self._client._message_received.clear()
 
     def _take_ready_message(self) -> KernelEvent | None:
-        channel_order = (
+        channel_order: tuple[tuple[Literal["shell", "iopub"], Any], ...] = (
             ("shell", self._client.shell_channel),
             ("iopub", self._client.iopub_channel),
         )
         if not self._prefer_shell:
-            channel_order = tuple(reversed(channel_order))
+            channel_order = (channel_order[1], channel_order[0])
         for name, channel in channel_order:
             if not channel.msg_ready():
                 continue

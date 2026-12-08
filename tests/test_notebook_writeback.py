@@ -215,9 +215,8 @@ def test_writeback_guards_notebook_and_execution(context, mutation, code):
             (str(path.resolve()), EXECUTION_ID),
         )
 
-    with _client(paths, profile, store) as client:
-        with pytest.raises(BetterColabError) as error:
-            client.write_notebook_output(EXECUTION_ID)
+    with _client(paths, profile, store) as client, pytest.raises(BetterColabError) as error:
+        client.write_notebook_output(EXECUTION_ID)
 
     assert error.value.error.code == code
 

@@ -13,13 +13,13 @@
 # limitations under the License.
 
 import nbformat
-from typing import Any, Dict, List
+from typing import Any
 import json
 import os
 import uuid
 
 
-def export_history(events: List[Dict[str, Any]], session_name: str, output_path: str):
+def export_history(events: list[dict[str, Any]], session_name: str, output_path: str):
     """
     Exports history based on file extension.
     """
@@ -76,7 +76,7 @@ def export_history(events: List[Dict[str, Any]], session_name: str, output_path:
 
 
 def convert_history_to_ipynb(
-    events: List[Dict[str, Any]], session_name: str
+    events: list[dict[str, Any]], session_name: str
 ) -> nbformat.NotebookNode:
     """
     Converts a list of session events to a Jupyter Notebook (v4).
@@ -130,10 +130,11 @@ def convert_history_to_ipynb(
         elif etype == "automation_result":
             # We can attach these outputs to the previous automation cell if we were more clever,
             # but for now let's just ensure we capture the output.
-            if event.get("outputs"):
+            raw_outputs = event.get("outputs")
+            if raw_outputs:
                 cell = nbformat.v4.new_code_cell(
                     "# Result of previous automation",
-                    outputs=_map_outputs(event.get("outputs")),
+                    outputs=_map_outputs(raw_outputs),
                 )
                 cell.id = str(uuid.uuid4())
                 nb.cells.append(cell)
@@ -162,7 +163,7 @@ def convert_history_to_ipynb(
     return nb
 
 
-def _map_outputs(outputs: List[Dict[str, Any]]) -> List[nbformat.NotebookNode]:
+def _map_outputs(outputs: list[dict[str, Any]]) -> list[nbformat.NotebookNode]:
     nb_outputs = []
     for o in outputs:
         otype = o.get("output_type")

@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Optional
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.client import BetterColabClient
 from better_colab.errors import BetterColabError, ExitCode
@@ -48,7 +47,7 @@ def register(app: typer.Typer) -> None:
     @app.command(name="capabilities")
     def capabilities_command(
         command: Annotated[
-            Optional[str],
+            str | None,
             typer.Argument(help="Command name to inspect; dots stand for spaces"),
         ] = None,
         output_format: Annotated[
@@ -56,7 +55,7 @@ def register(app: typer.Typer) -> None:
             typer.Option("--format", help="Output format: text or json"),
         ] = "text",
         cursor: Annotated[
-            Optional[str], typer.Option("--cursor", help="Opaque page cursor")
+            str | None, typer.Option("--cursor", help="Opaque page cursor")
         ] = None,
         limit: Annotated[
             int, typer.Option("--limit", help="Maximum commands in this page")
@@ -80,7 +79,7 @@ def register(app: typer.Typer) -> None:
             result = client.capabilities(command=command, cursor=cursor, limit=limit)
         except BetterColabError as error:
             typer.echo(error.error.message, err=True)
-            raise typer.Exit(code=int(error.exit_code))
+            raise typer.Exit(code=int(error.exit_code)) from error
         _render_capabilities(result)
 
     @app.command(name="doctor")

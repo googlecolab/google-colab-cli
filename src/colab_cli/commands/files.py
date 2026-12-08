@@ -17,8 +17,8 @@ import hashlib
 import os
 import tempfile
 import typer
-from typing import Any, Optional
-from typing_extensions import Annotated
+from typing import Any
+from typing import Annotated
 
 from better_colab.errors import BetterColabError, ExitCode
 from better_colab.file_commands import _stderr_progress
@@ -98,7 +98,7 @@ def _file_session(state, requested, json_output):
 
 def ls(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
     path: Annotated[str, typer.Argument(help="Remote path to list")] = "content",
     output_format: Annotated[
@@ -226,7 +226,7 @@ def ls(
                 details=details,
             )
         typer.echo(f"[colab] {_file_failure(e)}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     finally:
         close = getattr(contents, "close", None)
         if callable(close):
@@ -234,10 +234,10 @@ def ls(
 
 
 def rm(
+    path: Annotated[str, typer.Argument(help="Remote path to remove")],
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
-    path: Annotated[str, typer.Argument(help="Remote path to remove")] = ...,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -300,7 +300,7 @@ def rm(
                 details=details,
             )
         typer.echo(f"[colab] {_file_failure(e)}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     finally:
         close = getattr(contents, "close", None)
         if callable(close):
@@ -308,21 +308,21 @@ def rm(
 
 
 def upload(
+    local_path: Annotated[str, typer.Argument(help="Local file to upload")],
+    remote_path: Annotated[str, typer.Argument(help="Remote path to upload to")],
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
-    local_path: Annotated[str, typer.Argument(help="Local file to upload")] = ...,
-    remote_path: Annotated[str, typer.Argument(help="Remote path to upload to")] = ...,
     retries: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--retries", help="Transient retry attempts per chunk/request"),
     ] = None,
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="HTTP read timeout in seconds"),
     ] = None,
     chunk_mb: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--chunk-mb", help="Upload chunk size in MiB (1-64)"),
     ] = None,
     skip_existing: Annotated[
@@ -462,7 +462,7 @@ def upload(
                 details=details,
             )
         typer.echo(f"[colab] {_file_failure(e)}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     finally:
         close = getattr(contents, "close", None)
         if callable(close):
@@ -470,21 +470,21 @@ def upload(
 
 
 def download(
-    session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
-    ] = None,
     remote_path: Annotated[
         str, typer.Argument(help="Remote path to download from")
-    ] = ...,
+    ],
     local_path: Annotated[
         str, typer.Argument(help="Local path to save the file")
-    ] = ...,
+    ],
+    session: Annotated[
+        str | None, typer.Option("-s", "--session", help="Session name")
+    ] = None,
     retries: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--retries", help="Transient retry attempts per request"),
     ] = None,
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="HTTP read timeout in seconds"),
     ] = None,
     skip_existing: Annotated[
@@ -599,7 +599,7 @@ def download(
                 details=details,
             )
         typer.echo(f"[colab] {_file_failure(e)}")
-        raise typer.Exit(1)
+        raise typer.Exit(1) from None
     finally:
         close = getattr(contents, "close", None)
         if callable(close):
@@ -607,10 +607,10 @@ def download(
 
 
 def edit(
+    remote_path: Annotated[str, typer.Argument(help="Remote path to edit")],
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        str | None, typer.Option("-s", "--session", help="Session name")
     ] = None,
-    remote_path: Annotated[str, typer.Argument(help="Remote path to edit")] = ...,
 ):
     """Edit a file on a running Colab session"""
     from colab_cli.common import state
@@ -629,26 +629,28 @@ def edit(
         with tempfile.NamedTemporaryFile(suffix=ext) as tf:
             local_path = tf.name
             try:
-                with _client_from_cli_state() as client:
-                    with client._file_service_context(session) as service:
-                        try:
-                            service.download(remote_path, local_path)
-                        except BetterColabError as error:
-                            if error.error.code != "REMOTE_FILE_NOT_FOUND":
-                                raise
-                        hash_before = get_file_hash(local_path)
-                        click.edit(filename=local_path)
-                        hash_after = get_file_hash(local_path)
-                        if hash_after != hash_before:
-                            service.upload(local_path, remote_path)
-                            state.history.log_event(
-                                service.session_name,
-                                "file_operation",
-                                {"op": "edit", "remote": remote_path},
-                            )
-                            typer.echo(f"[colab] Edited and uploaded '{remote_path}'")
-                        else:
-                            typer.echo(f"[colab] No changes made to '{remote_path}'")
+                with (
+                    _client_from_cli_state() as client,
+                    client._file_service_context(session) as service,
+                ):
+                    try:
+                        service.download(remote_path, local_path)
+                    except BetterColabError as error:
+                        if error.error.code != "REMOTE_FILE_NOT_FOUND":
+                            raise
+                    hash_before = get_file_hash(local_path)
+                    click.edit(filename=local_path)
+                    hash_after = get_file_hash(local_path)
+                    if hash_after != hash_before:
+                        service.upload(local_path, remote_path)
+                        state.history.log_event(
+                            service.session_name,
+                            "file_operation",
+                            {"op": "edit", "remote": remote_path},
+                        )
+                        typer.echo(f"[colab] Edited and uploaded '{remote_path}'")
+                    else:
+                        typer.echo(f"[colab] No changes made to '{remote_path}'")
             except BetterColabError as error:
                 _emit_better_error(error, False)
         return

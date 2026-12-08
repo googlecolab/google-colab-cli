@@ -115,8 +115,8 @@ class _BatchTransport:
     def next_event(self, timeout):
         try:
             return self.events.get(timeout=timeout)
-        except queue.Empty:
-            raise TimeoutError
+        except queue.Empty as error:
+            raise TimeoutError from error
 
     def interrupt(self):
         self.interrupt_calls += 1

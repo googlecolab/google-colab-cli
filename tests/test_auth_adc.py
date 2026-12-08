@@ -153,6 +153,7 @@ def test_get_credentials_adc_suppresses_quota_project_warning(mocker, recwarn):
             "page for troubleshooting: "
             "https://cloud.google.com/docs/authentication/adc-troubleshooting/user-creds. ",
             UserWarning,
+            stacklevel=2,
         )
         return mock_creds, "proj"
 
@@ -184,7 +185,9 @@ def test_get_credentials_adc_does_not_suppress_unrelated_warnings(mocker, recwar
     mock_creds.requires_scopes = False
 
     def fake_default(*args, **kwargs):
-        warnings.warn("some genuinely concerning new warning", UserWarning)
+        warnings.warn(
+            "some genuinely concerning new warning", UserWarning, stacklevel=2
+        )
         return mock_creds, "proj"
 
     mocker.patch("google.auth.default", side_effect=fake_default)

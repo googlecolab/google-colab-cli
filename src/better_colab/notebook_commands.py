@@ -4,10 +4,9 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
-from typing import Optional
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.durable_commands import _client_from_cli_state
 from better_colab.execution_commands import _format_operation
@@ -50,7 +49,7 @@ def _render_cell(result: NotebookCell) -> None:
 def cells_command(
     path: Annotated[Path, typer.Argument(help="Local notebook path")],
     cursor: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cursor", help="Opaque collection cursor"),
     ] = None,
     limit: Annotated[
@@ -75,11 +74,11 @@ def cells_command(
 def cell_command(
     path: Annotated[Path, typer.Argument(help="Local notebook path")],
     cell_id: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cell-id", help="Path-namespaced cell ID"),
     ] = None,
     index: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--index", help="Zero-based cell index"),
     ] = None,
     output_format: Annotated[
@@ -100,19 +99,19 @@ def cell_command(
 def update_command(
     path: Annotated[Path, typer.Argument(help="Local notebook path")],
     cell_id: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cell-id", help="Path-namespaced cell ID"),
     ] = None,
     index: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--index", help="Zero-based cell index"),
     ] = None,
     file: Annotated[
-        Optional[Path],
+        Path | None,
         typer.Option("--file", help="Read replacement UTF-8 source"),
     ] = None,
     expected_sha256: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--expected-sha256", help="Expected current source hash"),
     ] = None,
     output_format: Annotated[

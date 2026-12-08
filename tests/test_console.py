@@ -168,10 +168,12 @@ def test_read_stdin_eof_piped_sends_exit_and_closes_ws(
             self.target()
 
     console_mod._is_running = True
-    with patch("colab_cli.console.threading.Thread", SyncThread):
-        # Use a tiny grace period for the test
-        with patch("colab_cli.console.PIPED_EOF_GRACE_SECONDS", 0.01):
-            on_open(mock_ws)
+    # Use a tiny grace period for the test
+    with (
+        patch("colab_cli.console.threading.Thread", SyncThread),
+        patch("colab_cli.console.PIPED_EOF_GRACE_SECONDS", 0.01),
+    ):
+        on_open(mock_ws)
 
     # Collect what was sent to the websocket
     sent_payloads = [json.loads(c.args[0]) for c in mock_ws.send.call_args_list]
