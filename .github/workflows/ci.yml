@@ -24,8 +24,9 @@ jobs:
           enable-cache: true
           python-version: ${{ matrix.python-version }}
       - run: uv sync --all-groups
-      - run: uv run pytest tests/
+      - run: uv run pytest tests/ --cov --cov-report=term-missing --cov-report=xml
       - run: uv run ruff check .
+      - run: uv run mypy src/
       - run: uv run python tools/package_plugin.py check
       - run: uv build --out-dir dist
       - name: Verify the core wheel's private kernel-client boundary
