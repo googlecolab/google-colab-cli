@@ -1,8 +1,8 @@
 {
   "name": "google-colab",
   "displayName": "Google Colab",
-  "version": "0.8.1",
-  "description": "Provision and operate Google Colab CPU, GPU, and TPU runtimes, execute Python scripts and Jupyter notebooks, sync files, and export session history with the Colab CLI.",
+  "version": "1.0",
+  "description": "Provision and operate Google Colab CPU, GPU, and TPU runtimes, execute Python scripts and Jupyter notebooks, sync files, and connect to interactive Colab sessions with the Colab CLI and Colab MCP server.",
   "logo": "https://www.gstatic.com/pantheon/images/bigquery/welcome_page/colab-logo.svg",
   "author": {
     "name": "Google LLC",
@@ -20,7 +20,8 @@
     "gpu",
     "tpu",
     "machine-learning",
-    "cli"
+    "cli",
+    "mcp"
   ],
   "suggestedPrompts": [
     "Run my local training script on a Colab T4 GPU and stop the runtime when it finishes",
