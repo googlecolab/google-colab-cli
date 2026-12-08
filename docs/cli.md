@@ -1,7 +1,7 @@
 ---
 title: Command reference
 version: 0.1.0
-last_updated: 2026-11-30
+last_updated: 2026-12-08
 ---
 
 # `better-colab` command reference
@@ -22,6 +22,7 @@ Global options go before the subcommand.
 | `-c, --client-oauth-config PATH` | `~/.colab-cli-oauth-config.json` | OAuth client config for the `oauth2` provider; falls back to the bundled client when absent. |
 | `--config PATH` | `~/.config/colab-cli/sessions.json` | Legacy session state file. Together with the OAuth path and auth provider it selects the durable profile. |
 | `--auth oauth2\|adc` | `oauth2` | Control-plane credential provider. `oauth2` uses a remote copy-paste consent flow; `adc` uses Application Default Credentials. |
+| `-a, --account NAME` | | Select one registered account profile (overrides active account; also via `BETTER_COLAB_ACCOUNT`). |
 | `--logtostderr` | off | Mirror the diagnostic log to stderr. |
 
 ## Output contract
@@ -95,23 +96,31 @@ Durable sessions are named per profile. `session ensure` is the only command
 in the durable surface that allocates a runtime. See [sessions.md](sessions.md)
 and [recovery.md](recovery.md).
 
-### `session ensure NAME [--gpu GPU] [--tpu TPU] [--gpu-fallback LIST] [--retries N] [--backoff S]`
+### `session ensure NAME`
 
 Return the existing named session or allocate one. Accelerator names follow
-Colab (`T4`, `L4`, `G4`, `H100`, `A100`; `v5e1`, `v6e1`). `--gpu-fallback`
-accepts comma-separated or repeated GPU names and cycles candidates when HTTP
-503 capacity rejections occur cleanly (`GPU_CAPACITY_UNAVAILABLE`).
+Colab (`T4`, `L4`, `G4`, `H100`, `A100`; `v5e1`, `v6e1`). Supports comma-separated
+priority lists (`--gpu H100,G4,A100`), `--tpu`, `--gpu-fallback`, `--high-mem`,
+`--retries`, `--backoff`, `--refusal-backoff`, `--min-vram`, cost guards
+(`--free-only`, `--max-tier`, fail-closed `--min-balance`), `--dry-run`, and
+VM-side watchdogs (`--max-duration`, `--idle-timeout`).
+
+### `session watchdog set|status|extend|cancel NAME`
+
+Install (`--max-duration`, `--idle-timeout`, `--check-interval`), inspect,
+extend (`--add-seconds`), or cancel the VM-side auto-stop/idle-stop watchdog.
 
 ### `session intents list|reconcile`
 
 Inspect (`--state`) or reconcile (`[NAME] [--dry-run] [--force]`) unresolved
 `ambiguous` allocation intents against remote assignments.
 
-### `session list [--remote]`
+### `session list [--remote] [--all]`
 
 List durable sessions in the active profile after reconciling them against the
 authoritative assignment list. Server-absent rows are removed; a failed listing
-fails rather than reporting an empty result.
+fails rather than reporting an empty result. `--all` fans out across all
+registered account profiles while preserving per-account errors.
 
 `--remote` never starts the controller or opens local SQLite; when a controller
 is already running it passively includes `tracked_session_name` alongside
@@ -161,6 +170,9 @@ allocates.
 | `--execution-timeout SECONDS` | Interrupt deadline, counted from confirmed `running`. |
 | `--detach` | Return after durable queueing. |
 | `--wait-timeout SECONDS` | Bound only this caller's attached wait (exit 124). |
+| `--secret NAME` (repeatable) | Inject named secret from private `0600` `.env` file into kernel `os.environ` only during execution and scrub outputs/tracebacks/storage. |
+| `--secrets-file PATH` | Override local secrets file (default `BETTER_COLAB_SECRETS_FILE` or `~/.config/better-colab/secrets.env`). |
+| `--dry-run` | Validate source, hash, and secret names without reading secret values or queueing execution. |
 
 Attached start waits indefinitely by default and exits 1 on `error`,
 `interrupted`, `timed_out`, or `unknown`.
@@ -234,8 +246,8 @@ bounded 8 MiB chunked uploads. See [files.md](files.md).
 | `file ls [PATH] [--session NAME] [--cursor C] [--limit N]` | List directory entries or file metadata, sorted directories-first, with cursor pagination (1–100 items). |
 | `file stat PATH [--session NAME]` | Inspect metadata (`type`, `size`, `last_modified`) via `content=0`. |
 | `file mkdir PATH [--session NAME]` | Create a remote directory and missing parent directories. |
-| `file upload LOCAL REMOTE [--session NAME] [--recursive] [--retries N] [--timeout S] [--chunk-mb N] [--skip-existing] [--concurrency N] [--compress] [--progress]` | Upload a file (`byte_size`, `sha256`, `chunks`) or directory tree over a pooled persistent HTTP session with safe chunk recovery and token refresh. |
-| `file download REMOTE LOCAL [--session NAME] [--recursive] [--expected-sha256 HASH] [--retries N] [--timeout S] [--skip-existing] [--progress]` | Stream-download a file (atomic replace, optional SHA-256 verification) or directory tree with retries and token refresh. |
+| `file upload LOCAL REMOTE [--session NAME] [--recursive] [--retries N] [--timeout S] [--chunk-mb N] [--skip-existing] [--concurrency N] [--compress] [--progress] [--include-ignored] [--ignore GLOB]` | Upload a file (`byte_size`, `sha256`, `chunks`) or directory tree (skipping `.git`, `.env`, keys, and caches by default) over a pooled persistent HTTP session with safe chunk recovery and token refresh. |
+| `file download REMOTE LOCAL [--session NAME] [--recursive] [--expected-sha256 HASH] [--retries N] [--timeout S] [--skip-existing] [--progress] [--min-free-mb N]` | Stream-download a file (atomic replace, optional SHA-256 verification, local free-space guard defaulting to 512 MiB) or directory tree with retries and token refresh. |
 | `file rm PATH [--session NAME] [--recursive]` | Delete a remote file or directory (depth-first with `--recursive`). |
 
 ## Notebooks
@@ -284,6 +296,17 @@ See [automation.md](automation.md#exact-scope-drive-runtime-credentials).
 | `drive-auth status SESSION` | Refresh-check and report non-secret metadata only. |
 | `drive-auth revoke SESSION --confirm` | Revoke remotely, then delete locally only after proven success. |
 | `drive-auth clear SESSION --confirm` | Delete the VM-local credential without claiming remote revocation. |
+
+## Compute-unit usage, accounts, SSH, and headless DriveFS
+
+| Command | Behaviour |
+| --- | --- |
+| `usage [--all]` | Show compute-unit balance, hourly burn rate, and active assignments (or fan out across all registered accounts with `--all`). |
+| `account add\|list\|current\|use\|rename\|remove` | Manage isolated named account profiles (`accounts.json`, mode `0600`). |
+| `ssh run SESSION [--identity-file PATH] [--timeout S] [--max-bytes N] [--format text\|json] -- CMD...` | Run one-shot shell commands over `/colab/ssh` (ed25519/ecdsa keys) and return exact exit codes. |
+| `ssh proxy SESSION [--identity-file PATH]` | OpenSSH `ProxyCommand` WebSocket-stdio bridge to `/colab/ssh`. |
+| `ssh forward SESSION LOCAL_PORT [REMOTE_PORT] [--identity-file PATH]` | Forward a loopback TCP port over `/colab/ssh`. |
+| `drive-mount consent-status\|status\|mount\|umount\|clear` | Opt-in headless DriveFS mounting using a dedicated `0600` credential store; read-only by default (`--writable` requires `--confirm-full-drive`). |
 
 ## Retained flat commands
 

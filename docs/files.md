@@ -1,7 +1,7 @@
 ---
 title: File management
 version: 0.1.0
-last_updated: 2026-12-03
+last_updated: 2026-12-08
 ---
 
 # File management (`file`, `ls`, `rm`, `upload`, `download`, `edit`)
@@ -30,8 +30,8 @@ operations over `ContentsClient`:
 | `file ls [PATH]` / `file_ls` | List directory entries or file metadata, sorted directories-first, with opaque `--cursor` and bounded `--limit` (1–100). |
 | `file stat PATH` / `file_stat` | Inspect allowlisted metadata (`type`, `size`, `last_modified`) via `content=0` without transferring file bodies. |
 | `file mkdir PATH` / `file_mkdir` | Create a remote directory and any missing parent directories via `PUT {"type": "directory"}`. |
-| `file upload LOCAL REMOTE` / `file_upload` | Upload one file (returning `byte_size`, `sha256`, `chunks`) or recursively upload a local directory (`--recursive`), rejecting local symlinks. Supports `--retries`, `--timeout`, `--chunk-mb`, `--skip-existing`, `--concurrency`, `--compress` (`.tar.gz` upload + kernel extraction), and stderr `--progress`. |
-| `file download REMOTE LOCAL` / `file_download` | Stream-download one file (with optional `--expected-sha256` verification) or recursively download a remote directory (`--recursive`), validating entry names against path traversal. Supports `--retries`, `--timeout`, `--skip-existing`, and stderr `--progress`. |
+| `file upload LOCAL REMOTE` / `file_upload` | Upload one file (returning `byte_size`, `sha256`, `chunks`) or recursively upload a local directory (`--recursive`), rejecting local symlinks and skipping sensitive/cache paths by default (`.git`, `.env`, `.env.*`, `*.pem`, `*.key`, `*.p12`, `*.pfx`, `__pycache__`, `node_modules`, `.venv`, tool caches). Override with `--include-ignored` or add repeatable `--ignore GLOB`. Supports `--retries`, `--timeout`, `--chunk-mb`, `--skip-existing`, `--concurrency`, `--compress` (`.tar.gz` upload + kernel extraction), and stderr `--progress`. |
+| `file download REMOTE LOCAL` / `file_download` | Stream-download one file (with optional `--expected-sha256` verification) or recursively download a remote directory (`--recursive`), validating entry names against path traversal and enforcing local free-space margin (`--min-free-mb`, default 512 MiB; `0` disables; fails with `INSUFFICIENT_LOCAL_DISK`). Supports `--retries`, `--timeout`, `--skip-existing`, and stderr `--progress`. |
 | `file rm PATH` / `file_rm` | Delete a remote file or empty directory, or recursively delete a directory tree depth-first with `--recursive`. |
 
 ## Contents API, pooling, retries & streaming downloads
@@ -56,10 +56,11 @@ operations over `ContentsClient`:
   restarts cleanly from `chunk=1` on partial mismatch. `--progress` emits
   chunk/rate status solely to stderr, keeping `--format json` stdout clean.
 - **Compressed archive mode (`--compress`):** Packs local non-symlink files into
-  a temporary `.tar.gz`, uploads it once via `ContentsClient`, extracts safely via
-  the session's execution worker (guarding tar member types and paths), and
-  removes the remote staging archive cleanly even on extraction errors. Incompatible
-  with `--skip-existing`.
+  a temporary `.tar.gz` (applying the same default/custom ignore filters as
+  standard recursive uploads unless `--include-ignored` is set), uploads it once
+  via `ContentsClient`, extracts safely via the session's execution worker
+  (guarding tar member types and paths), and removes the remote staging archive
+  cleanly even on extraction errors. Incompatible with `--skip-existing`.
 - **Streaming atomic downloads:** `ContentsClient.download` and
   `download_with_metadata` first `stat` the target (`content=0`), reject
   non-recursive directories, then stream raw bytes from

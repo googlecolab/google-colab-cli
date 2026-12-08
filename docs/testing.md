@@ -1,7 +1,7 @@
 ---
 title: Testing and verification
 version: 0.1.0
-last_updated: 2026-11-30
+last_updated: 2026-12-08
 ---
 
 # Testing and verification
@@ -12,18 +12,25 @@ scenarios under `integration/` run against a real Colab backend, allocate
 billable runtimes, and must end by proving that no assignment remains.
 
 ```bash
-uv run pytest tests/                                # deterministic suite
+TMPDIR=/tmp uv run pytest tests/                    # deterministic suite (short AF_UNIX socket dir)
 uv run pytest tests/test_storage.py -k prune        # one file / one keyword
-uv run ruff check .                                 # lint, enforced in CI
+uv run ruff check .                                 # expanded lint (E,F,W,B,UP,S,C4,SIM), enforced in CI
+uv run mypy src/                                    # static type check, enforced in CI
+uv run python tools/check_quality.py                # unified ruff + mypy + branch coverage + plugin gate
 uv run python tools/package_plugin.py check         # plugin copies match the skill
 uv run bash integration/repro_<name>/test.sh        # one live scenario
 ```
 
 The repository pre-commit configuration runs the full deterministic suite plus
 `ruff check` and `ruff format` when its hook is installed. This checkout has no
-active hook path; the required checks were run explicitly. CI runs the suite on Python 3.12 and 3.13, lints, checks plugin
-drift, builds both wheels, and installs the core wheel into a clean environment
-to exercise the exact private `jupyter-kernel-client==1.0.1` boundary.
+active hook path; the required checks were run explicitly. CI runs the suite on
+Python 3.12 and 3.13 with branch coverage (`--cov --cov-report=xml`, floor in
+`pyproject.toml`), expanded `ruff` rules (`E, F, W, B, UP, S, C4, SIM`),
+`mypy src/`, plugin drift checks, builds both wheels, and installs the core
+wheel into a clean environment to exercise the exact private
+`jupyter-kernel-client==1.0.1` boundary. `tools/check_quality.py` runs all four
+local gates (`--json` supported) and automatically shortens long Linux `TMPDIR`
+paths to `/tmp` for `AF_UNIX` controller sockets.
 
 ## Deterministic coverage by area
 
@@ -427,3 +434,27 @@ assignments on cleanup:
 - `session intents list` (`ready` / `--state ambiguous`) and
   `session intents reconcile --dry-run`, followed by `session stop`, `released`
   intent verification, `controller stop`, and empty remote assignment check.
+
+## Tier 1 & Tier 2 capability and quality-gate verification (2026-12-08)
+
+Deterministic unit and wired integration suites cover all Tier 1 & Tier 2
+features without live network calls:
+
+- `tests/test_usage_cli.py`, `tests/test_cost_guards.py`,
+  `tests/test_gpu_allocator.py`, `tests/test_watchdog.py`,
+  `tests/test_secrets_injection.py`, `tests/test_file_transfer_guards.py`,
+  `tests/test_accounts.py`, `tests/test_drive_mount.py`, `tests/test_ssh.py`,
+  `tests/test_upstream_parity.py`, and `tests/test_quality_gates.py`.
+- `tests/test_tier1_tier2_integration.py` exercises the wired `better-colab`
+  CLI + `BetterColabClient` + `ControllerServer` + `ExecutionCoordinator` end to
+  end: `usage` / `usage --all` (preserving auth failures as `ok: false`),
+  `session ensure` (`--high-mem`, `--dry-run`, `--free-only`, fail-closed
+  `--min-balance`, entitlement pruning on `--gpu H100,A100`, `--min-vram`
+  undersized release/retry), `session watchdog set|status|extend|cancel`,
+  real-controller secret injection proving `os.environ` visibility inside user
+  code and zero canary presence across outputs, artifacts, `sources/`, SQLite
+  raw bytes, tracebacks, and notebook `globals()`, `execution start --secret
+  --dry-run`, recursive standard/`--compress` upload ignore guards & download
+  `--min-free-mb`, `account` CRUD + `-a` + `session list --all`, `drive-mount`
+  lifecycle & `--writable` confirmation gate, `ssh run|forward`, and full
+  `capabilities --limit 100` parity.

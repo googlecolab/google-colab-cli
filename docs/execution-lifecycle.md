@@ -1,7 +1,7 @@
 ---
 title: Durable execution lifecycle
 version: 0.1.0
-last_updated: 2026-10-03
+last_updated: 2026-12-08
 ---
 
 # Durable execution lifecycle
@@ -135,3 +135,23 @@ shutdown closes admission and signals workers before persistence attempts.
 Cancelling `unknown` returns `EXECUTION_OUTCOME_UNKNOWN`, a conflict requiring
 independent remote inspection. An interrupt delivery failure during
 `dispatching` also becomes `unknown`; it never authorizes replay.
+
+## Safe secret injection and dry-run validation
+
+`execution start` accepts repeatable `--secret NAME` and `--secrets-file PATH`
+(defaulting to `BETTER_COLAB_SECRETS_FILE` or `~/.config/better-colab/secrets.env`,
+requiring a regular, non-symlink, owner-only `0600` `.env` file). Secret names
+are validated (`^[A-Za-z_][A-Za-z0-9_]*$`), included in the canonical
+idempotency hash without values, and kept strictly out of durable SQLite rows
+and source snapshots.
+
+When dispatching to the kernel, `_KernelWorker` pops the in-memory secret
+mapping once, wraps user code in a self-cleaning scope that populates
+`os.environ` only during execution and restores `os.environ` and pops the helper
+from `globals()` on exit, and constructs a multi-encoding `SecretScrubber` (raw,
+JSON/repr-escaped, URL-encoded, and base64 variants) that redacts every stream
+event, display payload, artifact, `error_value`, and `traceback` before storage.
+
+`execution start --dry-run` validates source UTF-8, `--expected-source-sha256`,
+and requested secret names without reading secret values, starting the
+controller, or queueing an execution.

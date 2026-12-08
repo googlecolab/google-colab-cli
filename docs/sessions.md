@@ -1,7 +1,7 @@
 ---
 title: Session management
 version: 0.1.0
-last_updated: 2026-11-30
+last_updated: 2026-12-08
 ---
 
 # Session management (`new`, `status`, `stop`, `sessions`)
@@ -49,9 +49,23 @@ When `ensure_session` captures an error from `control.assign`:
   with redacted `details`. Only if a matching new remote endpoint appeared or the
   post-check failed does the intent become `ambiguous` with `ALLOCATION_UNCERTAIN`
   (`retryable: false`).
-- `better-colab session ensure` also accepts `--gpu-fallback`, `--retries`, and
-  `--backoff` to retry capacity rejections client-side without retrying
-  `ALLOCATION_UNCERTAIN`.
+- `better-colab session ensure` also accepts comma-separated GPU priority lists
+  (`--gpu H100,G4,A100`), `--gpu-fallback`, `--high-mem`, `--retries`,
+  `--backoff`, and adaptive 429 `--refusal-backoff` (default 120s, exponential).
+  Entitlement rejections (`ENTITLEMENT_REJECTED` / HTTP 400) prune the rejected
+  GPU model from subsequent retry cycles without retrying `ALLOCATION_UNCERTAIN`.
+  `--min-vram` probes GPU VRAM via `nvidia-smi` after allocation, releases any
+  undersized runtime cleanly, and retries.
+- Cost guards on `session ensure` run before any control-plane allocation:
+  `--free-only` (allows CPU/T4 standard memory only), `--max-tier` (`cpu` < `t4`
+  < `l4`/`v5e1` < `a100` < `g4`/`v6e1` < `h100`), fail-closed `--min-balance`
+  (rejects with `USAGE_UNKNOWN` if balance cannot be verified and
+  `BALANCE_BELOW_FLOOR` below threshold), and `--dry-run` (computes hardware
+  plan, estimated CCU/hr, and guard status without allocating).
+- VM-side billing safety watchdogs (`--max-duration`, `--idle-timeout`, and
+  `better-colab session watchdog set|status|extend|cancel`) install a detached
+  stdlib-only daemon on the runtime that monitors wall-clock deadline and
+  GPU/CPU idle utilization and terminates the runtime when exceeded.
 - `better-colab session intents list|reconcile` inspects and clears stale
   `ambiguous` allocation intents after verifying no untracked matching remote
   assignment exists (or with `--force`).
@@ -59,7 +73,8 @@ When `ensure_session` captures an error from `control.assign`:
   lookup against a running controller socket (when present) to populate
   `tracked_session_name: str | null` alongside `accelerator`, `hardware`,
   `variant`, and `machine_shape`, while preserving emergency operation when local
-  state is unusable or broken.
+  state is unusable or broken. `--all` fans out session listing across all
+  registered account profiles while preserving per-account errors.
 - The detached controller configures redacted stderr logging (written to
   `controller.log`, defaulting to `DEBUG` for `better_colab` and `colab_cli` and
   controllable via `BETTER_COLAB_LOG_LEVEL`).

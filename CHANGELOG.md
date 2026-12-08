@@ -65,6 +65,35 @@ and is retained for attribution.
 
 ### Added
 
+- Compute-unit usage command (`better-colab usage [--all]` / `colab usage`)
+  reporting balance, hourly burn rate, active assignments, and per-account
+  fan-out preserving auth errors.
+- Smart GPU allocation and billing safety on `session ensure`: `--high-mem`,
+  comma-separated GPU priority lists (`--gpu H100,G4,A100`), entitlement
+  pruning, adaptive 429 `--refusal-backoff`, `--min-vram` probing with
+  undersized runtime release/retry, cost guards (`--free-only`, `--max-tier`,
+  fail-closed `--min-balance`, `--dry-run`), and VM-side auto-stop/idle-stop
+  watchdogs (`--max-duration`, `--idle-timeout`, `session watchdog
+  set|status|extend|cancel`).
+- Safe execution secret injection (`execution start --secret NAME
+  [--secrets-file PATH]`) from private `0600` `.env` files with in-memory
+  kernel `os.environ` scoping, multi-encoding scrubbing across outputs,
+  artifacts, tracebacks, and storage, plus `execution start --dry-run`.
+- Safe file transfer defaults: recursive `file upload` (standard and
+  `--compress`) skips `.git`, `.env`, keys, and caches unless
+  `--include-ignored` is passed (plus repeatable `--ignore`), and `file
+  download --min-free-mb` guards local disk free space.
+- First-class multi-account profiles (`better-colab account
+  add|list|current|use|rename|remove`, global `-a/--account`, and
+  `session list --all`).
+- SSH over `/colab/ssh` (`better-colab ssh run|proxy|forward`, `colab ssh`)
+  enforcing `ed25519`/`ecdsa` keys, and opt-in headless DriveFS mounting
+  (`better-colab drive-mount consent-status|status|mount|umount|clear`,
+  read-only by default with `--writable --confirm-full-drive` confirmation
+  gate).
+- Expanded quality gates: branch coverage (`pytest --cov`), `mypy src/`,
+  expanded `ruff` rules (`E, F, W, B, UP, S, C4, SIM`), and unified local gate
+  runner `tools/check_quality.py` enforced in CI.
 - First-class `better-colab file` command group (`ls`, `stat`, `mkdir`, `upload`,
   `download`, `rm`), matching `BetterColabClient.file_*` typed methods,
   `capabilities` entries, cursor-paged directory listings, recursive sync,

@@ -1,7 +1,7 @@
 ---
 title: Automation and utility commands
 version: 0.1.0
-last_updated: 2026-10-03
+last_updated: 2026-12-08
 ---
 
 # Automation and utility commands (`auth`, `install`, `log`, `pay`, `version`, `update`, `whoami`)
@@ -475,3 +475,30 @@ Durable Drive runtime lookup and kernel identity persistence use private
 controller RPCs. Connection updates include the expected endpoint/generation;
 a stale operation cannot rewrite a replacement runtime's kernel identity.
 The controller retains sole ownership of SQLite throughout the human flow.
+
+## Compute-unit usage, multi-account profiles, SSH, and headless DriveFS
+
+- **Compute-unit usage (`better-colab usage [--all]` / `colab usage`)**: Queries
+  the Colab consumption endpoint (`ConsumptionUserInfo`) to report
+  `paid_compute_units_balance`, `consumption_rate_hourly`, `assignments_count`,
+  and `estimated_hours_remaining`. `--all` fans out across all registered
+  account profiles, returning per-account `ok: false` entries with sanitized
+  errors when any account fails authentication (never empty success).
+- **Multi-account profiles (`better-colab account add|list|current|use|rename|remove`)**:
+  Maintains a mode-`0600` locked `accounts.json` registry (overridable via
+  `COLAB_CLI_ACCOUNTS_DIR`) where each account owns isolated `sessions.json` and
+  `token.json` paths. Select an account per invocation with global `-a/--account`
+  or `BETTER_COLAB_ACCOUNT` / `COLAB_ACCOUNT`.
+- **SSH over `/colab/ssh` (`better-colab ssh run|proxy|forward`, `colab ssh`)**:
+  Bridges OpenSSH stdio over the runtime proxy WebSocket using `ed25519` or
+  `ecdsa` keys (rejecting unsupported RSA keys). `ssh run` executes bounded
+  one-shot commands and propagates exact exit codes; `ssh forward` forwards a
+  loopback TCP port (`127.0.0.1:LOCAL -> 127.0.0.1:REMOTE`).
+- **Opt-in headless DriveFS (`better-colab drive-mount consent-status|status|mount|umount|clear`)**:
+  Uses a dedicated private `0600` credential file (`BETTER_COLAB_DRIVEFS_CREDENTIALS`
+  or `~/.config/better-colab/drivefs_credentials.json`), strictly separated from
+  both control-plane auth and exact-scope `drive-auth`. Mounts are read-only by
+  default; `--writable` is rejected with `DRIVE_MOUNT_CONFIRMATION_REQUIRED`
+  unless `--confirm-full-drive` is also supplied. VM-side snippets clean all
+  transient credential symbols from notebook `globals()` and never list Drive
+  files during status checks.
