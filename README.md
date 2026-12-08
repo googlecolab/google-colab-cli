@@ -37,6 +37,14 @@ uv tool install google-colab-cli
 pip install google-colab-cli
 ```
 
+### Google Antigravity Plugin
+
+Install the bundled [`colab-operator`](skills/colab-operator/SKILL.md) skill and [Colab MCP Server](https://github.com/googlecolab/colab-mcp) (requires [`uv`](https://docs.astral.sh/uv/)) in [Google Antigravity](https://antigravity.google):
+
+```bash
+agy plugin install https://github.com/googlecolab/google-colab-cli
+```
+
 ---
 
 ## Quick Start
