@@ -249,3 +249,29 @@ def test_http_error_omits_proxy_token_url(mock_request, client):
     assert "content/secret.txt" in str(err)
     assert "test-token" not in str(err)
     assert "colab-runtime-proxy-token" not in str(err)
+
+
+@patch("colab_cli.contents.requests.request")
+def test_transport_error_omits_proxy_token_url(mock_request, client):
+    req = requests.Request(
+        "GET",
+        "https://fake-endpoint.colab.dev/api/contents/content/secret.txt"
+        "?authuser=0&colab-runtime-proxy-token=test-token",
+    ).prepare()
+    mock_request.side_effect = requests.ConnectionError(
+        "HTTPSConnectionPool(host='fake-endpoint.colab.dev', port=443): "
+        "Max retries exceeded with url: /api/contents/content/secret.txt"
+        "?authuser=0&colab-runtime-proxy-token=test-token",
+        request=req,
+    )
+
+    with pytest.raises(requests.ConnectionError) as exc_info:
+        client.list_dir("content/secret.txt")
+
+    err = exc_info.value
+    assert err.request is req
+    assert err.__cause__ is None
+    assert "ConnectionError" in str(err)
+    assert "content/secret.txt" in str(err)
+    assert "test-token" not in str(err)
+    assert "colab-runtime-proxy-token" not in str(err)
