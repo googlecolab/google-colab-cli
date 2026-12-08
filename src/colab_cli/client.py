@@ -18,6 +18,7 @@ import logging
 import os
 import time
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
@@ -287,8 +288,8 @@ class Client:
             else {}
         )
         session_proxies = getattr(self.session, "proxies", None)
-        if isinstance(session_proxies, dict):
-            proxies = {**proxies, **session_proxies}
+        if isinstance(session_proxies, Mapping):
+            proxies = {**session_proxies, **proxies}
         return bool(requests.utils.select_proxy(endpoint, proxies))
 
     def _issue_request(

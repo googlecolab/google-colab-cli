@@ -18,6 +18,7 @@ from unittest.mock import MagicMock
 
 import pytest
 import requests
+from requests.structures import CaseInsensitiveDict
 
 from colab_cli.client import (
     Accelerator,
@@ -63,6 +64,23 @@ def env_proxies(monkeypatch):
         requests.utils, "getproxies", urllib.request.getproxies_environment
     )
     return monkeypatch
+
+
+class RecordingAdapter(requests.adapters.BaseAdapter):
+    def __init__(self):
+        self.requests = []
+
+    def send(self, request, **kwargs):
+        self.requests.append(request)
+        response = requests.Response()
+        response.status_code = 200
+        response._content = b""
+        response.request = request
+        response.url = request.url
+        return response
+
+    def close(self):
+        pass
 
 
 def test_request_timeout_override_and_explicit_precedence(
@@ -358,7 +376,7 @@ def test_proxied_bodyless_post_uses_chunked_body(client, mock_session, env_proxi
 
 
 def test_session_proxy_uses_chunked_body(client, mock_session):
-    mock_session.proxies = {"https": "http://proxy.example:3128"}
+    mock_session.proxies = CaseInsensitiveDict({"https": "http://proxy.example:3128"})
     mock_session.request.return_value.text = ""
 
     client._issue_request(
@@ -368,6 +386,23 @@ def test_session_proxy_uses_chunked_body(client, mock_session):
     data = mock_session.request.call_args.kwargs["data"]
     assert not isinstance(data, (bytes, str))
     assert list(data) == []
+
+
+def test_real_session_sends_chunked_proxied_request(env_proxies):
+    env_proxies.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    session = requests.Session()
+    adapter = RecordingAdapter()
+    session.mount("https://", adapter)
+    client = Client(Prod(), session)
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign", method="POST"
+    )
+
+    prepared = adapter.requests[0]
+    assert prepared.headers.get("Transfer-Encoding") == "chunked"
+    assert "Content-Length" not in prepared.headers
+    assert list(prepared.body) == []
 
 
 def test_trust_env_false_ignores_environment_proxy(client, mock_session, env_proxies):
