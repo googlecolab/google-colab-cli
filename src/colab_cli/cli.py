@@ -13,16 +13,23 @@
 # limitations under the License.
 
 import os
-from typing import Optional
 
-import click
 import typer
 from typer.core import TyperGroup
-from typing_extensions import Annotated
+from typing import Annotated, Any
 
 from colab_cli.auth import AuthProvider
 from colab_cli.common import setup_logging
-from colab_cli.commands import session, execution, files, automation, run, utility
+from colab_cli.commands import (
+    automation,
+    execution,
+    files,
+    run,
+    session,
+    ssh,
+    usage,
+    utility,
+)
 
 
 class AlphabeticalGroup(TyperGroup):
@@ -33,7 +40,7 @@ class AlphabeticalGroup(TyperGroup):
     `colab help` benefit from a deterministic, alphabetical listing.
     """
 
-    def list_commands(self, ctx: click.Context) -> list[str]:
+    def list_commands(self, ctx: Any) -> list[str]:
         return sorted(super().list_commands(ctx))
 
 
@@ -69,7 +76,7 @@ def create_app(
             ),
         ] = os.path.expanduser("~/.colab-cli-oauth-config.json"),
         config: Annotated[
-            Optional[str],
+            str | None,
             typer.Option(
                 "--config",
                 help="Path to session state file (~/.config/colab-cli/sessions.json)",
@@ -90,26 +97,66 @@ def create_app(
                 case_sensitive=False,
             ),
         ] = AuthProvider.OAUTH2,
+        account: Annotated[
+            str | None,
+            typer.Option(
+                "-a",
+                "--account",
+                help="Named account profile to target (overrides active account)",
+            ),
+        ] = None,
     ):
         """Configure authentication and local state for this invocation."""
         from colab_cli.common import state
 
         state.client_oauth_config = client_oauth_config
         state.config_path = config
+        state.account_name = account
+        state.token_path = None
         state.logtostderr = logtostderr
         state.auth_provider = auth
         state.durable_wrappers = durable_wrappers
+
+        if account is not None or (
+            config is None
+            and (
+                os.environ.get("BETTER_COLAB_ACCOUNT")
+                or os.environ.get("COLAB_ACCOUNT")
+            )
+        ):
+            from better_colab.accounts import AccountStore
+            from better_colab.errors import BetterColabError
+
+            try:
+                resolved_account = AccountStore().resolve(account)
+            except BetterColabError as error:
+                typer.echo(error.error.message, err=True)
+                raise typer.Exit(code=int(error.exit_code)) from None
+            if resolved_account is not None:
+                state.account_name = resolved_account.name
+                if config is None:
+                    state.config_path = resolved_account.config_path
+                state.token_path = resolved_account.token_path
+                if resolved_account.oauth_config_path:
+                    state.client_oauth_config = resolved_account.oauth_config_path
+                if resolved_account.auth_provider:
+                    state.auth_provider = AuthProvider(resolved_account.auth_provider)
+
         if ctx.invoked_subcommand not in {
+            "account",
             "capabilities",
             "controller",
             "doctor",
             "drive-auth",
+            "drive-mount",
             "execution",
             "file",
             "notebook",
             "session",
             "sessions",
+            "ssh",
             "stop",
+            "usage",
         }:
             setup_logging(logtostderr)
 
@@ -120,21 +167,26 @@ def create_app(
     def help_command(
         ctx: typer.Context,
         command: Annotated[
-            Optional[str], typer.Argument(help="Command to show help for")
+            str | None, typer.Argument(help="Command to show help for")
         ] = None,
     ):
         """Show help for a command."""
+        parent = ctx.parent
+        if parent is None:
+            typer.echo(ctx.get_help())
+            return
         if not command:
-            typer.echo(ctx.parent.get_help())
+            typer.echo(parent.get_help())
             return
 
-        group = ctx.parent.command
-        cmd = group.get_command(ctx, command)
+        group = parent.command
+        get_command = getattr(group, "get_command", None)
+        cmd = get_command(ctx, command) if callable(get_command) else None
         if cmd is None:
             typer.echo(f"No such command '{command}'.", err=True)
             raise typer.Exit(code=2)
 
-        with click.Context(cmd, info_name=command, parent=ctx.parent) as cmd_ctx:
+        with typer.Context(cmd, info_name=command, parent=parent) as cmd_ctx:
             typer.echo(cmd.get_help(cmd_ctx))
 
     session.register(cli)
@@ -142,6 +194,9 @@ def create_app(
     files.register(cli)
     automation.register(cli, include_drive=include_drive)
     run.register(cli)
+    if not durable_wrappers:
+        ssh.register(cli)
+        usage.register(cli)
     utility.register(cli)
     return cli
 

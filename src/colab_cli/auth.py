@@ -19,11 +19,11 @@ from importlib import resources
 import os
 from pathlib import Path
 import warnings
-from typing import Optional
 
 import filelock
 import google.auth
 import typer
+from google.auth.credentials import Credentials as BaseCredentials
 from google.auth.transport import requests
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -39,7 +39,7 @@ from colab_cli.private_files import (
 logger = logging.getLogger(__name__)
 
 
-class AuthProvider(str, enum.Enum):
+class AuthProvider(enum.StrEnum):
     """Authentication strategy for talking to the Colab backend.
 
     Values are the lowercase strings accepted by the global ``--auth`` flag.
@@ -92,7 +92,7 @@ def _run_remote_flow(client_config: dict) -> Credentials:
     """
     flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
     flow.redirect_uri = REMOTE_REDIRECT_URI
-    auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")
+    auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")  # noqa: S106
 
     typer.echo("\nTo authorize colab-cli, visit this URL in any browser:\n", err=True)
     typer.echo("  " + auth_url + "\n", err=True)
@@ -105,7 +105,7 @@ def _run_remote_flow(client_config: dict) -> Credentials:
 
 def _load_client_config(config_path: str) -> dict:
     if os.path.exists(config_path):
-        with open(config_path, "r") as f:
+        with open(config_path) as f:
             return json.load(f)
     else:
         try:
@@ -121,8 +121,9 @@ def _load_client_config(config_path: str) -> dict:
     )
 
 
-def _prepare_token_storage() -> filelock.ReadWriteLock:
-    token_path = Path(TOKEN_CONFIG_PATH).expanduser()
+def _prepare_token_storage(token_path_override: str | None = None) -> filelock.ReadWriteLock:
+    effective_path = token_path_override or TOKEN_CONFIG_PATH
+    token_path = Path(effective_path).expanduser()
     managed_parent = token_path.parent == Path(
         os.path.expanduser("~/.config/colab-cli")
     )
@@ -134,23 +135,24 @@ def _prepare_token_storage() -> filelock.ReadWriteLock:
     return filelock.ReadWriteLock(f"{token_path}.lock", is_singleton=False)
 
 
-def _load_cached_credentials() -> Optional[Credentials]:
-    if os.path.exists(TOKEN_CONFIG_PATH):
+def _load_cached_credentials(token_path_override: str | None = None) -> Credentials | None:
+    effective_path = token_path_override or TOKEN_CONFIG_PATH
+    if os.path.exists(effective_path):
         try:
-            ensure_private_file(TOKEN_CONFIG_PATH, create=False)
+            ensure_private_file(effective_path, create=False)
             return Credentials.from_authorized_user_file(
-                TOKEN_CONFIG_PATH, PUBLIC_SCOPES
+                effective_path, PUBLIC_SCOPES
             )
         except PrivatePathError as error:
             raise RuntimeError(
-                f"unsafe OAuth token cache path: {TOKEN_CONFIG_PATH}"
+                f"unsafe OAuth token cache path: {effective_path}"
             ) from error
         except Exception as e:
-            logger.warning(f"Failed to load token from {TOKEN_CONFIG_PATH}: {e}")
+            logger.warning(f"Failed to load token from {effective_path}: {e}")
     return None
 
 
-def _refresh_credentials(creds: Optional[Credentials]) -> Optional[Credentials]:
+def _refresh_credentials(creds: Credentials | None) -> Credentials | None:
     if not creds or creds.valid:
         return creds
     if creds.expired and creds.refresh_token:
@@ -162,26 +164,30 @@ def _refresh_credentials(creds: Optional[Credentials]) -> Optional[Credentials]:
     return None
 
 
-def _save_credentials(creds: Credentials) -> None:
+def _save_credentials(creds: Credentials, token_path_override: str | None = None) -> None:
+    effective_path = token_path_override or TOKEN_CONFIG_PATH
     try:
-        atomic_write_private_text(TOKEN_CONFIG_PATH, creds.to_json())
+        atomic_write_private_text(effective_path, creds.to_json())
     except PrivatePathError as error:
         raise RuntimeError(
-            f"unsafe OAuth token cache path: {TOKEN_CONFIG_PATH}"
+            f"unsafe OAuth token cache path: {effective_path}"
         ) from error
     except Exception as e:
-        logger.error(f"Failed to save token to {TOKEN_CONFIG_PATH}: {e}")
+        logger.error(f"Failed to save token to {effective_path}: {e}")
 
 
 def _get_google_auth_credentials(
-    config_path: str, *, interactive: bool = True
+    config_path: str,
+    *,
+    interactive: bool = True,
+    token_path: str | None = None,
 ) -> Credentials:
     """Retrieve public OAuth credentials with a private, serialized cache."""
 
     client_config = _load_client_config(config_path)
-    lock = _prepare_token_storage()
+    lock = _prepare_token_storage(token_path)
     with lock.write_lock():
-        creds = _refresh_credentials(_load_cached_credentials())
+        creds = _refresh_credentials(_load_cached_credentials(token_path))
 
         if not creds:
             if not interactive:
@@ -189,12 +195,12 @@ def _get_google_auth_credentials(
                     "CLI authorization required in a foreground terminal"
                 )
             creds = _run_remote_flow(client_config)
-        _save_credentials(creds)
+        _save_credentials(creds, token_path)
 
     return creds
 
 
-def _get_adc_credentials() -> Credentials:
+def _get_adc_credentials() -> BaseCredentials:
     """Retrieves credentials using Google Application Default Credentials.
 
     Honors the standard ADC discovery chain (``GOOGLE_APPLICATION_CREDENTIALS``,
@@ -229,9 +235,10 @@ def _get_adc_credentials() -> Credentials:
             message=r"Your application has authenticated using end user credentials.*",
             category=UserWarning,
         )
-        creds, _ = google.auth.default(scopes=list(PUBLIC_SCOPES))
+        raw_creds, _ = google.auth.default(scopes=list(PUBLIC_SCOPES))
+    creds: BaseCredentials | None = raw_creds
 
-    if not creds.valid:
+    if creds is not None and not creds.valid:
         from google.auth import compute_engine
 
         if isinstance(creds, compute_engine.Credentials):
@@ -260,18 +267,21 @@ def _get_adc_credentials() -> Credentials:
     # Some credential subclasses ignore the `scopes=` kwarg in `default()`
     # (e.g. user creds), so re-apply via `with_scopes` when supported.
     if getattr(creds, "requires_scopes", False):
-        try:
-            creds = creds.with_scopes(list(PUBLIC_SCOPES))
-        except Exception as e:  # NotImplementedError for non-scopable creds.
-            logger.debug(f"Could not augment ADC scopes via with_scopes: {e}")
+        with_scopes = getattr(creds, "with_scopes", None)
+        if callable(with_scopes):
+            try:
+                creds = with_scopes(list(PUBLIC_SCOPES))
+            except Exception as e:  # NotImplementedError for non-scopable creds.
+                logger.debug(f"Could not augment ADC scopes via with_scopes: {e}")
     return creds
 
 
 def get_credentials(
-    config_path: Optional[str] = None,
+    config_path: str | None = None,
     provider: AuthProvider = AuthProvider.OAUTH2,
     *,
     interactive: bool = True,
+    token_path: str | None = None,
 ) -> requests.AuthorizedSession:
     """Unified entry point for retrieving an authorized session.
 
@@ -279,15 +289,23 @@ def get_credentials(
       config_path: Path to the OAuth2 client config JSON. Only consulted when
         ``provider`` is ``OAUTH2``.
       provider: Which authentication strategy to use.
+      interactive: Whether to allow foreground consent prompts.
+      token_path: Optional per-account OAuth2 token cache path.
     """
+    creds: BaseCredentials
     if provider == AuthProvider.OAUTH2:
         if not config_path:
             config_path = os.path.expanduser("~/.colab-cli-oauth-config.json")
-        creds = (
-            _get_google_auth_credentials(config_path)
-            if interactive
-            else _get_google_auth_credentials(config_path, interactive=False)
-        )
+        if token_path is not None:
+            creds = _get_google_auth_credentials(
+                config_path, interactive=interactive, token_path=token_path
+            )
+        else:
+            creds = (
+                _get_google_auth_credentials(config_path)
+                if interactive
+                else _get_google_auth_credentials(config_path, interactive=False)
+            )
     elif provider == AuthProvider.ADC:
         creds = _get_adc_credentials()
     else:

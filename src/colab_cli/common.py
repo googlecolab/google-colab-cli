@@ -20,7 +20,7 @@ import signal
 import sys
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Any
 
 import typer
 
@@ -35,6 +35,8 @@ class State:
     def __init__(self):
         self.client_oauth_config = os.path.expanduser("~/.colab-cli-oauth-config.json")
         self.config_path = None
+        self.account_name: str | None = None
+        self.token_path: str | None = None
         self.logtostderr = False
         self.auth_provider = AuthProvider.OAUTH2
         self.durable_wrappers = False
@@ -67,9 +69,16 @@ class State:
     @property
     def client(self):
         if self._client is None:
-            creds = get_credentials(
-                self.client_oauth_config, provider=self.auth_provider
-            )
+            if self.token_path is not None:
+                creds = get_credentials(
+                    self.client_oauth_config,
+                    provider=self.auth_provider,
+                    token_path=self.token_path,
+                )
+            else:
+                creds = get_credentials(
+                    self.client_oauth_config, provider=self.auth_provider
+                )
             self._client = Client(Prod(), creds)
         return self._client
 
@@ -112,7 +121,7 @@ class State:
 
         return self._sessions, assignments
 
-    def resolve_session(self, session_name: Optional[str]) -> str:
+    def resolve_session(self, session_name: str | None) -> str:
         if session_name:
             return session_name
 
@@ -231,7 +240,8 @@ def setup_logging(log_to_stderr: bool):
             backupCount=3,
             encoding="utf-8",
         )
-        file_handler._colab_cli_handler = True
+        file_handler_any: Any = file_handler
+        file_handler_any._colab_cli_handler = True
         file_handler.addFilter(_CredentialRedactionFilter())
         file_handler.setFormatter(logging.Formatter(log_format))
         logger.addHandler(file_handler)
@@ -242,8 +252,9 @@ def setup_logging(log_to_stderr: bool):
     )
     if log_to_stderr and not has_stream:
         stream_handler = logging.StreamHandler(sys.stderr)
-        stream_handler._colab_cli_handler = True
-        stream_handler._colab_cli_stderr_handler = True
+        stream_handler_any: Any = stream_handler
+        stream_handler_any._colab_cli_handler = True
+        stream_handler_any._colab_cli_stderr_handler = True
         stream_handler.addFilter(_CredentialRedactionFilter())
         stream_handler.setFormatter(logging.Formatter(log_format))
         logger.addHandler(stream_handler)
