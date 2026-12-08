@@ -17,16 +17,21 @@ permissions:
 
 jobs:
   powershell:
-    name: PowerShell launcher tests (${{ matrix.shell }})
+    name: PowerShell launcher tests (pwsh)
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        shell: [pwsh, powershell]
     steps:
       - uses: actions/checkout@v4
       - name: Run PowerShell tests
-        shell: ${{ matrix.shell }}
+        shell: pwsh
+        run: ./windows/tests/Run-Tests.ps1
+
+  windows-powershell:
+    name: PowerShell launcher tests (Windows PowerShell)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run PowerShell tests
+        shell: powershell
         run: ./windows/tests/Run-Tests.ps1
 
   shell:
