@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-08: Upgraded default SSH key preference and keygen remediation from Ed25519 (`ssh-keygen -t ed25519`) to 384-bit ECDSA (`ssh-keygen -t ecdsa -b 384`, `ecdsa-sha2-nistp384`): `_KEY_TYPES` now checks `~/.ssh/id_ecdsa.pub` before `id_ed25519.pub`, error hints recommend `ssh-keygen -t ecdsa -b 384`, and live integration tests generate P-384 ECDSA keys. Verified live against Colab prod (`ecdsa-sha2-nistp{256,384,521}` and `ssh-ed25519` accepted; `ssh-rsa` rejected).
 2026-12-05: `colab ssh` now passes `-o ControlMaster=no -o ControlPath=none` so `Host *` multiplexing in `~/.ssh/config` cannot route commands for one session to another session's runtime (discussion #247).
 2026-12-04: `colab ssh` no longer sends an `Origin` header on the `/colab/ssh` upgrade (`suppress_origin=True`); the runtime rejects an upgrade that carries one with HTTP 403.
 2026-11-27: Fixed `colab ssh` under Git for Windows' MSYS `ssh` (`/usr/bin/ssh` in Git Bash): ProxyCommand path arguments now use forward slashes on Windows (bash stripped the backslashes, failing with `D:Projects...python.exe: not found`), and `UserKnownHostsFile` is `/dev/null` when `ssh.exe` is an MSYS/Cygwin build (it wrote the host key to a `./nul` file). Native Windows OpenSSH keeps `nul`. Verified live from Git Bash and PowerShell (OpenSSH_for_Windows 9.5), and `integration/repro_windows_ssh/test.py` passed.
@@ -40,7 +41,7 @@ colab ssh [OPTIONS] [-- CMD [ARGS]...]
 |---|---|---|---|
 | `-s`, `--session` | str | auto | Session to connect to. If omitted, uses your only active session, auto-creates one when you have none (not with `-- CMD`), or errors when you have several. |
 | `--proxy-mode` | bool | False | Act as an OpenSSH `ProxyCommand`-compatible WebSocket↔stdio bridge (reads stdin, writes stdout) for `~/.ssh/config`. Every other flag still applies. |
-| `-i`, `--identity` | str | auto | SSH key (`.pub` public key or private key path) for the public key sent to Colab. Default: first of `~/.ssh/id_ed25519.pub`, `id_ecdsa.pub`. |
+| `-i`, `--identity` | str | auto | SSH key (`.pub` public key or private key path) for the public key sent to Colab. Default: first of `~/.ssh/id_ecdsa.pub`, `id_ed25519.pub`. |
 | `--gpu` | str | None | GPU accelerator for a runtime this command creates (T4, L4, G4, H100, A100). |
 | `--tpu` | str | None | TPU accelerator for a runtime this command creates (v5e1, v6e1). |
 | `--high-mem` | bool | False | Request high-RAM when this command auto-creates a runtime (ignored when connecting to an existing session). |
@@ -94,8 +95,8 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
 2. **Connect**: Opens the WebSocket to `wss://<netloc>/colab/ssh?colab-runtime-proxy-token=<token>`
    and sends the resolved public key verbatim in the `X-Colab-Ssh-Pubkey` header
    (no transformation -- the bytes the user controls are exactly what the server
-   receives). Only `ssh-ed25519` / `ecdsa-sha2-nistp{256,384,521}` keys are
-   accepted. It also sends `X-Colab-Client-Agent: colab-cli` and appends
+   receives). Only `ecdsa-sha2-nistp{256,384,521}` / `ssh-ed25519` keys are
+   accepted (with `ssh-keygen -t ecdsa -b 384` recommended). It also sends `X-Colab-Client-Agent: colab-cli` and appends
    `&colab-client-agent=colab-cli&colab-client-agent=ssh-mode-<mode>`: `interactive`
    for plain `colab ssh`, `cmd` for `colab ssh -- CMD`, `proxy` for a
    user-written `ProxyCommand` or an IDE.
@@ -135,7 +136,7 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
 
    | Status | Meaning surfaced to the user |
    | --- | --- |
-   | 400 | Bad/unsupported/missing pubkey, with remediation (`ssh-keygen -t ed25519`) |
+   | 400 | Bad/unsupported/missing pubkey, with remediation (`ssh-keygen -t ecdsa -b 384`) |
    | 401 | Token invalid/expired — try `colab new` |
    | 403 | Forbidden — token lacks permission for this action (feature-off returns 404, not 403) |
    | 404 | SSH not exposed on this runtime — SSH is baked in at creation, so run `colab new` |

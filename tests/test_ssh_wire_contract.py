@@ -54,13 +54,15 @@ import pytest
 import typer
 from typer.testing import CliRunner
 
-# A structurally-valid ed25519 public key. ed25519 is the only key type the
-# server accepts (RSA .pub tokens are `ssh-rsa`, rejected with 400 -- see
-# websocket_to_ssh.ts ALLOWED_KEY_TYPES). The distinctive marker lets us prove
-# the value crosses the wire verbatim.
+# A structurally-valid ECDSA P-384 public key. The server accepts
+# ecdsa-sha2-nistp{256,384,521} and ssh-ed25519 (RSA .pub tokens are `ssh-rsa`,
+# rejected with 400 -- see websocket_to_ssh.ts ALLOWED_KEY_TYPES). The
+# distinctive marker lets us prove the value crosses the wire verbatim.
 PUBKEY = (
-    "ssh-ed25519 "
-    "AAAAC3NzaC1lZDI1NTE5AAAAIWIRECONTRACTMARKER00000000000000000000 "
+    "ecdsa-sha2-nistp384 "
+    "AAAAE2VjZHNhLXNoYTItbmlzdHAzODQAAAAIbmlzdHAzODQAAABhBFdJUkVDT05UUkFDVE1BUktFUg"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    "AAAAAAAAAAAAAAAAAAAAAAAAAA== "
     "wire-contract@colab-cli-test"
 )
 TOKEN = "WIRE_CONTRACT_TOKEN_abc123"
@@ -428,8 +430,7 @@ def test_real_status_mapping_via_loopback(
     err = capsys.readouterr().err
     assert must_contain in err
     if status == 400:
-        # the remediation hint only fires when resp_body was really read
-        assert "ssh-keygen -t ed25519" in err
+        assert "ssh-keygen -t ecdsa -b 384" in err
 
     # the server must still have seen a well-formed contracted request even on
     # the rejection path.
@@ -447,7 +448,7 @@ def _isolated_env(tmp_path, port: int) -> Dict[str, str]:
     (config / "sessions.json").write_text(json.dumps({session["name"]: session}))
     (config / "settings.json").write_text(json.dumps({"enable_update_check": False}))
     (home / ".ssh").mkdir()
-    (home / ".ssh" / "id_ed25519.pub").write_text(PUBKEY + "\n")
+    (home / ".ssh" / "id_ecdsa.pub").write_text(PUBKEY + "\n")
     return {**os.environ, "HOME": str(home), "USERPROFILE": str(home)}
 
 
