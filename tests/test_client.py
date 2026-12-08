@@ -54,6 +54,9 @@ def isolate_proxies(monkeypatch):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
     monkeypatch.setattr(requests.utils, "getproxies", lambda: {})
+    monkeypatch.setattr(
+        requests.utils, "proxy_bypass", lambda host: False, raising=False
+    )
 
 
 @pytest.fixture
@@ -377,6 +380,22 @@ def test_proxied_bodyless_post_uses_chunked_body(client, mock_session, env_proxi
 
 def test_session_proxy_uses_chunked_body(client, mock_session):
     mock_session.proxies = CaseInsensitiveDict({"https": "http://proxy.example:3128"})
+    mock_session.request.return_value.text = ""
+
+    client._issue_request(
+        "https://colab.research.google.com/tun/m/assign", method="POST"
+    )
+
+    data = mock_session.request.call_args.kwargs["data"]
+    assert not isinstance(data, (bytes, str))
+    assert list(data) == []
+
+
+def test_environment_proxy_overrides_falsy_session_proxy(
+    client, mock_session, env_proxies
+):
+    env_proxies.setenv("HTTPS_PROXY", "http://proxy.example:3128")
+    mock_session.proxies = {"https": ""}
     mock_session.request.return_value.text = ""
 
     client._issue_request(
