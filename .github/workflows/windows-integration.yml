@@ -1,0 +1,38 @@
+name: Windows WSL integration
+
+on:
+  push:
+    paths:
+      - "windows/**"
+      - "docs/08_windows_wsl.md"
+      - ".github/workflows/windows-integration.yml"
+  pull_request:
+    paths:
+      - "windows/**"
+      - "docs/08_windows_wsl.md"
+      - ".github/workflows/windows-integration.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  powershell:
+    name: PowerShell launcher tests (${{ matrix.shell }})
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shell: [pwsh, powershell]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run PowerShell tests
+        shell: ${{ matrix.shell }}
+        run: ./windows/tests/Run-Tests.ps1
+
+  shell:
+    name: WSL helper tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run shell tests
+        run: bash windows/tests/shell/test-colab-win.sh
