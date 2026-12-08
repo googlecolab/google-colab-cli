@@ -12,7 +12,7 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from typing import Any, Protocol
 
 from better_colab.errors import ExitCode, api_error
@@ -188,6 +188,7 @@ class _KernelWorker:
         completed: Callable[[str], None],
         store_factory: Callable[[ProfileSpec], DurableStore],
         refresh_session: Callable[[ProfileSpec, str, bool], StoredSession] | None = None,
+        pop_secrets: Callable[[str], dict[str, str] | None] | None = None,
     ):
         self.paths = paths
         self.profile = profile
@@ -198,6 +199,7 @@ class _KernelWorker:
         self.completed = completed
         self._store = store_factory
         self.refresh_session = refresh_session
+        self._pop_secrets = pop_secrets
         self.items: queue.Queue[_WorkItem | None] = queue.Queue()
         self.stop_event = threading.Event()
         self.transport: ExecutionTransport | None = None
@@ -235,7 +237,8 @@ class _KernelWorker:
             )
         if request.error is not None:
             raise request.error
-        assert request.result is not None
+        if request.result is None:
+            raise RuntimeError("Kernel probe completed without a result")
         return request.result
 
     def close_transport(self, *, timeout: float = 5) -> None:
@@ -267,19 +270,26 @@ class _KernelWorker:
                     return
                 try:
                     if item.kind == "execute":
-                        assert execution_id is not None
+                        if execution_id is None:
+                            raise RuntimeError("Execute work item missing execution_id")
                         self._run_one(execution_id)
                     elif item.kind == "recover":
-                        assert execution_id is not None
+                        if execution_id is None:
+                            raise RuntimeError("Recover work item missing execution_id")
                         self._recover_one(execution_id)
                     elif item.kind == "batch":
-                        assert batch_id is not None
+                        if batch_id is None:
+                            raise RuntimeError("Batch work item missing batch_id")
                         self._run_batch(batch_id)
                     elif item.kind == "probe":
-                        assert item.probe is not None
+                        if item.probe is None:
+                            raise RuntimeError("Probe work item missing probe request")
                         self._run_probe(item.probe)
                     elif item.kind == "transport_close":
-                        assert item.transport_close is not None
+                        if item.transport_close is None:
+                            raise RuntimeError(
+                                "Transport close work item missing request"
+                            )
                         self._drop_transport()
                         item.transport_close.completed.set()
                     else:
@@ -372,7 +382,7 @@ class _KernelWorker:
                         evidence=evidence,
                     )
                     current = store.get_execution(execution_id)
-                if current.state is ExecutionState.DISCONNECTED:
+                if current is not None and current.state is ExecutionState.DISCONNECTED:
                     store.finalize_output(execution_id)
                     store.transition_execution(
                         execution_id,
@@ -448,16 +458,18 @@ class _KernelWorker:
                     connection_id=connection_id,
                 )
             else:
-                with contextlib.suppress(Exception):
-                    with self._store(self.profile) as opened:
-                        opened.disconnect_kernel_connection(
-                            self.session_name,
-                            connection_id=connection_id,
-                        )
+                with (
+                    contextlib.suppress(Exception),
+                    self._store(self.profile) as opened,
+                ):
+                    opened.disconnect_kernel_connection(
+                        self.session_name,
+                        connection_id=connection_id,
+                    )
 
     @staticmethod
     def _health_timestamp() -> str:
-        return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
     def _health_result(
         self,
@@ -479,6 +491,7 @@ class _KernelWorker:
         )
         cached_ready = bool(
             connected
+            and connection is not None
             and connection.readiness_checked_at is not None
             and connection.readiness_error is None
         )
@@ -613,7 +626,7 @@ class _KernelWorker:
                     latency_ms=latency_ms,
                     error=error_code,
                 )
-                checked_at = connection.readiness_checked_at
+                checked_at = connection.readiness_checked_at or checked_at
             request.result = self._health_result(
                 store,
                 session,
@@ -655,9 +668,27 @@ class _KernelWorker:
                 self.notify(self.profile, execution_id)
                 return
 
+            exec_secrets = (
+                self._pop_secrets(execution_id)
+                if self._pop_secrets is not None
+                else None
+            )
+            scrubber = None
+            dispatch_code = code
+            if exec_secrets:
+                from better_colab.secrets import (
+                    SecretScrubber,
+                    build_secret_injected_source,
+                )
+
+                scrubber = SecretScrubber.from_mapping(exec_secrets)
+                dispatch_code = build_secret_injected_source(code, exec_secrets)
+                exec_secrets = None
+
             try:
                 transport = self._ensure_transport(store, session)
-                prepared = transport.prepare_execution(code)
+                prepared = transport.prepare_execution(dispatch_code)
+                dispatch_code = ""
                 store.begin_dispatch(
                     execution_id,
                     kernel_message_id=prepared.message_id,
@@ -722,18 +753,14 @@ class _KernelWorker:
                     continue
                 except TransportDisconnected:
                     self._connection_lost(store, execution_id, proof)
-                    if (
-                        store.get_execution(execution_id).state
-                        is ExecutionState.DISCONNECTED
-                    ):
+                    after = store.get_execution(execution_id)
+                    if after is not None and after.state is ExecutionState.DISCONNECTED:
                         self._recover_one(execution_id)
                     return
                 except Exception:
                     self._connection_lost(store, execution_id, proof)
-                    if (
-                        store.get_execution(execution_id).state
-                        is ExecutionState.DISCONNECTED
-                    ):
+                    after = store.get_execution(execution_id)
+                    if after is not None and after.state is ExecutionState.DISCONNECTED:
                         self._recover_one(execution_id)
                     return
 
@@ -756,6 +783,8 @@ class _KernelWorker:
 
                 output = _normalize_output(event)
                 if output is not None:
+                    if scrubber is not None:
+                        output = scrubber.scrub_mapping(output)
                     store.append_output_event(execution_id, output)
 
                 if (
@@ -764,6 +793,13 @@ class _KernelWorker:
                     or observation.error_name is not None
                     or observation.traceback is not None
                 ):
+                    error_value = observation.error_value
+                    traceback = observation.traceback
+                    if scrubber is not None:
+                        if error_value is not None:
+                            error_value = scrubber.scrub_text(error_value)
+                        if traceback is not None:
+                            traceback = [scrubber.scrub_text(line) for line in traceback]
                     store.record_execution_evidence(
                         execution_id,
                         reply_received=observation.reply_received,
@@ -774,8 +810,8 @@ class _KernelWorker:
                             else None
                         ),
                         error_name=observation.error_name,
-                        error_value=observation.error_value,
-                        traceback=observation.traceback,
+                        error_value=error_value,
+                        traceback=traceback,
                     )
                     self.notify(self.profile, execution_id)
 
@@ -921,7 +957,7 @@ class _KernelWorker:
                     if (
                         requested is None
                         and current.execution_deadline is not None
-                        and datetime.now(timezone.utc)
+                        and datetime.now(UTC)
                         >= parse_timestamp(current.execution_deadline)
                     ):
                         current = store.request_execution_timeout(execution_id)
@@ -1040,7 +1076,12 @@ class _KernelWorker:
                 saw_failure = saw_failure or failed
                 batch = store.get_batch(batch_id)
                 cancelling = batch is not None and batch.state == "cancelling"
-                if failed and not batch.continue_on_error and not cancelling:
+                if (
+                    failed
+                    and batch is not None
+                    and not batch.continue_on_error
+                    and not cancelling
+                ):
                     for remaining_id in members[position + 1 :]:
                         remaining = store.stop_queued_execution(
                             remaining_id,
@@ -1127,7 +1168,7 @@ class _KernelWorker:
         else:
             store.mark_output_incomplete(execution_id)
             current = store.get_execution(execution_id)
-            if current.state is ExecutionState.RUNNING:
+            if current is not None and current.state is ExecutionState.RUNNING:
                 store.transition_execution(
                     execution_id,
                     ExecutionState.DISCONNECTED,
@@ -1143,14 +1184,17 @@ class _KernelWorker:
     ) -> None:
         store.mark_output_incomplete(execution_id)
         current = store.get_execution(execution_id)
-        if current.state is ExecutionState.RUNNING:
+        if current is not None and current.state is ExecutionState.RUNNING:
             store.transition_execution(
                 execution_id,
                 ExecutionState.DISCONNECTED,
                 reason="interrupt_delivery_ambiguous",
             )
             current = store.get_execution(execution_id)
-        if current.state in {ExecutionState.DISCONNECTED, ExecutionState.DISPATCHING}:
+        if current is not None and current.state in {
+            ExecutionState.DISCONNECTED,
+            ExecutionState.DISPATCHING,
+        }:
             store.finalize_output(execution_id)
             store.transition_execution(
                 execution_id,
@@ -1197,7 +1241,18 @@ class ExecutionCoordinator:
         self._pending = 0
         self._scheduled: set[str] = set()
         self._leases: dict[tuple[str, str], str] = {}
+        self._execution_secrets: dict[str, dict[str, str]] = {}
         self._closed = False
+
+    def register_execution_secrets(
+        self, execution_id: str, secrets: dict[str, str]
+    ) -> None:
+        with self._condition:
+            self._execution_secrets[execution_id] = dict(secrets)
+
+    def _pop_execution_secrets(self, execution_id: str) -> dict[str, str] | None:
+        with self._condition:
+            return self._execution_secrets.pop(execution_id, None)
 
     @staticmethod
     def _session_key(
@@ -1247,6 +1302,7 @@ class ExecutionCoordinator:
                     completed=self._completed,
                     store_factory=self._store,
                     refresh_session=self.refresh_session,
+                    pop_secrets=self._pop_execution_secrets,
                 )
                 self._workers[key] = worker
             return worker
@@ -1269,7 +1325,8 @@ class ExecutionCoordinator:
             session_name = record.session_name
         self.ensure_session_available(profile, session_name)
         worker = self._worker(profile, session_name, create=True)
-        assert worker is not None
+        if worker is None:
+            raise RuntimeError("Failed to create session worker")
         with self._condition:
             if execution_id in self._scheduled:
                 return
@@ -1293,7 +1350,8 @@ class ExecutionCoordinator:
             session_name = record.session_name
         self.ensure_session_available(profile, session_name)
         worker = self._worker(profile, session_name, create=True)
-        assert worker is not None
+        if worker is None:
+            raise RuntimeError("Failed to create session worker")
         with self._condition:
             if execution_id in self._scheduled:
                 return
@@ -1317,7 +1375,8 @@ class ExecutionCoordinator:
             session_name = batch.session_name
         self.ensure_session_available(profile, session_name)
         worker = self._worker(profile, session_name, create=True)
-        assert worker is not None
+        if worker is None:
+            raise RuntimeError("Failed to create session worker")
         key = f"batch:{batch_id}"
         with self._condition:
             if key in self._scheduled:
@@ -1395,7 +1454,8 @@ class ExecutionCoordinator:
                     suggested_action="ensure_session",
                 )
         worker = self._worker(profile, session_name, create=True)
-        assert worker is not None
+        if worker is None:
+            raise RuntimeError("Failed to create session worker")
         return worker.probe(timeout=float(timeout))
 
     def acquire_session_lease(

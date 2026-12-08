@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from typing import Any, Optional
+from typing import Any
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.commands import _emit_json_operation
 from better_colab.durable_commands import _client_from_cli_state
@@ -13,10 +13,9 @@ from better_colab.errors import BetterColabError, ExitCode
 from better_colab.models import (
     AllocationIntentListResult,
     AllocationIntentReconcileResult,
+    RemoteSessionStopResult,
     SessionHealthResult,
-    SessionListResult,
     SessionStopResult,
-    SessionSummary,
 )
 
 
@@ -28,7 +27,12 @@ intents_app = typer.Typer(
     help="Inspect and reconcile unresolved allocation intents",
     no_args_is_help=True,
 )
+watchdog_app = typer.Typer(
+    help="Manage VM-side auto-stop and idle-stop watchdogs",
+    no_args_is_help=True,
+)
 session_app.add_typer(intents_app, name="intents")
+session_app.add_typer(watchdog_app, name="watchdog")
 
 
 def _parse_gpu_fallback(raw: list[str] | None) -> list[str] | None:
@@ -67,11 +71,58 @@ def _render_health(result: SessionHealthResult) -> None:
         typer.echo(f"Token expires: {result.runtime_token_expires_at}")
 
 
-def _render_summary(result: SessionSummary) -> None:
+def _render_summary(result: Any) -> None:
+    if getattr(result, "dry_run", False):
+        action = "reusing" if result.reusing_session else "allocate"
+        guard = "passed" if result.cost_guard_passed else f"blocked ({result.cost_guard_reason})"
+        rate = (
+            f" ~{result.estimated_ccu_per_hour:.2f} CCU/hr"
+            if result.estimated_ccu_per_hour is not None
+            else ""
+        )
+        typer.echo(
+            f"[dry-run] {result.session}: {action} {result.requested_hardware}{rate} "
+            f"(cost_guard={guard})"
+        )
+        for warning in getattr(result, "warnings", []):
+            typer.echo(f"Warning: {warning}", err=True)
+        return
     typer.echo(f"{result.name} {result.endpoint} {result.hardware} {result.variant}")
 
 
-def _render_list(result: SessionListResult) -> None:
+def _render_watchdog(result: Any) -> None:
+    state_label = "active" if result.active else "inactive"
+    parts = [f"Watchdog {result.session}: {state_label}"]
+    if result.pid is not None:
+        parts.append(f"pid={result.pid}")
+    if result.deadline_at:
+        parts.append(f"deadline={result.deadline_at}")
+    if result.idle_timeout_seconds is not None:
+        parts.append(f"idle_timeout={result.idle_timeout_seconds}s")
+    if result.triggered_reason:
+        parts.append(f"triggered={result.triggered_reason}")
+    typer.echo(" ".join(parts))
+
+
+def _render_list(result: Any) -> None:
+    if hasattr(result, "entries"):
+        for entry in result.entries:
+            if not entry.ok:
+                typer.echo(
+                    f"[{entry.account}] ERROR: {entry.error_message or entry.error_code}",
+                    err=True,
+                )
+                continue
+            data = entry.data or {}
+            items = data.get("assignments") or data.get("sessions") or []
+            if not items:
+                typer.echo(f"[{entry.account}] (no active sessions)")
+            for item in items:
+                typer.echo(
+                    f"[{entry.account}] {item.get('name') or item.get('endpoint')} "
+                    f"{item.get('endpoint', '')} {item.get('hardware', '')}"
+                )
+        return
     if hasattr(result, "assignments"):
         for assignment in result.assignments:
             tracked = f"tracked={assignment.tracked_session_name or '-'}"
@@ -89,8 +140,8 @@ def _render_list(result: SessionListResult) -> None:
         _render_summary(session)
 
 
-def _render_stop(result: SessionStopResult) -> None:
-    if hasattr(result, "endpoint"):
+def _render_stop(result: SessionStopResult | RemoteSessionStopResult) -> None:
+    if isinstance(result, RemoteSessionStopResult):
         typer.echo(f"Stopped {result.endpoint}; local bookkeeping was not updated.")
     else:
         typer.echo(f"Stopped {result.name}")
@@ -136,7 +187,7 @@ def _format_operation(output_format: str, operation, render=_render_health) -> N
             if parts:
                 message = f"{message} ({', '.join(parts)})"
         typer.echo(message, err=True)
-        raise typer.Exit(code=int(error.exit_code))
+        raise typer.Exit(code=int(error.exit_code)) from error
     render(result)
 
 
@@ -144,18 +195,53 @@ def _format_operation(output_format: str, operation, render=_render_health) -> N
 def ensure_command(
     name: Annotated[str, typer.Argument(help="Session name")],
     gpu: Annotated[
-        Optional[str],
-        typer.Option("--gpu", help="GPU accelerator"),
+        str | None,
+        typer.Option(
+            "--gpu",
+            help="GPU accelerator or comma-separated priority list (e.g. H100,G4,A100)",
+        ),
     ] = None,
     tpu: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--tpu", help="TPU accelerator"),
     ] = None,
     gpu_fallback: Annotated[
-        Optional[list[str]],
+        list[str] | None,
         typer.Option(
             "--gpu-fallback",
             help="Comma-separated or repeated fallback GPUs if primary has no capacity",
+        ),
+    ] = None,
+    high_mem: Annotated[
+        bool,
+        typer.Option("--high-mem", help="Request high-RAM machine shape"),
+    ] = False,
+    free_only: Annotated[
+        bool,
+        typer.Option(
+            "--free-only",
+            help="Reject paid accelerators and --high-mem (allow CPU/T4 only)",
+        ),
+    ] = False,
+    max_tier: Annotated[
+        str | None,
+        typer.Option(
+            "--max-tier",
+            help="Maximum allowed hardware tier (cpu, t4, l4, a100, g4, h100)",
+        ),
+    ] = None,
+    min_balance: Annotated[
+        float | None,
+        typer.Option(
+            "--min-balance",
+            help="Require at least this compute-unit balance before allocating (fail-closed)",
+        ),
+    ] = None,
+    min_vram: Annotated[
+        float | None,
+        typer.Option(
+            "--min-vram",
+            help="Minimum required GPU VRAM in GB (releases and retries undersized GPUs)",
         ),
     ] = None,
     retries: Annotated[
@@ -169,6 +255,34 @@ def ensure_command(
         float,
         typer.Option("--backoff", help="Initial retry backoff delay in seconds"),
     ] = 5.0,
+    refusal_backoff: Annotated[
+        float,
+        typer.Option(
+            "--refusal-backoff",
+            help="Initial exponential backoff in seconds on 429 rate-limit refusals",
+        ),
+    ] = 120.0,
+    max_duration: Annotated[
+        int | None,
+        typer.Option(
+            "--max-duration",
+            help="Install VM-side auto-stop watchdog with max runtime in seconds (>=60)",
+        ),
+    ] = None,
+    idle_timeout: Annotated[
+        int | None,
+        typer.Option(
+            "--idle-timeout",
+            help="Install VM-side idle-stop watchdog with idle timeout in seconds (>=60)",
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Preview allocation plan, cost estimate, and guards without allocating",
+        ),
+    ] = False,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -176,16 +290,34 @@ def ensure_command(
 ) -> None:
     """Return an existing named session or explicitly allocate it."""
 
-    def operation() -> SessionSummary:
+    def operation() -> Any:
         with _client_from_cli_state() as client:
             kwargs: dict[str, Any] = {"gpu": gpu, "tpu": tpu}
             parsed_fallback = _parse_gpu_fallback(gpu_fallback)
             if parsed_fallback is not None:
                 kwargs["gpu_fallback"] = parsed_fallback
+            if high_mem:
+                kwargs["high_mem"] = True
+            if free_only:
+                kwargs["free_only"] = True
+            if max_tier is not None:
+                kwargs["max_tier"] = max_tier
+            if min_balance is not None:
+                kwargs["min_balance"] = min_balance
+            if min_vram is not None:
+                kwargs["min_vram_gb"] = min_vram
             if retries:
                 kwargs["retries"] = retries
             if backoff != 5.0:
                 kwargs["backoff"] = backoff
+            if refusal_backoff != 120.0:
+                kwargs["refusal_backoff"] = refusal_backoff
+            if max_duration is not None:
+                kwargs["max_duration_seconds"] = max_duration
+            if idle_timeout is not None:
+                kwargs["idle_timeout_seconds"] = idle_timeout
+            if dry_run:
+                kwargs["dry_run"] = True
             return client.ensure_session(name, **kwargs)
 
     _format_operation(output_format, operation, _render_summary)
@@ -197,6 +329,10 @@ def list_command(
         bool,
         typer.Option("--remote", help="List remote assignments without local state"),
     ] = False,
+    all_accounts: Annotated[
+        bool,
+        typer.Option("--all", help="List sessions across all registered accounts"),
+    ] = False,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -204,8 +340,10 @@ def list_command(
 ) -> None:
     """List durable sessions in the active profile."""
 
-    def operation() -> SessionListResult:
+    def operation() -> Any:
         with _client_from_cli_state() as client:
+            if all_accounts:
+                return client.list_sessions_all(remote=remote)
             return client.list_remote_sessions() if remote else client.list_sessions()
 
     _format_operation(output_format, operation, _render_list)
@@ -251,8 +389,8 @@ def probe_command(
 
 @session_app.command(name="stop")
 def stop_command(
-    name: Annotated[Optional[str], typer.Argument(help="Session name")] = None,
-    endpoint: Annotated[Optional[str], typer.Option("--endpoint")] = None,
+    name: Annotated[str | None, typer.Argument(help="Session name")] = None,
+    endpoint: Annotated[str | None, typer.Option("--endpoint")] = None,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -260,7 +398,7 @@ def stop_command(
 ) -> None:
     """Unassign one named session."""
 
-    def operation() -> SessionStopResult:
+    def operation() -> SessionStopResult | RemoteSessionStopResult:
         with _client_from_cli_state() as client:
             if bool(name) == bool(endpoint):
                 from better_colab.errors import api_error
@@ -272,11 +410,11 @@ def stop_command(
                     retryable=False,
                     suggested_action="specify_one_target",
                 )
-            return (
-                client.stop_remote_endpoint(endpoint)
-                if endpoint
-                else client.stop_session(name)
-            )
+            if endpoint:
+                return client.stop_remote_endpoint(endpoint)
+            if name is None:
+                raise RuntimeError("Expected session name when endpoint is not provided")
+            return client.stop_session(name)
 
     _format_operation(output_format, operation, _render_stop)
 
@@ -284,7 +422,7 @@ def stop_command(
 @intents_app.command(name="list")
 def intents_list_command(
     state: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--state", help="Filter intents by state"),
     ] = None,
     output_format: Annotated[
@@ -304,7 +442,7 @@ def intents_list_command(
 @intents_app.command(name="reconcile")
 def intents_reconcile_command(
     name: Annotated[
-        Optional[str], typer.Argument(help="Optional session intent name")
+        str | None, typer.Argument(help="Optional session intent name")
     ] = None,
     dry_run: Annotated[
         bool,
@@ -331,6 +469,95 @@ def intents_reconcile_command(
             )
 
     _format_operation(output_format, operation, _render_reconcile)
+
+
+@watchdog_app.command(name="set")
+def watchdog_set_command(
+    name: Annotated[str, typer.Argument(help="Session name")],
+    max_duration: Annotated[
+        int | None,
+        typer.Option("--max-duration", help="Max runtime duration in seconds (>=60)"),
+    ] = None,
+    idle_timeout: Annotated[
+        int | None,
+        typer.Option("--idle-timeout", help="Idle timeout in seconds (>=60)"),
+    ] = None,
+    check_interval: Annotated[
+        int,
+        typer.Option("--check-interval", help="Check interval in seconds (5-300)"),
+    ] = 30,
+    output_format: Annotated[
+        str,
+        typer.Option("--format", help="Output format: text or json"),
+    ] = "text",
+) -> None:
+    """Install or update the VM-side auto-stop/idle-stop watchdog."""
+
+    def operation() -> Any:
+        with _client_from_cli_state() as client:
+            return client.session_watchdog_set(
+                name,
+                max_duration_seconds=max_duration,
+                idle_timeout_seconds=idle_timeout,
+                check_interval_seconds=check_interval,
+            )
+
+    _format_operation(output_format, operation, _render_watchdog)
+
+
+@watchdog_app.command(name="status")
+def watchdog_status_command(
+    name: Annotated[str, typer.Argument(help="Session name")],
+    output_format: Annotated[
+        str,
+        typer.Option("--format", help="Output format: text or json"),
+    ] = "text",
+) -> None:
+    """Inspect VM-side watchdog state and deadline."""
+
+    def operation() -> Any:
+        with _client_from_cli_state() as client:
+            return client.session_watchdog_status(name)
+
+    _format_operation(output_format, operation, _render_watchdog)
+
+
+@watchdog_app.command(name="extend")
+def watchdog_extend_command(
+    name: Annotated[str, typer.Argument(help="Session name")],
+    add_seconds: Annotated[
+        int,
+        typer.Option("--add-seconds", help="Seconds to add to deadline (>=60)"),
+    ],
+    output_format: Annotated[
+        str,
+        typer.Option("--format", help="Output format: text or json"),
+    ] = "text",
+) -> None:
+    """Extend a running VM-side watchdog deadline."""
+
+    def operation() -> Any:
+        with _client_from_cli_state() as client:
+            return client.session_watchdog_extend(name, add_seconds=add_seconds)
+
+    _format_operation(output_format, operation, _render_watchdog)
+
+
+@watchdog_app.command(name="cancel")
+def watchdog_cancel_command(
+    name: Annotated[str, typer.Argument(help="Session name")],
+    output_format: Annotated[
+        str,
+        typer.Option("--format", help="Output format: text or json"),
+    ] = "text",
+) -> None:
+    """Stop a running VM-side watchdog."""
+
+    def operation() -> Any:
+        with _client_from_cli_state() as client:
+            return client.session_watchdog_cancel(name)
+
+    _format_operation(output_format, operation, _render_watchdog)
 
 
 def register(app: typer.Typer) -> None:

@@ -14,10 +14,11 @@ import threading
 import uuid
 import functools
 import stat
-from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, UTC
 from pathlib import Path
-from typing import Any, Callable, Iterator, Sequence
+from typing import Any
+from collections.abc import Callable, Iterator, Sequence
 import filelock
 from pydantic import Field
 
@@ -84,7 +85,7 @@ ALLOWED_TRANSITIONS: dict[ExecutionState, frozenset[ExecutionState]] = {
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def _timestamp(value: datetime) -> str:
@@ -96,7 +97,7 @@ def _timestamp(value: datetime) -> str:
             retryable=False,
             suggested_action="use_an_rfc3339_timestamp",
         )
-    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
 
 def parse_timestamp(value: str | datetime) -> datetime:
@@ -227,6 +228,7 @@ class ProfileSpec:
     config_path: Path
     auth_provider: str
     oauth_config_path: Path
+    token_path: Path | None = field(default=None, repr=False)
 
     @classmethod
     def from_values(
@@ -235,6 +237,7 @@ class ProfileSpec:
         config_path: str | os.PathLike[str] | None,
         auth_provider: str,
         oauth_config_path: str | os.PathLike[str] | None,
+        token_path: str | os.PathLike[str] | None = None,
     ) -> ProfileSpec:
         resolved_config = (
             Path(config_path or Path.home() / ".config" / "colab-cli" / "sessions.json")
@@ -246,13 +249,21 @@ class ProfileSpec:
             .expanduser()
             .resolve(strict=False)
         )
+        resolved_token = (
+            Path(token_path).expanduser().resolve(strict=False)
+            if token_path is not None
+            else None
+        )
         normalized_provider = str(auth_provider).lower()
+        canonical_payload: dict[str, str] = {
+            "config_path": str(resolved_config),
+            "auth_provider": normalized_provider,
+            "oauth_config_path": str(resolved_oauth),
+        }
+        if resolved_token is not None:
+            canonical_payload["token_path"] = str(resolved_token)
         canonical = json.dumps(
-            {
-                "config_path": str(resolved_config),
-                "auth_provider": normalized_provider,
-                "oauth_config_path": str(resolved_oauth),
-            },
+            canonical_payload,
             sort_keys=True,
             separators=(",", ":"),
         ).encode("utf-8")
@@ -261,6 +272,7 @@ class ProfileSpec:
             config_path=resolved_config,
             auth_provider=normalized_provider,
             oauth_config_path=resolved_oauth,
+            token_path=resolved_token,
         )
 
 
@@ -664,7 +676,7 @@ class DurableStore:
                 or info.st_nlink != 1
             ):
                 self._ownership.release()
-                raise ValueError("unsafe controller database path")
+                raise ValueError("unsafe controller database path") from None
         else:
             os.close(descriptor)
         self.connection = sqlite3.connect(
@@ -1059,7 +1071,39 @@ class DurableStore:
                     runtime_token_expires_at,
                 ),
             )
-        return self.get_session(name)
+        return self._require_stored_session(name)
+
+    def _require_stored_session(self, name: str) -> StoredSession:
+        session = self.get_session(name)
+        if session is None:
+            raise RuntimeError(f"Session missing after write: {name}")
+        return session
+
+    def _require_allocation_intent(self, name: str) -> dict[str, Any]:
+        intent = self.allocation_intent(name)
+        if intent is None:
+            raise RuntimeError(f"Allocation intent missing after write: {name}")
+        return intent
+
+    def _require_kernel_connection(
+        self, session_name: str
+    ) -> KernelConnectionRecord:
+        connection = self.get_kernel_connection(session_name)
+        if connection is None:
+            raise RuntimeError(f"Kernel connection missing after write: {session_name}")
+        return connection
+
+    def _require_execution_record(self, execution_id: str) -> ExecutionRecord:
+        record = self.get_execution(execution_id)
+        if record is None:
+            raise RuntimeError(f"Execution missing after write: {execution_id}")
+        return record
+
+    def _require_batch(self, batch_id: str) -> BatchRecord:
+        batch = self.get_batch(batch_id)
+        if batch is None:
+            raise RuntimeError(f"Batch missing after write: {batch_id}")
+        return batch
 
     def allocation_intent(self, name: str) -> dict[str, Any] | None:
         row = self.connection.execute(
@@ -1135,7 +1179,7 @@ class DurableStore:
                     existing["generation"],
                 ),
             )
-        return self.allocation_intent(name)
+        return self._require_allocation_intent(name)
 
     def begin_allocation(
         self, name: str, variant: str, hardware: str
@@ -1173,7 +1217,7 @@ class DurableStore:
                     self._time(),
                 ),
             )
-        return self.allocation_intent(name)
+        return self._require_allocation_intent(name)
 
     def update_allocation(
         self, name: str, generation: str, *, state: str, endpoint: str | None = None
@@ -1281,7 +1325,7 @@ class DurableStore:
                     retryable=False,
                     suggested_action="ensure_session",
                 )
-        return self.get_session(name)
+        return self._require_stored_session(name)
 
     def update_session_connection(
         self,
@@ -1334,7 +1378,7 @@ class DurableStore:
                     retryable=False,
                     suggested_action="ensure_session",
                 )
-        return self.get_session(name)
+        return self._require_stored_session(name)
 
     def record_kernel_connection(
         self,
@@ -1382,7 +1426,7 @@ class DurableStore:
                     now,
                 ),
             )
-        return self.get_kernel_connection(session_name)
+        return self._require_kernel_connection(session_name)
 
     def get_kernel_connection(
         self,
@@ -1442,7 +1486,7 @@ class DurableStore:
                     retryable=True,
                     suggested_action="retry_session_probe",
                 )
-        return self.get_kernel_connection(session_name)
+        return self._require_kernel_connection(session_name)
 
     def disconnect_kernel_connection(
         self,
@@ -1460,6 +1504,7 @@ class DurableStore:
             connection_clause = " AND connection_id = ?"
             parameters.append(connection_id)
         with self.transaction() as connection:
+            # connection_clause is a fixed parameterized literal fragment.
             connection.execute(
                 f"""
                 UPDATE kernel_connections
@@ -1468,7 +1513,7 @@ class DurableStore:
                     readiness_latency_ms = NULL, readiness_error = NULL
                 WHERE profile_id = ? AND session_name = ?
                   {connection_clause}
-                """,
+                """,  # noqa: S608
                 parameters,
             )
 
@@ -1639,7 +1684,9 @@ class DurableStore:
                                 retryable=False,
                                 suggested_action="use_a_new_idempotency_key",
                             )
-                        return self._get_execution(connection, existing["execution_id"])
+                        return self._require_execution(
+                            connection, existing["execution_id"]
+                        )
 
                 existing_id = connection.execute(
                     "SELECT 1 FROM executions WHERE execution_id = ?",
@@ -1733,7 +1780,7 @@ class DurableStore:
                 with contextlib.suppress(OSError):
                     source_path.unlink()
             raise
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def _get_execution(
         self, connection: sqlite3.Connection, execution_id: str
@@ -1854,7 +1901,7 @@ class DurableStore:
                 evidence={"kernel_message_id": kernel_message_id},
                 created_at=now,
             )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def _require_execution(
         self, connection: sqlite3.Connection, execution_id: str
@@ -1974,7 +2021,7 @@ class DurableStore:
                 evidence=evidence,
                 created_at=now,
             )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def confirm_dispatch(
         self,
@@ -2027,7 +2074,7 @@ class DurableStore:
                 evidence=evidence,
                 created_at=now,
             )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def record_execution_evidence(
         self,
@@ -2087,7 +2134,7 @@ class DurableStore:
                     execution_id,
                 ),
             )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     @staticmethod
     def _terminal_state_from_evidence(
@@ -2193,7 +2240,7 @@ class DurableStore:
                 """,
                 (self._time(), execution_id),
             )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def mark_output_incomplete(self, execution_id: str) -> ExecutionRecord:
         with self.transaction() as connection:
@@ -2205,7 +2252,7 @@ class DurableStore:
                 """,
                 (self._time(), execution_id),
             )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def request_execution_cancel(self, execution_id: str) -> ExecutionRecord:
         with self.transaction() as connection:
@@ -2266,7 +2313,7 @@ class DurableStore:
                         execution_id,
                     ),
                 )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def request_execution_timeout(self, execution_id: str) -> ExecutionRecord:
         with self.transaction() as connection:
@@ -2288,7 +2335,7 @@ class DurableStore:
                     execution_id,
                 ),
             )
-        return self.get_execution(execution_id)
+        return self._require_execution_record(execution_id)
 
     def append_output_event(
         self,
@@ -2487,11 +2534,13 @@ class DurableStore:
                 return sequences
         except BaseException:
             if rollback_path is not None and rollback_path.exists():
-                with contextlib.suppress(OSError):
-                    with rollback_path.open("r+b") as file:
-                        file.truncate(rollback_offset)
-                        file.flush()
-                        os.fsync(file.fileno())
+                with (
+                    contextlib.suppress(OSError),
+                    rollback_path.open("r+b") as file,
+                ):
+                    file.truncate(rollback_offset)
+                    file.flush()
+                    os.fsync(file.fileno())
             raise
 
     def _append_mime_output(
@@ -2506,7 +2555,7 @@ class DurableStore:
         display_id = (
             str(event["display_id"]) if event.get("display_id") is not None else None
         )
-        common = {
+        common: dict[str, Any] = {
             "execution_count": event.get("execution_count"),
             "metadata": (
                 event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
@@ -2989,13 +3038,14 @@ class DurableStore:
         if purpose is not None:
             purpose_clause = " AND purpose = ?"
             parameters.append(purpose)
+        # purpose_clause is a fixed parameterized literal fragment.
         rows = self.connection.execute(
             f"""
             SELECT path, media_type, byte_size, sha256, purpose
             FROM artifacts
             WHERE execution_id = ? {purpose_clause}
             ORDER BY artifact_id
-            """,
+            """,  # noqa: S608
             parameters,
         )
         return [Artifact.model_validate(dict(row)) for row in rows]
@@ -3010,15 +3060,16 @@ class DurableStore:
         if session_name is not None:
             session_clause = " AND session_name = ?"
             parameters.append(session_name)
+        # session_clause is a fixed parameterized literal fragment.
         rows = self.connection.execute(
             f"""
             SELECT execution_id FROM executions
             WHERE profile_id = ? {session_clause}
             ORDER BY created_at DESC, execution_id DESC
-            """,
+            """,  # noqa: S608
             parameters,
         )
-        return [self.get_execution(row["execution_id"]) for row in rows]
+        return [self._require_execution_record(row["execution_id"]) for row in rows]
 
     def list_queued_executions(self) -> list[ExecutionRecord]:
         rows = self.connection.execute(
@@ -3029,7 +3080,7 @@ class DurableStore:
             """,
             (self.profile.profile_id, ExecutionState.QUEUED.value),
         )
-        return [self.get_execution(row["execution_id"]) for row in rows]
+        return [self._require_execution_record(row["execution_id"]) for row in rows]
 
     def list_transitions(self, execution_id: str) -> list[ExecutionTransition]:
         rows = self.connection.execute(
@@ -3098,7 +3149,7 @@ class DurableStore:
                     for position, execution_id in enumerate(execution_ids)
                 ],
             )
-        return self.get_batch(batch_id)
+        return self._require_batch(batch_id)
 
     def create_batch_executions(
         self,
@@ -3164,11 +3215,12 @@ class DurableStore:
                         retryable=False,
                         suggested_action="generate_a_new_batch_id",
                     )
+                # Placeholders contain only '?' tokens for parameterized execution_ids.
                 existing = connection.execute(
                     f"""
                     SELECT execution_id FROM executions
                     WHERE execution_id IN ({",".join("?" for _ in execution_ids)})
-                    """,
+                    """,  # noqa: S608
                     execution_ids,
                 ).fetchone()
                 if existing is not None:
@@ -3264,7 +3316,7 @@ class DurableStore:
                 with contextlib.suppress(OSError):
                     path.unlink()
             raise
-        return self.get_batch(batch_id)
+        return self._require_batch(batch_id)
 
     def get_batch(self, batch_id: str) -> BatchRecord | None:
         row = self.connection.execute(
@@ -3299,7 +3351,7 @@ class DurableStore:
             """,
             (self.profile.profile_id,),
         )
-        return [self.get_batch(row["batch_id"]) for row in rows]
+        return [self._require_batch(row["batch_id"]) for row in rows]
 
     def set_batch_state(self, batch_id: str, state: str) -> BatchRecord:
         supported = {
@@ -3344,7 +3396,7 @@ class DurableStore:
                     self.profile.profile_id,
                 ),
             )
-        return self.get_batch(batch_id)
+        return self._require_batch(batch_id)
 
     def stop_queued_execution(
         self,
@@ -3560,6 +3612,7 @@ class DurableStore:
         if session_name is not None:
             session_clause = " AND session_name = ?"
             parameters.append(session_name)
+        # placeholders contains only '?' tokens; session_clause is a fixed literal.
         rows = list(
             self.connection.execute(
                 f"""
@@ -3569,7 +3622,7 @@ class DurableStore:
                   AND updated_at < ?
                   {session_clause}
                 ORDER BY execution_id
-                """,
+                """,  # noqa: S608
                 parameters,
             )
         )
@@ -3591,13 +3644,14 @@ class DurableStore:
         ]
         if execution_ids:
             artifact_placeholders = ",".join("?" for _ in execution_ids)
+            # artifact_placeholders contains only '?' tokens.
             artifact_rows = list(
                 self.connection.execute(
                     f"""
                     SELECT path, byte_size FROM artifacts
                     WHERE execution_id IN ({artifact_placeholders})
                     ORDER BY artifact_id
-                    """,
+                    """,  # noqa: S608
                     execution_ids,
                 )
             )
@@ -3616,12 +3670,13 @@ class DurableStore:
         with self.transaction() as connection:
             if execution_ids:
                 delete_placeholders = ",".join("?" for _ in execution_ids)
+                # delete_placeholders contains only '?' tokens.
                 connection.execute(
                     f"""
                     DELETE FROM executions
                     WHERE profile_id = ?
                       AND execution_id IN ({delete_placeholders})
-                    """,
+                    """,  # noqa: S608
                     [self.profile.profile_id, *execution_ids],
                 )
                 connection.execute(
@@ -3660,7 +3715,7 @@ class DurableStore:
             """,
             (self.profile.profile_id,),
         )
-        return [self.get_execution(row["execution_id"]) for row in rows]
+        return [self._require_execution_record(row["execution_id"]) for row in rows]
 
     def force_uncertain_active(self, *, reason: str) -> list[str]:
         affected: list[str] = []
@@ -3674,14 +3729,14 @@ class DurableStore:
                     """,
                     (self._time(), execution_id),
                 )
-            current = self.get_execution(execution_id)
+            current = self._require_execution_record(execution_id)
             if current.state is ExecutionState.RUNNING:
                 self.transition_execution(
                     execution_id,
                     ExecutionState.DISCONNECTED,
                     reason=reason,
                 )
-                current = self.get_execution(execution_id)
+                current = self._require_execution_record(execution_id)
             if current.state in {
                 ExecutionState.DISPATCHING,
                 ExecutionState.DISCONNECTED,

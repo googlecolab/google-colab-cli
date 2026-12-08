@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Optional
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.client import BetterColabClient
 from better_colab.commands import _emit_json_operation
@@ -25,11 +24,15 @@ def _client_from_cli_state() -> BetterColabClient:
     from colab_cli.common import state
 
     provider = getattr(state.auth_provider, "value", str(state.auth_provider))
-    return BetterColabClient(
-        config_path=state.config_path,
-        auth_provider=provider,
-        oauth_config_path=state.client_oauth_config,
-    )
+    token_path = getattr(state, "token_path", None)
+    kwargs: dict[str, object] = {
+        "config_path": state.config_path,
+        "auth_provider": provider,
+        "oauth_config_path": state.client_oauth_config,
+    }
+    if token_path is not None:
+        kwargs["token_path"] = token_path
+    return BetterColabClient(**kwargs)  # type: ignore[arg-type]
 
 
 def _prune_operation(
@@ -70,7 +73,7 @@ def prune_command(
         typer.Option("--before", help="Delete terminal data older than timestamp"),
     ],
     session: Annotated[
-        Optional[str], typer.Option("--session", help="Restrict to one session")
+        str | None, typer.Option("--session", help="Restrict to one session")
     ] = None,
     dry_run: Annotated[
         bool,
@@ -104,7 +107,7 @@ def prune_command(
         result = operation()
     except BetterColabError as error:
         typer.echo(error.error.message, err=True)
-        raise typer.Exit(code=int(error.exit_code))
+        raise typer.Exit(code=int(error.exit_code)) from error
     _render_prune(result)
 
 

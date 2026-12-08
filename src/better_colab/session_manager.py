@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta, UTC
 import logging
 import time
 import uuid
@@ -73,10 +73,10 @@ def _token_expires_at(proxy: Any, *, now: datetime | None = None) -> str | None:
     ttl = getattr(proxy, "token_expires_in_seconds", None)
     if isinstance(ttl, bool) or not isinstance(ttl, (int, float)) or ttl <= 0:
         return None
-    base = now or datetime.now(timezone.utc)
+    base = now or datetime.now(UTC)
     return (
         (base + timedelta(seconds=float(ttl)))
-        .astimezone(timezone.utc)
+        .astimezone(UTC)
         .isoformat()
         .replace("+00:00", "Z")
     )
@@ -89,7 +89,7 @@ def token_needs_refresh(
     now: datetime | None = None,
 ) -> bool:
     """Return True when the session's runtime token is within margin of expiry."""
-    current_time = now or datetime.now(timezone.utc)
+    current_time = now or datetime.now(UTC)
     if session.runtime_token_expires_at:
         try:
             expires_at = parse_timestamp(session.runtime_token_expires_at)
@@ -114,7 +114,7 @@ def token_is_expired(
     """Return True only when an explicit runtime token expiry is already in the past."""
     if not session.runtime_token_expires_at:
         return False
-    current_time = now or datetime.now(timezone.utc)
+    current_time = now or datetime.now(UTC)
     try:
         return current_time >= parse_timestamp(session.runtime_token_expires_at)
     except Exception:
@@ -166,19 +166,31 @@ class SessionManager:
 
     _hardware_request = staticmethod(BetterColabClient._hardware_request)
     _session_summary = staticmethod(BetterColabClient._session_summary)
-    _spawn_keep_alive = BetterColabClient._spawn_keep_alive
     _terminate_keep_alive = staticmethod(BetterColabClient._terminate_keep_alive)
+
+    def _spawn_keep_alive(self, name: str, endpoint: str, generation: str) -> int:
+        return BetterColabClient._spawn_keep_alive_process(
+            self.paths, self.profile, name, endpoint, generation
+        )
 
     def _control_client(self):
         from colab_cli.auth import AuthProvider, get_credentials
         from colab_cli.client import Client, Prod
 
         try:
-            credentials = get_credentials(
-                str(self.profile.oauth_config_path),
-                provider=AuthProvider(self.profile.auth_provider),
-                interactive=False,
-            )
+            if self.profile.token_path is not None:
+                credentials = get_credentials(
+                    str(self.profile.oauth_config_path),
+                    provider=AuthProvider(self.profile.auth_provider),
+                    interactive=False,
+                    token_path=str(self.profile.token_path),
+                )
+            else:
+                credentials = get_credentials(
+                    str(self.profile.oauth_config_path),
+                    provider=AuthProvider(self.profile.auth_provider),
+                    interactive=False,
+                )
         except (Exception, SystemExit) as error:
             raise api_error(
                 "AUTHORIZATION_REQUIRED",
@@ -359,6 +371,7 @@ class SessionManager:
         gpu=None,
         tpu=None,
         allowed_hardware: list[str] | None = None,
+        high_mem: bool = False,
     ):
         if not isinstance(name, str) or not name:
             raise api_error(
@@ -420,16 +433,58 @@ class SessionManager:
         generation = intent["generation"]
         started = time.monotonic()
         try:
+            assign_kwargs: dict[str, Any] = {
+                "variant": variant,
+                "accelerator": accelerator,
+            }
+            if high_mem:
+                from colab_cli.client import resolve_assign_shape
+
+                assign_kwargs["shape"] = resolve_assign_shape(
+                    variant, accelerator, True
+                )
             assignment = control.assign(
                 uuid.UUID(intent["notebook_uuid"]),
-                variant=variant,
-                accelerator=accelerator,
+                **assign_kwargs,
             )
         except BaseException as error:
             details = _allocation_error_details(
                 error, elapsed_s=time.monotonic() - started
             )
             status_code = details.get("status_code")
+            # Explicit entitlement / tier rejection (HTTP 400 on accelerator)
+            # fails before any VM is allocated — verify no new assignment and
+            # surface ENTITLEMENT_REJECTED so smart GPU fallback can prune it.
+            is_entitlement_candidate = (
+                isinstance(error, Exception)
+                and status_code == 400
+                and accelerator.value != "NONE"
+            )
+            if is_entitlement_candidate and before_endpoints is not None:
+                after_assignments_400: list[Any] | None = None
+                try:
+                    after_assignments_400 = control.list_assignments()
+                except Exception:
+                    after_assignments_400 = None
+                if after_assignments_400 is not None:
+                    new_matching_400 = [
+                        str(a.endpoint)
+                        for a in after_assignments_400
+                        if str(a.endpoint) not in before_endpoints
+                        and _assignment_matches_request(a, variant, accelerator)
+                    ]
+                    if not new_matching_400:
+                        self.store.update_allocation(
+                            name, generation, state="released"
+                        )
+                        raise api_error(
+                            "ENTITLEMENT_REJECTED",
+                            f"Backend rejected accelerator {accelerator.value}",
+                            exit_code=ExitCode.UNAVAILABLE,
+                            retryable=False,
+                            suggested_action="try_fallback_or_lower_tier_hardware",
+                            details=details,
+                        ) from None
             retryable_candidate = isinstance(error, Exception) and (
                 status_code in _RETRYABLE_ASSIGN_STATUS_CODES
                 or isinstance(
@@ -466,6 +521,15 @@ class SessionManager:
                             accelerator.value,
                             details,
                         )
+                        if status_code == 429:
+                            raise api_error(
+                                "ALLOCATION_RATE_LIMITED",
+                                "Colab refused allocation due to rate limiting",
+                                exit_code=ExitCode.UNAVAILABLE,
+                                retryable=True,
+                                suggested_action="retry_with_refusal_backoff",
+                                details=details,
+                            ) from None
                         if status_code == 503:
                             raise api_error(
                                 "GPU_CAPACITY_UNAVAILABLE",
@@ -527,7 +591,7 @@ class SessionManager:
                     name,
                     endpoint,
                     generation,
-                    last_ping_at=datetime.now(timezone.utc)
+                    last_ping_at=datetime.now(UTC)
                     .isoformat()
                     .replace("+00:00", "Z"),
                 )

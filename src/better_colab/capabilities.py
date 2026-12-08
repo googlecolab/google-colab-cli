@@ -47,6 +47,54 @@ def _arg(
 
 COMMANDS: tuple[CommandCapability, ...] = (
     CommandCapability(
+        name="account add",
+        summary="Register an isolated named account profile.",
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("email", "string"),
+            _arg("auth_provider", "enum", default="oauth2", choices=["oauth2", "adc"]),
+            _arg("oauth_config", "path"),
+            _arg("activate", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="account current",
+        summary="Show the resolved active account profile.",
+        arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
+    ),
+    CommandCapability(
+        name="account list",
+        summary="List all registered account profiles.",
+        arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
+    ),
+    CommandCapability(
+        name="account remove",
+        summary="Remove a named account profile and its isolated local state.",
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("force", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="account rename",
+        summary="Rename an account profile and move its isolated local directory.",
+        arguments=[
+            _arg("old_name", "string", required=True),
+            _arg("new_name", "string", required=True),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="account use",
+        summary="Set the default active account profile.",
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
         name="capabilities",
         summary="Discover schema versions, limits, commands, and argument shapes.",
         arguments=[
@@ -123,6 +171,46 @@ COMMANDS: tuple[CommandCapability, ...] = (
         summary="Refresh-check and report non-secret credential metadata.",
         arguments=[
             _arg("session", "string", required=True),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="drive-mount clear",
+        summary="Delete stored headless DriveFS credentials (separate from drive-auth).",
+        arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
+    ),
+    CommandCapability(
+        name="drive-mount consent-status",
+        summary="Inspect non-secret local DriveFS credential status.",
+        arguments=[_arg("format", "enum", default="text", choices=["text", "json"])],
+    ),
+    CommandCapability(
+        name="drive-mount mount",
+        summary="Mount Google Drive headlessly via DriveFS (read-only by default).",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("mountpoint", "string", default="/content/drive"),
+            _arg("read_only", "boolean", default=True),
+            _arg("confirm_full_drive", "boolean", default=False),
+            _arg("timeout", "seconds", default=90),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="drive-mount status",
+        summary="Check whether DriveFS is mounted on a session without listing Drive files.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("mountpoint", "string", default="/content/drive"),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="drive-mount umount",
+        summary="Unmount DriveFS from a session.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("mountpoint", "string", default="/content/drive"),
             _arg("format", "enum", default="text", choices=["text", "json"]),
         ],
     ),
@@ -212,6 +300,9 @@ COMMANDS: tuple[CommandCapability, ...] = (
             _arg("execution_timeout", "seconds"),
             _arg("detach", "boolean", default=False),
             _arg("wait_timeout", "seconds"),
+            _arg("secret", "string", repeatable=True),
+            _arg("secrets_file", "path"),
+            _arg("dry_run", "boolean", default=False),
         ],
     ),
     CommandCapability(
@@ -250,6 +341,7 @@ COMMANDS: tuple[CommandCapability, ...] = (
             _arg("timeout", "seconds", default=120),
             _arg("skip_existing", "boolean", default=False),
             _arg("progress", "boolean", default=False),
+            _arg("min_free_mb", "integer", default=512),
             _arg("format", "enum", default="text", choices=["text", "json"]),
         ],
     ),
@@ -307,6 +399,8 @@ COMMANDS: tuple[CommandCapability, ...] = (
             _arg("concurrency", "integer", default=1),
             _arg("compress", "boolean", default=False, conflicts_with=["skip_existing"]),
             _arg("progress", "boolean", default=False),
+            _arg("include_ignored", "boolean", default=False),
+            _arg("ignore", "string", repeatable=True),
             _arg("format", "enum", default="text", choices=["text", "json"]),
         ],
     ),
@@ -360,8 +454,17 @@ COMMANDS: tuple[CommandCapability, ...] = (
             _arg("gpu", "string", conflicts_with=["tpu"]),
             _arg("tpu", "string", conflicts_with=["gpu", "gpu_fallback"]),
             _arg("gpu_fallback", "string", repeatable=True, conflicts_with=["tpu"]),
+            _arg("high_mem", "boolean", default=False),
+            _arg("free_only", "boolean", default=False),
+            _arg("max_tier", "string"),
+            _arg("min_balance", "number"),
+            _arg("min_vram", "number"),
             _arg("retries", "integer", default=0),
             _arg("backoff", "seconds", default=5),
+            _arg("refusal_backoff", "seconds", default=120),
+            _arg("max_duration", "seconds"),
+            _arg("idle_timeout", "seconds"),
+            _arg("dry_run", "boolean", default=False),
             _arg("format", "enum", default="text", choices=["text", "json"]),
         ],
     ),
@@ -386,7 +489,10 @@ COMMANDS: tuple[CommandCapability, ...] = (
     CommandCapability(
         name="session list",
         summary="List sessions in the active profile.",
-        arguments=[_arg("remote", "boolean", default=False)],
+        arguments=[
+            _arg("remote", "boolean", default=False),
+            _arg("all", "boolean", default=False),
+        ],
     ),
     CommandCapability(
         name="session probe",
@@ -407,6 +513,79 @@ COMMANDS: tuple[CommandCapability, ...] = (
         arguments=[
             _arg("name", "string", conflicts_with=["endpoint"]),
             _arg("endpoint", "string", conflicts_with=["name"]),
+        ],
+    ),
+    CommandCapability(
+        name="session watchdog cancel",
+        summary="Stop a running VM-side auto-stop/idle-stop watchdog.",
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="session watchdog extend",
+        summary="Extend a running VM-side watchdog deadline.",
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("add_seconds", "seconds", required=True),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="session watchdog set",
+        summary="Install or update a VM-side auto-stop/idle-stop watchdog.",
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("max_duration", "seconds"),
+            _arg("idle_timeout", "seconds"),
+            _arg("check_interval", "seconds", default=30),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="session watchdog status",
+        summary="Inspect VM-side watchdog state and deadline.",
+        arguments=[
+            _arg("name", "string", required=True),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="ssh forward",
+        summary="Forward a remote VM port to 127.0.0.1 over /colab/ssh.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("remote_port", "integer", required=True),
+            _arg("local_port", "integer"),
+            _arg("identity", "path"),
+        ],
+    ),
+    CommandCapability(
+        name="ssh proxy",
+        summary="Act as an OpenSSH ProxyCommand WebSocket-stdio bridge over /colab/ssh.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("identity", "path"),
+        ],
+    ),
+    CommandCapability(
+        name="ssh run",
+        summary="Run a non-interactive shell command on a session over /colab/ssh.",
+        arguments=[
+            _arg("session", "string", required=True),
+            _arg("command", "string", required=True, repeatable=True),
+            _arg("identity", "path"),
+            _arg("timeout", "seconds"),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
+        ],
+    ),
+    CommandCapability(
+        name="usage",
+        summary="Show Colab compute-unit balance, hourly burn rate, and active assignments.",
+        arguments=[
+            _arg("all", "boolean", default=False),
+            _arg("format", "enum", default="text", choices=["text", "json"]),
         ],
     ),
 )

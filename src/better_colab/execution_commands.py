@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from typing import Optional
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.durable_commands import _client_from_cli_state, execution_app
 from better_colab.errors import BetterColabError, ExitCode, api_error
@@ -83,14 +82,31 @@ def _format_operation(
         result = operation()
     except BetterColabError as error:
         typer.echo(error.error.message, err=True)
-        raise typer.Exit(code=int(error.exit_code))
+        raise typer.Exit(code=int(error.exit_code)) from error
     render(result)
     exit_code = _result_exit_code(result, attached=attached)
     if exit_code:
         raise typer.Exit(code=int(exit_code))
 
 
-def _render_execution(result: ExecutionResult) -> None:
+def _render_execution(result: object) -> None:
+    if getattr(result, "dry_run", False):
+        secrets_part = (
+            f" secrets={','.join(getattr(result, 'secrets_requested', []))}"
+            if getattr(result, "secrets_requested", None)
+            else ""
+        )
+        typer.echo(
+            f"[dry-run] {getattr(result, 'session', '')}: "
+            f"would_queue={getattr(result, 'would_queue', True)} "
+            f"{getattr(result, 'source_sha256', '')} "
+            f"({getattr(result, 'source_bytes', 0)} bytes{secrets_part})"
+        )
+        for warning in getattr(result, "warnings", []):
+            typer.echo(f"Warning: {warning}", err=True)
+        return
+    if not isinstance(result, ExecutionResult):
+        raise RuntimeError(f"Expected ExecutionResult, got {type(result).__name__}")
     typer.echo(f"{result.execution_id} {result.state.value}")
     if result.error_name:
         typer.echo(
@@ -139,11 +155,11 @@ def batch_start_command(
         typer.Option("--notebook", help="Local notebook path"),
     ],
     cell_id: Annotated[
-        Optional[list[str]],
+        list[str] | None,
         typer.Option("--cell-id", help="Selected cell ID (repeatable)"),
     ] = None,
     cell_index: Annotated[
-        Optional[list[int]],
+        list[int] | None,
         typer.Option("--cell-index", help="Selected cell index (repeatable)"),
     ] = None,
     continue_on_error: Annotated[
@@ -158,7 +174,7 @@ def batch_start_command(
         typer.Option("--detach", help="Return after durable queueing"),
     ] = False,
     wait_timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--wait-timeout", help="Bound only the caller's wait"),
     ] = None,
     output_format: Annotated[
@@ -209,7 +225,7 @@ def batch_status_command(
 def batch_wait_command(
     batch_id: Annotated[str, typer.Argument(help="Batch UUID")],
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="Caller wait timeout"),
     ] = None,
     output_format: Annotated[
@@ -325,34 +341,34 @@ def start_command(
         typer.Option("--session", help="Existing session name"),
     ],
     file: Annotated[
-        Optional[Path],
+        Path | None,
         typer.Option("--file", help="Read exact UTF-8 source from a file"),
     ] = None,
     notebook: Annotated[
-        Optional[Path],
+        Path | None,
         typer.Option("--notebook", help="Read one guarded notebook cell"),
     ] = None,
     cell_id: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cell-id", help="Notebook cell ID"),
     ] = None,
     cell_index: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--cell-index", help="Notebook cell index"),
     ] = None,
     expected_source_sha256: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             "--expected-source-sha256",
             help="Reject a changed source snapshot",
         ),
     ] = None,
     idempotency_key: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--idempotency-key", help="Stable retry key"),
     ] = None,
     execution_timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option(
             "--execution-timeout",
             help="Interrupt deadline after confirmed running",
@@ -363,9 +379,30 @@ def start_command(
         typer.Option("--detach", help="Return after durable queueing"),
     ] = False,
     wait_timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--wait-timeout", help="Bound only the caller's wait"),
     ] = None,
+    secret: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--secret",
+            help="Inject named secret from local secrets file into kernel env (repeatable)",
+        ),
+    ] = None,
+    secrets_file: Annotated[
+        Path | None,
+        typer.Option(
+            "--secrets-file",
+            help="Private local .env file containing named secrets (mode 0600)",
+        ),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option(
+            "--dry-run",
+            help="Validate source, hash, and secret names without queueing execution",
+        ),
+    ] = False,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -373,7 +410,7 @@ def start_command(
 ) -> None:
     """Durably execute one exact source snapshot without allocating a session."""
 
-    def operation() -> ExecutionResult | ExecutionWaitResult:
+    def operation():
         if detach and wait_timeout is not None:
             raise api_error(
                 "CONFLICTING_FLAGS",
@@ -405,22 +442,29 @@ def start_command(
             cell_index=cell_index,
         )
         with _client_from_cli_state() as client:
-            return client.start_execution(
-                session=session,
-                source=source,
-                provenance=provenance,
-                expected_source_sha256=expected_source_sha256,
-                idempotency_key=idempotency_key,
-                execution_timeout=execution_timeout,
-                detach=detach,
-                wait_timeout=wait_timeout,
-            )
+            start_kwargs: dict[str, object] = {
+                "session": session,
+                "source": source,
+                "provenance": provenance,
+                "expected_source_sha256": expected_source_sha256,
+                "idempotency_key": idempotency_key,
+                "execution_timeout": execution_timeout,
+                "detach": detach,
+                "wait_timeout": wait_timeout,
+            }
+            if secret:
+                start_kwargs["secret_names"] = secret
+            if secrets_file is not None:
+                start_kwargs["secrets_file"] = secrets_file
+            if dry_run:
+                start_kwargs["dry_run"] = True
+            return client.start_execution(**start_kwargs)  # type: ignore[arg-type]
 
     _format_operation(
         output_format,
         operation,
         _render_execution,
-        attached=not detach,
+        attached=not detach and not dry_run,
     )
 
 
@@ -428,7 +472,7 @@ def start_command(
 def status_command(
     execution_id: Annotated[str, typer.Argument(help="Execution UUID")],
     include: Annotated[
-        Optional[list[str]],
+        list[str] | None,
         typer.Option("--include", help="Named expansion"),
     ] = None,
     output_format: Annotated[
@@ -449,11 +493,11 @@ def status_command(
 def wait_command(
     execution_id: Annotated[str, typer.Argument(help="Execution UUID")],
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="Caller wait timeout"),
     ] = None,
     cursor: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cursor", help="Opaque output cursor"),
     ] = None,
     max_bytes: Annotated[
@@ -488,7 +532,7 @@ def wait_command(
 def output_command(
     execution_id: Annotated[str, typer.Argument(help="Execution UUID")],
     cursor: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cursor", help="Opaque output cursor"),
     ] = None,
     max_bytes: Annotated[
@@ -533,11 +577,11 @@ def cancel_command(
 @execution_app.command(name="list")
 def list_command(
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--session", help="Restrict to one session"),
     ] = None,
     cursor: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cursor", help="Opaque collection cursor"),
     ] = None,
     limit: Annotated[

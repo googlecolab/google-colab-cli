@@ -17,9 +17,10 @@ import sys
 import time
 import uuid
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, UTC
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 
 import filelock
 
@@ -50,7 +51,7 @@ from better_colab.storage import (
 
 
 def _timestamp() -> str:
-    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    return datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
 
 @dataclass
@@ -78,7 +79,7 @@ class ControllerServer:
         self._lifecycle_locks: dict[tuple[str, str], threading.RLock] = {}
         self._lifecycle_lock = threading.Lock()
         self._exit_on_deadline = exit_on_deadline
-        self._watchdog = None
+        self._watchdog: threading.Timer | None = None
         self._server: asyncio.AbstractServer | None = None
         self._stop_event = asyncio.Event()
         self._shutdown_requested = False
@@ -338,6 +339,8 @@ class ControllerServer:
                         retryable=False,
                         suggested_action="wait_for_controller_exit",
                     )
+                if not isinstance(name, str) or not name:
+                    return {"continue": False}
                 session = store.get_session(name)
                 if (
                     session is None
@@ -370,7 +373,7 @@ class ControllerServer:
                         )
                     session = sessions[0]
                 else:
-                    session = store.get_session(name)
+                    session = store.get_session(str(name))
                 if session is None:
                     raise api_error(
                         "SESSION_NOT_FOUND",
@@ -414,6 +417,7 @@ class ControllerServer:
                     gpu=params.get("gpu"),
                     tpu=params.get("tpu"),
                     allowed_hardware=params.get("allowed_hardware"),
+                    high_mem=bool(params.get("high_mem", False)),
                 ).to_wire()
             if method == "session.list":
                 return manager.list_sessions().to_wire()
@@ -431,7 +435,7 @@ class ControllerServer:
                 ).to_wire()
             if method == "session.connection.update":
                 store.update_session_connection(
-                    name,
+                    self._session_name(params),
                     kernel_id=params["kernel_id"],
                     jupyter_session_id=params["jupyter_session_id"],
                     expected_endpoint=params["endpoint"],
@@ -774,6 +778,7 @@ class ControllerServer:
             config_path=profile.get("config_path"),
             auth_provider=str(profile.get("auth_provider") or "oauth2"),
             oauth_config_path=profile.get("oauth_config_path"),
+            token_path=profile.get("token_path"),
         )
 
     @staticmethod
@@ -852,15 +857,34 @@ class ControllerServer:
                 retryable=False,
                 suggested_action="use_a_nonempty_idempotency_key",
             )
+        secret_names = params.get("secret_names")
+        raw_secrets = params.get("secrets")
+        validated_secrets: dict[str, str] | None = None
+        if raw_secrets is not None:
+            if not isinstance(raw_secrets, dict) or not all(
+                isinstance(k, str) and isinstance(v, str)
+                for k, v in raw_secrets.items()
+            ):
+                raise api_error(
+                    "INVALID_SECRETS",
+                    "secrets must be a mapping of string names to string values",
+                    exit_code=ExitCode.USAGE,
+                    retryable=False,
+                    suggested_action="check_secret_names_and_file",
+                )
+            validated_secrets = dict(raw_secrets)
         source_bytes = source.encode("utf-8")
         source_hash = hashlib.sha256(source_bytes).hexdigest()
-        canonical_request = {
+        canonical_request: dict[str, Any] = {
             "session": session_name,
             "source_sha256": source_hash,
             "provenance": provenance,
             "execution_timeout": timeout,
         }
-        assert self._coordinator is not None
+        if isinstance(secret_names, list) and secret_names:
+            canonical_request["secret_names"] = [str(s) for s in secret_names]
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         self._coordinator.ensure_session_available(profile, session_name)
         with self._profile_store(profile) as store:
             record = store.create_execution(
@@ -873,6 +897,10 @@ class ControllerServer:
                 execution_timeout_seconds=timeout,
             )
             result = self._execution_result(store, record, include=[])
+        if validated_secrets:
+            self._coordinator.register_execution_secrets(
+                record.execution_id, validated_secrets
+            )
         if self._keep_alive is not None:
             self._keep_alive.touch(profile, session_name)
         self._coordinator.submit(profile, record.execution_id)
@@ -953,7 +981,8 @@ class ControllerServer:
                     },
                 }
             )
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         self._coordinator.ensure_session_available(profile, session_name)
         with self._profile_store(profile) as store:
             batch = store.create_batch_executions(
@@ -1056,7 +1085,8 @@ class ControllerServer:
     def _cancel_batch(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile_from_params(params)
         batch_id = self._batch_id(params)
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         batch = self._coordinator.cancel_batch(profile, batch_id)
         with self._profile_store(profile) as store:
             return self._batch_result(store, batch)
@@ -1077,7 +1107,8 @@ class ControllerServer:
     def _session_status(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile_from_params(params)
         name = self._session_name(params)
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         payload = self._coordinator.session_status(profile, name).to_wire()
         return self._with_keep_alive(profile, name, payload)
 
@@ -1103,7 +1134,8 @@ class ControllerServer:
                 retryable=False,
                 suggested_action="use_a_positive_timeout",
             )
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         result = await asyncio.to_thread(
             self._coordinator.probe_session,
             profile,
@@ -1118,7 +1150,8 @@ class ControllerServer:
     ) -> dict[str, Any]:
         profile = self._profile_from_params(params)
         name = self._session_name(params)
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         lease_id = await asyncio.to_thread(
             self._coordinator.acquire_session_lease,
             profile,
@@ -1142,7 +1175,8 @@ class ControllerServer:
                 suggested_action="release_the_acquired_lease",
             )
         reconnect = bool(params.get("reconnect", True))
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         reconnected = await asyncio.to_thread(
             self._coordinator.release_session_lease,
             profile,
@@ -1258,7 +1292,8 @@ class ControllerServer:
     def _cancel_execution(self, params: dict[str, Any]) -> dict[str, Any]:
         profile = self._profile_from_params(params)
         execution_id = self._execution_id(params)
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         record = self._coordinator.cancel(profile, execution_id)
         with self._profile_store(profile) as store:
             return self._execution_result(store, record, include=[])
@@ -1314,7 +1349,7 @@ class ControllerServer:
                 )
             selected = records[offset : offset + limit]
             next_offset = offset + len(selected)
-            result = {
+            result: dict[str, Any] = {
                 "executions": [
                     self._execution_result(store, record, include=[])
                     for record in selected
@@ -1372,7 +1407,7 @@ class ControllerServer:
             {key: value for key, value in optional.items() if value is not None}
         )
         if "provenance" in include:
-            provenance = {
+            provenance: dict[str, Any] = {
                 "kind": record.source_kind,
                 "sha256": record.source_sha256,
             }
@@ -1517,7 +1552,8 @@ class ControllerServer:
             topic.condition.notify_all()
 
     def _reconcile_and_resume(self) -> None:
-        assert self._coordinator is not None
+        if self._coordinator is None:
+            raise RuntimeError("Controller execution coordinator is not initialized")
         for profile in self._profile_specs():
             with self._profile_store(profile) as store:
                 store.invalidate_kernel_connections()
@@ -1635,13 +1671,15 @@ def _configure_controller_logging() -> None:
     for noisy_logger in ("urllib3", "requests", "websocket", "google.auth"):
         logging.getLogger(noisy_logger).setLevel(logging.WARNING)
 
+    class _ControllerStreamHandler(logging.StreamHandler):
+        _better_colab_controller_handler = True
+
     has_handler = any(
         getattr(handler, "_better_colab_controller_handler", False)
         for handler in root.handlers
     )
     if not has_handler:
-        stream_handler = logging.StreamHandler(sys.stderr)
-        stream_handler._better_colab_controller_handler = True
+        stream_handler = _ControllerStreamHandler(sys.stderr)
         stream_handler.addFilter(_CredentialRedactionFilter())
         stream_handler.setFormatter(
             logging.Formatter("%(asctime)s - %(name)s - %(levelname)s - %(message)s")

@@ -17,7 +17,8 @@ import tempfile
 import time
 import uuid
 from importlib.metadata import PackageNotFoundError, version
-from typing import Any, Callable
+from typing import Any
+from collections.abc import Callable
 from collections.abc import Iterator
 from pydantic import ValidationError
 
@@ -93,6 +94,7 @@ class BetterColabClient:
         config_path: str | os.PathLike[str] | None = None,
         auth_provider: str = "oauth2",
         oauth_config_path: str | os.PathLike[str] | None = None,
+        token_path: str | os.PathLike[str] | None = None,
         paths: StatePaths | None = None,
     ):
         self.paths = paths or StatePaths.discover()
@@ -100,6 +102,7 @@ class BetterColabClient:
             config_path=config_path,
             auth_provider=auth_provider,
             oauth_config_path=oauth_config_path,
+            token_path=token_path,
         )
 
     def capabilities(
@@ -259,11 +262,119 @@ class BetterColabClient:
         from colab_cli.auth import AuthProvider, get_credentials
         from colab_cli.client import Client, Prod
 
-        credentials = get_credentials(
-            str(self.profile.oauth_config_path),
-            provider=AuthProvider(self.profile.auth_provider),
-        )
+        if self.profile.token_path is not None:
+            credentials = get_credentials(
+                str(self.profile.oauth_config_path),
+                provider=AuthProvider(self.profile.auth_provider),
+                token_path=str(self.profile.token_path),
+            )
+        else:
+            credentials = get_credentials(
+                str(self.profile.oauth_config_path),
+                provider=AuthProvider(self.profile.auth_provider),
+            )
         return Client(Prod(), credentials)
+
+    def get_usage(self):
+        """Fetch current account compute-unit balance and burn rate."""
+        from better_colab.usage_commands import UsageResult
+
+        try:
+            info = self._control_client().get_consumption_user_info()
+        except BetterColabError:
+            raise
+        except (Exception, SystemExit) as error:
+            raise api_error(
+                "USAGE_FETCH_FAILED",
+                "Failed to fetch Colab compute-unit usage",
+                exit_code=ExitCode.UNAVAILABLE,
+                retryable=True,
+                suggested_action="check_credentials_and_retry",
+            ) from error
+        return UsageResult(
+            paid_compute_units_balance=float(info.paid_compute_units_balance),
+            consumption_rate_hourly=float(info.consumption_rate_hourly),
+            assignments_count=int(info.assignments_count),
+        )
+
+    def get_usage_all(self, *, accounts_dir: Path | None = None):
+        """Fetch compute-unit usage across all registered account profiles."""
+        from better_colab.accounts import AccountStore, run_across_accounts
+        from better_colab.usage_commands import AccountUsageEntry, UsageAllResult
+
+        store = AccountStore(base_dir=accounts_dir)
+
+        def _fetch_for_account(record) -> dict[str, Any]:
+            with BetterColabClient(
+                config_path=record.config_path,
+                auth_provider=record.auth_provider,
+                oauth_config_path=record.oauth_config_path,
+                token_path=record.token_path,
+                paths=self.paths,
+            ) as acct_client:
+                return acct_client.get_usage().to_wire()
+
+        fanout = run_across_accounts(store, _fetch_for_account)
+        entries: list[AccountUsageEntry] = []
+        total_balance = 0.0
+        total_rate = 0.0
+        total_assignments = 0
+        for item in fanout.entries:
+            if item.ok and item.data is not None:
+                bal = float(item.data.get("paid_compute_units_balance", 0.0))
+                rate = float(item.data.get("consumption_rate_hourly", 0.0))
+                count = int(item.data.get("assignments_count", 0))
+                total_balance += bal
+                total_rate += rate
+                total_assignments += count
+                entries.append(
+                    AccountUsageEntry(
+                        account=item.account,
+                        ok=True,
+                        paid_compute_units_balance=bal,
+                        consumption_rate_hourly=rate,
+                        assignments_count=count,
+                    )
+                )
+            else:
+                entries.append(
+                    AccountUsageEntry(
+                        account=item.account,
+                        ok=False,
+                        error=item.error_message or item.error_code or "usage_failed",
+                    )
+                )
+        return UsageAllResult(
+            accounts=entries,
+            total_balance=total_balance,
+            total_consumption_rate_hourly=total_rate,
+            total_assignments_count=total_assignments,
+        )
+
+    def list_sessions_all(
+        self, *, remote: bool = False, accounts_dir: Path | None = None
+    ):
+        """List sessions across all registered account profiles."""
+        from better_colab.accounts import AccountStore, run_across_accounts
+
+        store = AccountStore(base_dir=accounts_dir)
+
+        def _list_for_account(record) -> dict[str, Any]:
+            with BetterColabClient(
+                config_path=record.config_path,
+                auth_provider=record.auth_provider,
+                oauth_config_path=record.oauth_config_path,
+                token_path=record.token_path,
+                paths=self.paths,
+            ) as acct_client:
+                result = (
+                    acct_client.list_remote_sessions()
+                    if remote
+                    else acct_client.list_sessions()
+                )
+                return result.to_wire()
+
+        return run_across_accounts(store, _list_for_account)
 
     @staticmethod
     def _hardware_request(
@@ -326,6 +437,115 @@ class BetterColabClient:
             status=status,
         )
 
+    def _extract_execution_stdout(self, result: Any) -> str:
+        output = getattr(result, "output", None)
+        events = getattr(output, "events", None) or []
+        parts: list[str] = []
+        for event in events:
+            if getattr(event, "event_type", None) == "stream" and (
+                getattr(event, "stream", "stdout") == "stdout"
+            ):
+                text = getattr(event, "text", None)
+                if text:
+                    parts.append(str(text))
+        return "".join(parts)
+
+    def _run_internal_session_snippet(
+        self, name: str, source: str, *, wait_timeout: float = 30.0
+    ) -> str:
+        exec_res = self.start_execution(
+            session=name,
+            source=source,
+            provenance={"kind": "stdin"},
+            detach=False,
+            wait_timeout=wait_timeout,
+        )
+        state_val = str(getattr(exec_res.state, "value", exec_res.state))
+        if state_val != ExecutionState.FINISHED.value:
+            raise api_error(
+                "SESSION_HELPER_EXECUTION_FAILED",
+                f"Session helper command ended in state '{state_val}'",
+                exit_code=ExitCode.UNAVAILABLE,
+                retryable=True,
+                suggested_action="check_session_health_and_retry",
+                details={
+                    "execution_state": state_val,
+                    "error_name": getattr(exec_res, "error_name", None),
+                },
+            )
+        return self._extract_execution_stdout(exec_res)
+
+    def session_watchdog_set(
+        self,
+        name: str,
+        *,
+        max_duration_seconds: int | None = None,
+        idle_timeout_seconds: int | None = None,
+        check_interval_seconds: int = 30,
+    ):
+        from better_colab.watchdog import (
+            WatchdogConfig,
+            build_watchdog_install_source,
+            parse_watchdog_output,
+        )
+
+        config = WatchdogConfig(
+            max_duration_seconds=max_duration_seconds,
+            idle_timeout_seconds=idle_timeout_seconds,
+            check_interval_seconds=check_interval_seconds,
+        )
+        source = build_watchdog_install_source(config)
+        stdout = self._run_internal_session_snippet(name, source)
+        return parse_watchdog_output(name, stdout)
+
+    def session_watchdog_status(self, name: str):
+        from better_colab.watchdog import (
+            build_watchdog_status_source,
+            parse_watchdog_output,
+        )
+
+        stdout = self._run_internal_session_snippet(name, build_watchdog_status_source())
+        return parse_watchdog_output(name, stdout)
+
+    def session_watchdog_extend(self, name: str, *, add_seconds: int):
+        from better_colab.watchdog import (
+            build_watchdog_extend_source,
+            parse_watchdog_output,
+        )
+
+        stdout = self._run_internal_session_snippet(
+            name, build_watchdog_extend_source(add_seconds)
+        )
+        return parse_watchdog_output(name, stdout)
+
+    def session_watchdog_cancel(self, name: str):
+        from better_colab.watchdog import (
+            build_watchdog_cancel_source,
+            parse_watchdog_output,
+        )
+
+        stdout = self._run_internal_session_snippet(name, build_watchdog_cancel_source())
+        return parse_watchdog_output(name, stdout)
+
+    def _passive_session_record(self, name: str) -> dict[str, Any] | None:
+        """Best-effort passive lookup for one named session without autostarting."""
+        try:
+            socket_path = self.paths.socket
+            if not socket_path.is_socket():
+                return None
+            controller = ControllerClient(paths=self.paths, connect_timeout=1.0)
+            result = controller.request(
+                "profile.sessions",
+                controller._profile_params(self.profile),
+                timeout=1.0,
+            )
+            for item in result.get("sessions") or []:
+                if isinstance(item, dict) and item.get("name") == name:
+                    return item
+        except Exception:
+            return None
+        return None
+
     def ensure_session(
         self,
         name: str,
@@ -335,7 +555,29 @@ class BetterColabClient:
         gpu_fallback: list[str] | None = None,
         retries: int = 0,
         backoff: float = 5.0,
-    ) -> SessionSummary:
+        high_mem: bool = False,
+        free_only: bool = False,
+        max_tier: str | None = None,
+        min_balance: float | None = None,
+        min_vram_gb: float | None = None,
+        refusal_backoff: float = 120.0,
+        max_duration_seconds: int | None = None,
+        idle_timeout_seconds: int | None = None,
+        dry_run: bool = False,
+    ) -> Any:
+        from better_colab.cost_guards import (
+            build_ensure_dry_run_plan,
+            enforce_cost_guard,
+            validate_cost_guard_policy,
+        )
+        from better_colab.gpu_allocator import (
+            AllocationPolicy,
+            allocate_with_policy,
+            build_vram_probe_source,
+            parse_gpu_candidates,
+            parse_vram_probe_mb,
+        )
+
         if isinstance(retries, bool) or not isinstance(retries, int) or retries < 0:
             raise api_error(
                 "INVALID_RETRIES",
@@ -365,92 +607,148 @@ class BetterColabClient:
                 retryable=False,
                 suggested_action="choose_gpu_or_tpu",
             )
-
-        candidates: list[str | None] = []
-        allowed_hardware: list[str] | None = None
-        if gpu_fallback is not None:
-            raw_candidates = (
-                [gpu, *gpu_fallback] if gpu is not None else list(gpu_fallback)
+        if gpu is not None and tpu is not None:
+            raise api_error(
+                "CONFLICTING_HARDWARE",
+                "gpu and tpu are mutually exclusive",
+                exit_code=ExitCode.USAGE,
+                retryable=False,
+                suggested_action="choose_gpu_or_tpu",
             )
-            if not raw_candidates:
-                raise api_error(
-                    "INVALID_GPU",
-                    "gpu_fallback must contain at least one GPU model",
-                    exit_code=ExitCode.USAGE,
-                    retryable=False,
-                    suggested_action="choose_a_supported_gpu",
-                )
-            seen_hw: set[str] = set()
-            allowed_list: list[str] = []
-            for item in raw_candidates:
-                _v, acc = self._hardware_request(gpu=item, tpu=None)
-                if acc.value not in seen_hw:
-                    seen_hw.add(acc.value)
-                    allowed_list.append(acc.value)
-                    candidates.append(item)
+
+        guard_policy = validate_cost_guard_policy(
+            free_only=free_only,
+            max_tier=max_tier,
+            min_balance=min_balance,
+        )
+        if max_duration_seconds is not None or idle_timeout_seconds is not None:
+            from better_colab.watchdog import WatchdogConfig
+
+            WatchdogConfig(
+                max_duration_seconds=max_duration_seconds,
+                idle_timeout_seconds=idle_timeout_seconds,
+            )
+
+        candidates: list[str | None]
+        allowed_hardware: list[str] | None = None
+        if gpu is not None or gpu_fallback is not None:
+            parsed = parse_gpu_candidates(gpu, gpu_fallback)
+            candidates = list(parsed)
+            allowed_list = [
+                self._hardware_request(gpu=item, tpu=None)[1].value
+                for item in candidates
+                if item is not None
+            ]
             if len(allowed_list) > 1:
                 allowed_hardware = allowed_list
         else:
-            self._hardware_request(gpu=gpu, tpu=tpu)
-            candidates = [gpu]
+            self._hardware_request(gpu=None, tpu=tpu)
+            candidates = [None]
+
+        candidate_labels = [
+            (item.upper() if item is not None else (tpu.upper() if tpu else "CPU"))
+            for item in candidates
+        ]
+
+        if dry_run:
+            existing = self._passive_session_record(name)
+            return build_ensure_dry_run_plan(
+                session=name,
+                requested_hardware=candidate_labels[0],
+                candidate_hardware=candidate_labels,
+                high_mem=high_mem,
+                policy=guard_policy,
+                existing_endpoint=(
+                    str(existing["endpoint"])
+                    if existing and existing.get("endpoint")
+                    else None
+                ),
+                existing_hardware=(
+                    str(existing["hardware"])
+                    if existing and existing.get("hardware")
+                    else None
+                ),
+                usage_fetcher=self.get_usage,
+            )
+
+        # Enforce cost guards before touching allocation (fail-closed on unknown usage).
+        usage_cache: list[Any] = []
+
+        def _cached_usage():
+            if not usage_cache:
+                usage_cache.append(self.get_usage())
+            return usage_cache[0]
+
+        has_cost_guard = (
+            guard_policy.free_only
+            or guard_policy.max_tier is not None
+            or guard_policy.min_balance is not None
+        )
+        if has_cost_guard:
+            for hw_label in candidate_labels:
+                enforce_cost_guard(
+                    guard_policy,
+                    hardware=hw_label,
+                    high_mem=high_mem,
+                    usage_fetcher=_cached_usage
+                    if guard_policy.min_balance is not None
+                    else None,
+                )
 
         # Consent is foreground-only. Only its private cache is shared with the controller.
         self._control_client()
 
-        if len(candidates) == 1 and retries == 0:
+        def _rpc_ensure(candidate_gpu: str | None) -> SessionSummary:
+            rpc_kwargs: dict[str, Any] = {
+                "name": name,
+                "gpu": candidate_gpu,
+                "tpu": tpu,
+            }
+            if allowed_hardware is not None:
+                rpc_kwargs["allowed_hardware"] = allowed_hardware
+            if high_mem:
+                rpc_kwargs["high_mem"] = True
             return SessionSummary.model_validate(
-                self._rpc("session.ensure", name=name, gpu=gpu, tpu=tpu)
+                self._rpc("session.ensure", **rpc_kwargs)
             )
 
-        last_error: BetterColabError | None = None
-        attempts_made = 0
-        hardware_tried: list[str] = []
-        for cycle in range(retries + 1):
-            for candidate_gpu in candidates:
-                label = (
-                    candidate_gpu
-                    if candidate_gpu is not None
-                    else (tpu if tpu is not None else "CPU")
-                )
-                attempts_made += 1
-                hardware_tried.append(label)
-                rpc_kwargs: dict[str, Any] = {
-                    "name": name,
-                    "gpu": candidate_gpu,
-                    "tpu": tpu,
-                }
-                if allowed_hardware is not None:
-                    rpc_kwargs["allowed_hardware"] = allowed_hardware
-                try:
-                    return SessionSummary.model_validate(
-                        self._rpc("session.ensure", **rpc_kwargs)
-                    )
-                except BetterColabError as error:
-                    if (
-                        error.error.code
-                        not in {
-                            "GPU_CAPACITY_UNAVAILABLE",
-                            "ALLOCATION_RETRYABLE_FAILED",
-                        }
-                        or not error.error.retryable
-                    ):
-                        raise
-                    last_error = error
-            if cycle < retries:
-                time.sleep(min(float(backoff) * (2**cycle), 60.0))
+        if len(candidates) == 1 and retries == 0 and min_vram_gb is None:
+            summary = _rpc_ensure(candidates[0])
+        else:
+            alloc_policy = AllocationPolicy(
+                retries=retries,
+                backoff_seconds=float(backoff),
+                refusal_backoff_seconds=float(refusal_backoff),
+                min_vram_gb=min_vram_gb,
+            )
 
-        assert last_error is not None
-        merged_details = dict(last_error.error.details or {})
-        merged_details["attempts_made"] = attempts_made
-        merged_details["hardware_tried"] = hardware_tried
-        raise api_error(
-            last_error.error.code,
-            last_error.error.message,
-            exit_code=last_error.exit_code,
-            retryable=last_error.error.retryable,
-            suggested_action=last_error.error.suggested_action,
-            details=merged_details,
-        ) from last_error
+            def _vram_probe(allocated: SessionSummary) -> int | None:
+                stdout = self._run_internal_session_snippet(
+                    allocated.name, build_vram_probe_source(), wait_timeout=30.0
+                )
+                return parse_vram_probe_mb(stdout)
+
+            def _release_undersized(allocated: SessionSummary) -> None:
+                self.stop_session(allocated.name)
+
+            outcome = allocate_with_policy(
+                candidates=candidates,
+                attempt_fn=_rpc_ensure,
+                policy=alloc_policy,
+                fallback_label=(tpu if tpu is not None else "CPU"),
+                vram_probe_fn=_vram_probe if min_vram_gb is not None else None,
+                release_fn=_release_undersized if min_vram_gb is not None else None,
+                sleep_fn=time.sleep,
+            )
+            summary = outcome.summary
+
+        if max_duration_seconds is not None or idle_timeout_seconds is not None:
+            self.session_watchdog_set(
+                summary.name,
+                max_duration_seconds=max_duration_seconds,
+                idle_timeout_seconds=idle_timeout_seconds,
+            )
+        return summary
 
     def list_allocation_intents(
         self, *, state: str | None = None
@@ -592,11 +890,18 @@ class BetterColabClient:
             endpoint=endpoint, stopped=True, local_bookkeeping_updated=False
         )
 
-    def _spawn_keep_alive(self, name: str, endpoint: str, generation: str) -> int:
-        self.paths.ensure()
+    @staticmethod
+    def _spawn_keep_alive_process(
+        paths: StatePaths,
+        profile: ProfileSpec,
+        name: str,
+        endpoint: str,
+        generation: str,
+    ) -> int:
+        paths.ensure()
         log_path = (
-            self.paths.state_dir
-            / f"keep-alive-{self.profile.profile_id[:12]}-{uuid.uuid4().hex}.log"
+            paths.state_dir
+            / f"keep-alive-{profile.profile_id[:12]}-{uuid.uuid4().hex}.log"
         )
         descriptor = os.open(
             log_path,
@@ -609,15 +914,15 @@ class BetterColabClient:
             "-m",
             "better_colab.keep_alive",
             "--state-dir",
-            str(self.paths.state_dir),
+            str(paths.state_dir),
             "--runtime-dir",
-            str(self.paths.runtime_dir),
+            str(paths.runtime_dir),
             "--config",
-            str(self.profile.config_path),
+            str(profile.config_path),
             "--auth",
-            self.profile.auth_provider,
+            profile.auth_provider,
             "--oauth-config",
-            str(self.profile.oauth_config_path),
+            str(profile.oauth_config_path),
             "--session",
             name,
             "--endpoint",
@@ -626,7 +931,7 @@ class BetterColabClient:
             generation,
         ]
         try:
-            process = subprocess.Popen(
+            process = subprocess.Popen(  # noqa: S603
                 command,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -639,12 +944,15 @@ class BetterColabClient:
         log_path.chmod(0o600)
         return process.pid
 
+    def _spawn_keep_alive(self, name: str, endpoint: str, generation: str) -> int:
+        return self._spawn_keep_alive_process(
+            self.paths, self.profile, name, endpoint, generation
+        )
+
     @staticmethod
     def _terminate_keep_alive(pid: int) -> None:
-        try:
+        with contextlib.suppress(ProcessLookupError):
             os.kill(pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
 
     def session_probe(
         self,
@@ -813,7 +1121,10 @@ class BetterColabClient:
         execution_timeout: float | None = None,
         detach: bool = False,
         wait_timeout: float | None = None,
-    ) -> ExecutionResult | ExecutionWaitResult:
+        secret_names: list[str] | None = None,
+        secrets_file: str | os.PathLike[str] | None = None,
+        dry_run: bool = False,
+    ) -> Any:
         if detach and wait_timeout is not None:
             raise api_error(
                 "CONFLICTING_FLAGS",
@@ -835,7 +1146,8 @@ class BetterColabClient:
                 ) from error
         else:
             source_text = source
-        digest = hashlib.sha256(source_text.encode("utf-8")).hexdigest()
+        source_bytes = source_text.encode("utf-8")
+        digest = hashlib.sha256(source_bytes).hexdigest()
         if expected_source_sha256 is not None:
             expected = expected_source_sha256.removeprefix("sha256:").lower()
             if expected != digest:
@@ -850,16 +1162,56 @@ class BetterColabClient:
                         "actual": f"sha256:{digest}",
                     },
                 )
+        validated_secret_names: list[str] = []
+        loaded_secrets: dict[str, str] | None = None
+        if secret_names:
+            from better_colab.secrets import (
+                load_named_secrets,
+                validate_secret_names,
+            )
+
+            validated_secret_names = validate_secret_names(secret_names)
+            if not dry_run:
+                loaded_secrets = load_named_secrets(
+                    validated_secret_names,
+                    secrets_file=Path(secrets_file) if secrets_file is not None else None,
+                )
+
+        if dry_run:
+            from better_colab.cost_guards import ExecutionStartDryRunResult
+
+            warnings: list[str] = []
+            if self._passive_session_record(session) is None:
+                warnings.append(
+                    f"Session '{session}' not observed in passive local controller state"
+                )
+            return ExecutionStartDryRunResult(
+                dry_run=True,
+                session=session,
+                would_queue=True,
+                source_sha256=f"sha256:{digest}",
+                source_bytes=len(source_bytes),
+                idempotency_key=idempotency_key,
+                existing_execution_id=None,
+                idempotency_conflict=False,
+                secrets_requested=validated_secret_names,
+                warnings=warnings,
+            )
+
         controller = ControllerClient(paths=self.paths)
-        queued = controller.start_execution(
-            profile=self.profile,
-            execution_id=str(uuid.uuid4()),
-            session=session,
-            source=source_text,
-            provenance=provenance,
-            idempotency_key=idempotency_key,
-            execution_timeout=execution_timeout,
-        )
+        start_kwargs: dict[str, Any] = {
+            "profile": self.profile,
+            "execution_id": str(uuid.uuid4()),
+            "session": session,
+            "source": source_text,
+            "provenance": provenance,
+            "idempotency_key": idempotency_key,
+            "execution_timeout": execution_timeout,
+        }
+        if validated_secret_names and loaded_secrets:
+            start_kwargs["secret_names"] = validated_secret_names
+            start_kwargs["secrets"] = loaded_secrets
+        queued = controller.start_execution(**start_kwargs)
         result = ExecutionResult.model_validate(queued)
         if detach:
             return result
@@ -1212,6 +1564,8 @@ class BetterColabClient:
         concurrency: int = 1,
         compress: bool = False,
         progress: Callable[[Any], None] | None = None,
+        include_ignored: bool = False,
+        ignore_patterns: list[str] | None = None,
     ) -> FileTransferResult:
         self._validate_transfer_options(
             retries=retries,
@@ -1237,6 +1591,8 @@ class BetterColabClient:
                 timeout=timeout,
                 chunk_mb=chunk_mb,
                 progress=progress,
+                include_ignored=include_ignored,
+                ignore_patterns=ignore_patterns,
             )
         with self._file_service_context(
             session,
@@ -1252,6 +1608,10 @@ class BetterColabClient:
                 kwargs["concurrency"] = concurrency
             if progress is not None:
                 kwargs["progress"] = progress
+            if include_ignored:
+                kwargs["include_ignored"] = True
+            if ignore_patterns is not None:
+                kwargs["ignore_patterns"] = ignore_patterns
             return service.upload(local_path, remote_path, **kwargs)
 
     def _file_upload_compressed(
@@ -1265,8 +1625,14 @@ class BetterColabClient:
         timeout: float | None = None,
         chunk_mb: int | None = None,
         progress: Callable[[Any], None] | None = None,
+        include_ignored: bool = False,
+        ignore_patterns: list[str] | None = None,
     ) -> FileTransferResult:
-        from better_colab.files import normalize_remote_path
+        from better_colab.files import (
+            DEFAULT_UPLOAD_IGNORE_PATTERNS,
+            _matches_ignore_pattern,
+            normalize_remote_path,
+        )
 
         local = Path(local_path)
         normalized = normalize_remote_path(remote_path)
@@ -1304,11 +1670,21 @@ class BetterColabClient:
                 suggested_action="check_local_path",
             )
 
+        effective_ignores: tuple[str, ...] = (
+            ()
+            if include_ignored and not ignore_patterns
+            else (
+                tuple(ignore_patterns)
+                if include_ignored and ignore_patterns
+                else (
+                    tuple(DEFAULT_UPLOAD_IGNORE_PATTERNS) + tuple(ignore_patterns or ())
+                )
+            )
+        )
         file_count = 0
         dir_count = 0
-        tmp_handle = tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False)
-        tmp_path = Path(tmp_handle.name)
-        tmp_handle.close()
+        with tempfile.NamedTemporaryFile(suffix=".tar.gz", delete=False) as tmp_handle:
+            tmp_path = Path(tmp_handle.name)
         try:
             with tarfile.open(tmp_path, "w:gz", compresslevel=6) as tar:
                 if is_dir:
@@ -1318,8 +1694,14 @@ class BetterColabClient:
                         current = Path(current_root)
                         dirnames.sort()
                         filenames.sort()
+                        kept_dirs: list[str] = []
                         for dirname in dirnames:
                             candidate = current / dirname
+                            rel = candidate.relative_to(local).as_posix()
+                            if effective_ignores and _matches_ignore_pattern(
+                                rel, dirname, effective_ignores
+                            ):
+                                continue
                             if candidate.is_symlink():
                                 raise api_error(
                                     "UNSAFE_LOCAL_SYMLINK",
@@ -1328,11 +1710,17 @@ class BetterColabClient:
                                     retryable=False,
                                     suggested_action="remove_symlinks_from_upload_tree",
                                 )
-                            rel = candidate.relative_to(local).as_posix()
+                            kept_dirs.append(dirname)
                             tar.add(candidate, arcname=rel, recursive=False)
                             dir_count += 1
+                        dirnames[:] = kept_dirs
                         for filename in filenames:
                             candidate = current / filename
+                            rel = candidate.relative_to(local).as_posix()
+                            if effective_ignores and _matches_ignore_pattern(
+                                rel, filename, effective_ignores
+                            ):
+                                continue
                             if candidate.is_symlink():
                                 raise api_error(
                                     "UNSAFE_LOCAL_SYMLINK",
@@ -1341,7 +1729,6 @@ class BetterColabClient:
                                     retryable=False,
                                     suggested_action="remove_symlinks_from_upload_tree",
                                 )
-                            rel = candidate.relative_to(local).as_posix()
                             tar.add(candidate, arcname=rel, recursive=False)
                             file_count += 1
                 else:
@@ -1455,6 +1842,7 @@ class BetterColabClient:
         timeout: float | None = None,
         skip_existing: bool = False,
         progress: Callable[[Any], None] | None = None,
+        min_free_mb: int | None = None,
     ) -> FileTransferResult:
         self._validate_transfer_options(retries=retries, timeout=timeout)
         with self._file_service_context(
@@ -1468,6 +1856,8 @@ class BetterColabClient:
                 kwargs["skip_existing"] = True
             if progress is not None:
                 kwargs["progress"] = progress
+            if min_free_mb is not None:
+                kwargs["min_free_mb"] = min_free_mb
             return service.download(remote_path, local_path, **kwargs)
 
     def file_rm(

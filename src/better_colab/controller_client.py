@@ -202,7 +202,7 @@ class ControllerClient:
             str(self.paths.runtime_dir),
         ]
         try:
-            process = subprocess.Popen(
+            process = subprocess.Popen(  # noqa: S603
                 command,
                 stdin=subprocess.DEVNULL,
                 stdout=log,
@@ -241,13 +241,14 @@ class ControllerClient:
 
     @staticmethod
     def _profile_params(profile: ProfileSpec) -> dict[str, Any]:
-        return {
-            "profile": {
-                "config_path": str(profile.config_path),
-                "auth_provider": profile.auth_provider,
-                "oauth_config_path": str(profile.oauth_config_path),
-            }
+        payload: dict[str, Any] = {
+            "config_path": str(profile.config_path),
+            "auth_provider": profile.auth_provider,
+            "oauth_config_path": str(profile.oauth_config_path),
         }
+        if profile.token_path is not None:
+            payload["token_path"] = str(profile.token_path)
+        return {"profile": payload}
 
     def ensure_profile(self, profile: ProfileSpec) -> dict[str, Any]:
         self.ensure_running()
@@ -335,6 +336,8 @@ class ControllerClient:
         provenance: dict[str, Any],
         idempotency_key: str | None,
         execution_timeout: float | None,
+        secret_names: list[str] | None = None,
+        secrets: dict[str, str] | None = None,
     ) -> dict[str, Any]:
         self.ensure_running()
         params = self._profile_params(profile)
@@ -348,6 +351,10 @@ class ControllerClient:
                 "execution_timeout": execution_timeout,
             }
         )
+        if secret_names:
+            params["secret_names"] = list(secret_names)
+        if secrets:
+            params["secrets"] = dict(secrets)
         return self.request("execution.start", params)
 
     def start_batch(

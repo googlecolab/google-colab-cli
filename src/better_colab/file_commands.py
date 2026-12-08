@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import typer
-from typing_extensions import Annotated
+from typing import Annotated
 
 from better_colab.commands import _emit_json_operation
 from better_colab.durable_commands import _client_from_cli_state
@@ -76,7 +76,7 @@ def _format_operation(output_format: str, operation, render) -> None:
             if parts:
                 message = f"{message} ({', '.join(parts)})"
         typer.echo(message, err=True)
-        raise typer.Exit(code=int(error.exit_code))
+        raise typer.Exit(code=int(error.exit_code)) from error
     render(result)
 
 
@@ -115,11 +115,11 @@ def _render_rm(result: FileDeleteResult) -> None:
 def ls_command(
     path: Annotated[str, typer.Argument(help="Remote path to list")] = "content",
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--session", "-s", help="Existing durable session name"),
     ] = None,
     cursor: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--cursor", help="Opaque collection cursor"),
     ] = None,
     limit: Annotated[
@@ -144,7 +144,7 @@ def ls_command(
 def stat_command(
     path: Annotated[str, typer.Argument(help="Remote path to inspect")],
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--session", "-s", help="Existing durable session name"),
     ] = None,
     output_format: Annotated[
@@ -165,7 +165,7 @@ def stat_command(
 def mkdir_command(
     path: Annotated[str, typer.Argument(help="Remote directory path to create")],
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--session", "-s", help="Existing durable session name"),
     ] = None,
     output_format: Annotated[
@@ -187,7 +187,7 @@ def upload_command(
     local_path: Annotated[Path, typer.Argument(help="Local file or directory")],
     remote_path: Annotated[str, typer.Argument(help="Remote destination path")],
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--session", "-s", help="Existing durable session name"),
     ] = None,
     recursive: Annotated[
@@ -195,15 +195,15 @@ def upload_command(
         typer.Option("--recursive", help="Recursively upload a local directory"),
     ] = False,
     retries: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--retries", help="Transient retry attempts per chunk/request"),
     ] = None,
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="HTTP read timeout in seconds"),
     ] = None,
     chunk_mb: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--chunk-mb", help="Upload chunk size in MiB (1-64)"),
     ] = None,
     skip_existing: Annotated[
@@ -227,6 +227,20 @@ def upload_command(
         bool,
         typer.Option("--progress", help="Print transfer progress to stderr"),
     ] = False,
+    include_ignored: Annotated[
+        bool,
+        typer.Option(
+            "--include-ignored",
+            help="Include default-ignored paths (.git, .env, *.pem, *.key, caches) during recursive upload",
+        ),
+    ] = False,
+    ignore: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--ignore",
+            help="Additional glob pattern to skip during recursive upload (repeatable)",
+        ),
+    ] = None,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -251,6 +265,10 @@ def upload_command(
                 kwargs["compress"] = True
             if progress:
                 kwargs["progress"] = _stderr_progress
+            if include_ignored:
+                kwargs["include_ignored"] = True
+            if ignore:
+                kwargs["ignore_patterns"] = ignore
             return client.file_upload(session, local_path, remote_path, **kwargs)
 
     _format_operation(output_format, operation, _render_transfer)
@@ -261,7 +279,7 @@ def download_command(
     remote_path: Annotated[str, typer.Argument(help="Remote file or directory")],
     local_path: Annotated[Path, typer.Argument(help="Local destination path")],
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--session", "-s", help="Existing durable session name"),
     ] = None,
     recursive: Annotated[
@@ -269,18 +287,18 @@ def download_command(
         typer.Option("--recursive", help="Recursively download a remote directory"),
     ] = False,
     expected_sha256: Annotated[
-        Optional[str],
+        str | None,
         typer.Option(
             "--expected-sha256",
             help="Verify single-file SHA-256 before committing",
         ),
     ] = None,
     retries: Annotated[
-        Optional[int],
+        int | None,
         typer.Option("--retries", help="Transient retry attempts per request"),
     ] = None,
     timeout: Annotated[
-        Optional[float],
+        float | None,
         typer.Option("--timeout", help="HTTP read timeout in seconds"),
     ] = None,
     skip_existing: Annotated[
@@ -294,6 +312,13 @@ def download_command(
         bool,
         typer.Option("--progress", help="Print transfer progress to stderr"),
     ] = False,
+    min_free_mb: Annotated[
+        int | None,
+        typer.Option(
+            "--min-free-mb",
+            help="Minimum free local disk space in MiB required after download (default 512; 0 disables)",
+        ),
+    ] = None,
     output_format: Annotated[
         str,
         typer.Option("--format", help="Output format: text or json"),
@@ -315,6 +340,8 @@ def download_command(
                 kwargs["skip_existing"] = True
             if progress:
                 kwargs["progress"] = _stderr_progress
+            if min_free_mb is not None:
+                kwargs["min_free_mb"] = min_free_mb
             return client.file_download(session, remote_path, local_path, **kwargs)
 
     _format_operation(output_format, operation, _render_transfer)
@@ -324,7 +351,7 @@ def download_command(
 def rm_command(
     path: Annotated[str, typer.Argument(help="Remote path to remove")],
     session: Annotated[
-        Optional[str],
+        str | None,
         typer.Option("--session", "-s", help="Existing durable session name"),
     ] = None,
     recursive: Annotated[
