@@ -52,7 +52,9 @@ function Clear-TestEnvironment {
         "COLAB_WIN_FAKE_UTF16",
         "COLAB_WIN_FAKE_WSL_ROOT",
         "COLAB_WIN_FAKE_READ_STDIN",
-        "COLAB_WIN_FAKE_UNINSTALL_EXIT"
+        "COLAB_WIN_FAKE_UNINSTALL_EXIT",
+        "COLAB_WIN_PYTHON",
+        "COLAB_WIN_PACKAGE_SPEC"
     )
     foreach ($name in $names) {
         Remove-Item -LiteralPath ("Env:" + $name) -ErrorAction SilentlyContinue
@@ -90,7 +92,7 @@ function Assert-Equal {
         $Actual,
         [string]$Message = ""
     )
-    if ($Expected -ne $Actual) {
+    if ($Expected -cne $Actual) {
         throw ("Expected '" + $Expected + "' but got '" + $Actual + "'. " + $Message)
     }
 }
@@ -136,7 +138,7 @@ function Assert-SequenceEqual {
         throw ("Expected " + $Expected.Count + " items but got " + $Actual.Count + ". Expected: " + ($Expected -join ", ") + " Actual: " + ($Actual -join ", ") + ". " + $Message)
     }
     for ($index = 0; $index -lt $Expected.Count; $index++) {
-        if ($Expected[$index] -ne $Actual[$index]) {
+        if ($Expected[$index] -cne $Actual[$index]) {
             throw ("Item " + $index + " differs. Expected '" + $Expected[$index] + "' but got '" + $Actual[$index] + "'. " + $Message)
         }
     }

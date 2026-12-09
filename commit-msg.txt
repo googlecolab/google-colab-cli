@@ -1,0 +1,10 @@
+fix(windows): address second review findings
+
+Restore native invocation for safe arguments so CLI output still flows to
+PowerShell pipelines, while keeping the explicit argv path whenever stdin is
+forwarded or an argument cannot survive native passing. Preserve empty
+argument elements through the whole forwarding chain, ignore WSL 1
+distributions in fallback selection, broadcast WM_SETTINGCHANGE after user
+PATH changes, and treat unreadable settings and locked integration files as
+failures. Run WSL setup before publishing the launcher and unblock only the
+files the installer copied.

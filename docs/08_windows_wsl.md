@@ -2,6 +2,7 @@
 log:
 2026-12-09: Initial design and implementation of the Windows WSL 2 integration (`windows/`). Adds a PowerShell bootstrapper that runs the published `google-colab-cli` package inside an existing WSL 2 distribution, with distribution detection and explicit selection, isolated `uv`/Python install under `$XDG_DATA_HOME/colab-cli-win`, Windows→WSL path translation, stdio/exit-code forwarding, `--windows install|update|doctor|distro|uninstall` lifecycle commands, and PowerShell plus shell test suites.
 2026-12-09: Address review findings. Invoke WSL with `--exec` so arguments are not shell-expanded, forward PowerShell pipeline input and redirected stdin to the CLI, launch the live process with an explicit argv serializer for Windows PowerShell 5.1, preserve expandable user PATH entries and their registry value kind, keep uninstall retryable when WSL cleanup fails and delete only integration-owned files, make a saved distribution selection outrank `COLAB_WSL_DISTRO`, pass `install.ps1 -Distro` through to the installer, and keep `uv` tool/Python links inside the integration directory.
+2026-12-09: Second review pass. Prefer the native call operator when PowerShell passes arguments unchanged so CLI output still flows to pipelines, falling back to the argv serializer when stdin is forwarded or an argument is unsafe; broadcast `WM_SETTINGCHANGE` after PATH edits; report unreadable settings, a failed CLI probe, and locked Windows files as failures; publish the launcher only after WSL setup succeeds; unblock only the files setup copied; ignore WSL 1 distributions in fallback selection; keep empty argument values; and scope uninstall docs to the WSL directory that is removed in full.
 ---
 
 # Design: Windows Integration via WSL 2
@@ -114,11 +115,15 @@ wsl.exe -d <distro> --cd <windows cwd> --exec bash <script> run <translated args
   and tells the user to run `colab --windows install`.
 
 Arguments are passed as an array to `wsl.exe`, not re-quoted into a shell
-string. The live process is started with an explicit argv serializer so that
-PowerShell 5.1 does not apply its legacy native argument quoting; embedded
-quotes, spaces, Unicode, `$`, and trailing backslashes survive. Console handles
-are inherited unless PowerShell pipeline input or redirected stdin must be
-forwarded, in which case stdin is connected to the child and closed at EOF.
+string. When no stdin is being forwarded and every argument is safe to pass
+through unchanged (no embedded quotes, trailing backslashes, or empty
+elements), the launcher uses the native call operator, so the CLI's output
+still flows to PowerShell pipelines such as `colab version | Select-String`.
+Otherwise it starts `wsl.exe` with an explicit argv serializer so Windows
+PowerShell 5.1 preserves embedded quotes, spaces, Unicode, `$`, and trailing
+backslashes. Console handles are inherited unless PowerShell pipeline input or
+redirected stdin must be forwarded, in which case stdin is connected to the
+child as raw UTF-8 and closed at EOF.
 
 
 ## Path translation
@@ -169,22 +174,31 @@ colab --windows help
 - `install` is idempotent. It reuses an installed CLI, reports its version, and
   points at `update`; otherwise it bootstraps `uv`, Python 3.12, and the package.
   The `uv` bootstrap sets `UV_NO_MODIFY_PATH=1`, so no shell profile is edited.
-  A failed install leaves no marker and can be retried.
+  A failed WSL setup exits before the Windows launcher is published, so it can be retried.
+  Install/update verify that `colab version` succeeds before reporting success.
 - `update` force-reinstalls the package in the same environment and reports the
-  previous and new versions.
+  previous and new versions. Use it to repair an environment whose `version`
+  command fails.
 - `doctor` checks, on the Windows side, PowerShell, `wsl.exe`, distributions,
   selection, the integration directory, and user PATH; on the WSL side it checks
   the WSL 2 kernel, the environment root, `uv`, Python, the CLI, and the keyring
   backend. Required failures exit non-zero; keyring problems are warnings.
 - `uninstall` removes the integration-owned Windows files, its PATH entry, and
-  the WSL environment. It refuses unexpected roots (empty/root data directory),
-  never deletes a distribution, and leaves `~/.config/colab-cli` credentials and
-  session state untouched. It only deletes files it created and leaves a shared
-  directory in place. If WSL cleanup fails or exits non-zero, uninstall returns
-  failure and keeps the Windows launcher and saved selection so it can be
-  retried; `--windows-only` removes just the Windows side explicitly. The user
-  PATH is read from the raw registry value and written back with its original
-  value kind, so expandable entries such as `%TOOLS_HOME%\bin` stay expandable.
+  the integration-owned WSL environment. The WSL environment directory
+  `~/.local/share/colab-cli-win` is deleted in full, including any files you
+  placed inside it, so back up anything you keep there first. On the Windows
+  side it only deletes files it created and leaves a shared directory in place.
+  It refuses unexpected roots (empty/root data directory), never deletes a
+  distribution, and leaves `~/.config/colab-cli` credentials and session state
+  untouched. Uninstall targets the currently selected distribution; run it once
+  per distribution if you installed the environment in more than one. If WSL
+  cleanup fails or exits non-zero, uninstall returns failure and keeps the
+  Windows launcher and saved selection so it can be retried; `--windows-only`
+  removes just the Windows side explicitly. A locked integration file also
+  makes uninstall return failure and name the file. The user PATH is read from
+  the raw registry value and written back with its original value kind, so
+  expandable entries such as `%TOOLS_HOME%\bin` stay expandable, and Windows is
+  notified of the change so new shells see the updated PATH.
 
 ## Environment variables
 
@@ -206,8 +220,9 @@ colab --windows help
   output decoding, path translation and caching, argument translation,
   `--exec` invocation construction, distro parsing/selection (including saved
   selection precedence), settings, shim install, lifecycle actions, doctor,
-  command forwarding, pipeline and redirected stdin, exit codes, user PATH
-  updates, uninstall retry/safety, and the `colab.cmd` wrapper.
+  command forwarding, pipeline output and stdin, exit codes, user PATH
+  updates, environment-change notification, uninstall retry/safety, and the
+  `colab.cmd` wrapper.
 - WSL is mocked with `fake-wsl.ps1`/`fake-wsl.cmd`, so Windows CI needs no real
   distribution. A real-WSL check covers the argument case the fake cannot:
   `price$USD` reaches the helper unchanged.

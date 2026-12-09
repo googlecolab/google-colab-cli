@@ -82,21 +82,28 @@ Describe "Environment lifecycle actions" {
 
     It "passes the Python and package overrides to the WSL installer" {
         $fake = New-FakeWsl
-        $env:COLAB_WIN_HOME = New-TestDirectory
-        $env:COLAB_WIN_PYTHON = "3.13"
-        $env:COLAB_WIN_PACKAGE_SPEC = "google-colab-cli==0.8.1"
-        Assert-Equal 0 (Invoke-TestWindowsCommand @("install"))
-        $calls = @(Get-FakeCalls $fake.LogPath)
-        $installCall = $null
-        foreach ($call in $calls) {
-            if ($call -contains "install") {
-                $installCall = $call
+        $previousPython = $env:COLAB_WIN_PYTHON
+        $previousSpec = $env:COLAB_WIN_PACKAGE_SPEC
+        try {
+            $env:COLAB_WIN_HOME = New-TestDirectory
+            $env:COLAB_WIN_PYTHON = "3.13"
+            $env:COLAB_WIN_PACKAGE_SPEC = "google-colab-cli==0.8.1"
+            Assert-Equal 0 (Invoke-TestWindowsCommand @("install"))
+            $calls = @(Get-FakeCalls $fake.LogPath)
+            $installCall = $null
+            foreach ($call in $calls) {
+                if ($call -contains "install") {
+                    $installCall = $call
+                }
             }
+            Assert-True ($null -ne $installCall)
+            Assert-True ($installCall -contains "COLAB_WIN_PYTHON=3.13")
+            Assert-True ($installCall -contains "COLAB_WIN_PACKAGE_SPEC=google-colab-cli==0.8.1")
+            Assert-True ($installCall -contains "env")
+        } finally {
+            $env:COLAB_WIN_PYTHON = $previousPython
+            $env:COLAB_WIN_PACKAGE_SPEC = $previousSpec
         }
-        Assert-True ($null -ne $installCall)
-        Assert-True ($installCall -contains "COLAB_WIN_PYTHON=3.13")
-        Assert-True ($installCall -contains "COLAB_WIN_PACKAGE_SPEC=google-colab-cli==0.8.1")
-        Assert-True ($installCall -contains "env")
     }
 
     It "uses an explicit distribution even when COLAB_WSL_DISTRO differs" {
@@ -194,6 +201,23 @@ Describe "Uninstallation" {
         Assert-False (Test-Path -LiteralPath (Join-Path $installed "colab.cmd"))
         Assert-True (Test-Path -LiteralPath $installed)
     }
+
+    It "fails when an integration-owned file cannot be removed" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $source = Split-Path -Parent $PSScriptRoot
+        $installed = Install-ColabShim -SourceDirectory $source -NoPath
+        $locked = Join-Path $installed "colab.cmd"
+        $stream = [System.IO.File]::Open($locked, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+        try {
+            $code = 0
+            Uninstall-ColabIntegration -SkipWsl -ExitCode ([ref]$code) | Out-Null
+            Assert-Equal 1 $code
+            Assert-True (Test-Path -LiteralPath $locked)
+        } finally {
+            $stream.Dispose()
+        }
+    }
 }
 
 Describe "Doctor" {
@@ -225,6 +249,16 @@ Describe "Doctor" {
         $env:COLAB_WIN_HOME = New-TestDirectory
         $output = (& { Get-ColabDoctor }) 6>&1 | Out-String
         Assert-Match -Pattern "\[fail\] WSL distributions" -Text $output
+    }
+
+    It "reports an unreadable settings file as a failure" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $source = Split-Path -Parent $PSScriptRoot
+        $null = Install-ColabShim -SourceDirectory $source -NoPath
+        Set-Content -LiteralPath (Join-Path $env:COLAB_WIN_HOME "settings.json") -Value "{ not json"
+        $code = & { Get-ColabDoctor } 6>&1
+        Assert-True ($code -contains 1)
     }
 }
 
@@ -284,6 +318,23 @@ Describe "Command forwarding" {
         $lines = @(Read-Utf8Lines $env:COLAB_WIN_FAKE_RUN_ARG_LOG)
         $forwarded = ConvertFrom-FakeJsonArray $lines[$lines.Count - 1]
         Assert-SequenceEqual @('exec', 'a"b', 'price$USD', 'C:\path with space\') $forwarded
+    }
+
+    It "forwards a bare command with no arguments" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $code = Invoke-TestEntry -Arguments @()
+        Assert-Equal 0 $code
+        $calls = @(Get-FakeCalls $fake.LogPath)
+        Assert-True ($calls.Count -gt 0)
+    }
+
+    It "returns CLI output to a PowerShell pipeline consumer" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $env:COLAB_WIN_FAKE_RUN_STDOUT = "colab 9.9.9`n"
+        $output = Invoke-ColabEntry -Arguments @("version") -WorkingDirectory "C:\work"
+        Assert-Match -Pattern "colab 9\.9\.9" -Text ($output | Out-String)
     }
 
     It "translates exec file paths with spaces and Unicode" {

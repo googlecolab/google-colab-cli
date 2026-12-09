@@ -170,6 +170,8 @@ function ConvertFrom-WslOutputBytes {
 function Invoke-WslCapture {
     param(
         [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
         [string[]]$Arguments
     )
     $executable = Get-WslExecutable
@@ -354,7 +356,7 @@ function Resolve-ColabDistro {
         if ($null -ne $inventory.Default -and (Test-DistroUsableForColab $inventory.Default.Name)) {
             $candidate = $inventory.Default
         } else {
-            $usable = @($inventory.Distros | Where-Object { Test-DistroUsableForColab $_.Name })
+            $usable = @($inventory.Distros | Where-Object { (Test-DistroUsableForColab $_.Name) -and ($null -eq $_.Version -or $_.Version -eq 2) })
             if ($usable.Count -eq 1) {
                 $candidate = $usable[0]
             }
@@ -425,6 +427,7 @@ function Resolve-WindowsPathToLinux {
 function ConvertTo-WslPath {
     param(
         [Parameter(Mandatory = $true)]
+        [AllowEmptyString()]
         [string]$Path,
         [Parameter(Mandatory = $true)]
         [string]$Distro,
@@ -480,6 +483,7 @@ function Convert-ColabArguments {
     param(
         [Parameter(Mandatory = $true)]
         [AllowEmptyCollection()]
+        [AllowEmptyString()]
         [string[]]$Arguments,
         [Parameter(Mandatory = $true)]
         [string]$WorkingDirectory,
@@ -621,6 +625,7 @@ function New-ColabInvocationArguments {
         [string]$ScriptLinuxPath,
         [Parameter(Mandatory = $true)]
         [AllowEmptyCollection()]
+        [AllowEmptyString()]
         [string[]]$Arguments
     )
     return @("-d", $Distro, "--cd", $WorkingDirectory, "--exec", "bash", $ScriptLinuxPath, "run") + $Arguments
@@ -651,9 +656,32 @@ function New-ColabActionArguments {
     return $arguments
 }
 
+function Test-NativeInvocationSafe {
+    param(
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
+        [string[]]$Arguments
+    )
+    foreach ($argument in $Arguments) {
+        if ([string]::IsNullOrEmpty($argument)) {
+            return $false
+        }
+        if ($argument.Contains('"')) {
+            return $false
+        }
+        if ($argument.EndsWith('\')) {
+            return $false
+        }
+    }
+    return $true
+}
+
 function Invoke-WslNative {
     param(
         [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [AllowEmptyString()]
         [string[]]$Arguments,
         [AllowNull()]
         [string]$StandardInputText,
@@ -663,38 +691,50 @@ function Invoke-WslNative {
     if (-not (Get-Command -Name $executable -ErrorAction SilentlyContinue)) {
         throw "Executable '$executable' was not found. Install WSL 2 and a Linux distribution, then run this command again."
     }
-    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $startInfo.FileName = $executable
-    $startInfo.Arguments = Join-NativeArguments $Arguments
-    $startInfo.UseShellExecute = $false
-    if ($ForwardStandardInput) {
-        $startInfo.RedirectStandardInput = $true
-    }
     $previousPreference = $ErrorActionPreference
     $ErrorActionPreference = "Continue"
-    $process = $null
     try {
-        $process = [System.Diagnostics.Process]::Start($startInfo)
-        if ($ForwardStandardInput) {
-            if (-not [string]::IsNullOrEmpty($StandardInputText)) {
-                $bytes = [System.Text.Encoding]::UTF8.GetBytes($StandardInputText)
-                $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
-                $process.StandardInput.BaseStream.Flush()
+        if ((-not $ForwardStandardInput) -and (Test-NativeInvocationSafe -Arguments $Arguments)) {
+            & $executable @Arguments
+            $exitCode = $global:LASTEXITCODE
+            if ($null -eq $exitCode) {
+                $exitCode = 0
             }
-            $process.StandardInput.Close()
+            $script:LastExitCode = [int]$exitCode
+            return
         }
-        $process.WaitForExit()
-        $exitCode = $process.ExitCode
+        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+        $startInfo.FileName = $executable
+        $startInfo.Arguments = Join-NativeArguments $Arguments
+        $startInfo.UseShellExecute = $false
+        if ($ForwardStandardInput) {
+            $startInfo.RedirectStandardInput = $true
+        }
+        $process = $null
+        try {
+            $process = [System.Diagnostics.Process]::Start($startInfo)
+            if ($ForwardStandardInput) {
+                if (-not [string]::IsNullOrEmpty($StandardInputText)) {
+                    $bytes = [System.Text.Encoding]::UTF8.GetBytes($StandardInputText)
+                    $process.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
+                    $process.StandardInput.BaseStream.Flush()
+                }
+                $process.StandardInput.Close()
+            }
+            $process.WaitForExit()
+            $exitCode = $process.ExitCode
+        } finally {
+            if ($null -ne $process) {
+                $process.Dispose()
+            }
+        }
+        if ($null -eq $exitCode) {
+            $exitCode = 0
+        }
+        $script:LastExitCode = [int]$exitCode
     } finally {
-        if ($null -ne $process) {
-            $process.Dispose()
-        }
         $ErrorActionPreference = $previousPreference
     }
-    if ($null -eq $exitCode) {
-        $exitCode = 0
-    }
-    $script:LastExitCode = [int]$exitCode
 }
 
 function Invoke-ColabAction {
@@ -719,6 +759,7 @@ function Invoke-ColabAction {
 function Invoke-ColabEntry {
     param(
         [AllowEmptyCollection()]
+        [AllowEmptyString()]
         [string[]]$Arguments = @(),
         [string]$WorkingDirectory = (Get-Location).Path,
         [AllowNull()]
@@ -746,7 +787,7 @@ function Invoke-ColabEntry {
         param([string]$Path)
         ConvertTo-WslPath -Path $Path -Distro $selected.Name -WorkingDirectory $WorkingDirectory
     }
-    $converted = Convert-ColabArguments -Arguments $Arguments -WorkingDirectory $WorkingDirectory -PathConverter $pathConverter
+    $converted = @(Convert-ColabArguments -Arguments $Arguments -WorkingDirectory $WorkingDirectory -PathConverter $pathConverter)
     $scriptLinuxPath = Get-ColabWslScriptLinuxPath -Distro $selected.Name
     $invocation = New-ColabInvocationArguments -Distro $selected.Name -WorkingDirectory $WorkingDirectory -ScriptLinuxPath $scriptLinuxPath -Arguments $converted
     if ($null -ne $PipelineInput -and $PipelineInput.Count -gt 0) {
@@ -872,6 +913,17 @@ function Get-UserPathEntries {
     return @($entry.Value -split ";" | Where-Object { $_.Length -gt 0 })
 }
 
+function Send-EnvironmentChangeNotification {
+    if (-not ("ColabWin.NativeMethods" -as [type])) {
+        Add-Type -Namespace ColabWin -Name NativeMethods -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Auto)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr hWnd, uint Msg, System.UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out System.UIntPtr lpdwResult);
+'@
+    }
+    $result = [System.UIntPtr]::Zero
+    $null = [ColabWin.NativeMethods]::SendMessageTimeout([System.IntPtr]0xffff, 0x001A, [System.UIntPtr]::Zero, "Environment", 0x0002, 5000, [ref]$result)
+}
+
 function Add-ColabToUserPath {
     param(
         [Parameter(Mandatory = $true)]
@@ -894,6 +946,10 @@ function Add-ColabToUserPath {
         $kind = $current.Kind
     }
     Set-UserPathRegistryValue -Value $newValue -Kind $kind
+    try {
+        Send-EnvironmentChangeNotification
+    } catch {
+    }
     return $true
 }
 
@@ -911,6 +967,10 @@ function Remove-ColabFromUserPath {
         return $false
     }
     Set-UserPathRegistryValue -Value $newValue -Kind $current.Kind
+    try {
+        Send-EnvironmentChangeNotification
+    } catch {
+    }
     return $true
 }
 
@@ -926,12 +986,15 @@ function Install-ColabShim {
         if (-not (Test-Path -LiteralPath $destination)) {
             New-Item -ItemType Directory -Path $destination -Force | Out-Null
         }
+        $installedFiles = @()
         foreach ($file in $files) {
             $source = Join-Path $SourceDirectory $file
             if (-not (Test-Path -LiteralPath $source)) {
                 throw "The integration file '$source' is missing. Download the complete windows directory."
             }
-            Copy-Item -LiteralPath $source -Destination (Join-Path $destination $file) -Force
+            $target = Join-Path $destination $file
+            Copy-Item -LiteralPath $source -Destination $target -Force
+            $installedFiles += $target
         }
         $wslSource = Join-Path (Join-Path $SourceDirectory "wsl") $script:WslScriptName
         if (-not (Test-Path -LiteralPath $wslSource)) {
@@ -941,12 +1004,18 @@ function Install-ColabShim {
         if (-not (Test-Path -LiteralPath $wslDestination)) {
             New-Item -ItemType Directory -Path $wslDestination -Force | Out-Null
         }
-        Copy-Item -LiteralPath $wslSource -Destination (Join-Path $wslDestination $script:WslScriptName) -Force
+        $wslTarget = Join-Path $wslDestination $script:WslScriptName
+        Copy-Item -LiteralPath $wslSource -Destination $wslTarget -Force
+        $installedFiles += $wslTarget
         $readmeSource = Join-Path $SourceDirectory "README.md"
         if (Test-Path -LiteralPath $readmeSource) {
-            Copy-Item -LiteralPath $readmeSource -Destination (Join-Path $destination "README.md") -Force
+            $readmeTarget = Join-Path $destination "README.md"
+            Copy-Item -LiteralPath $readmeSource -Destination $readmeTarget -Force
+            $installedFiles += $readmeTarget
         }
-        Get-ChildItem -LiteralPath $destination -Recurse -File | Unblock-File -ErrorAction SilentlyContinue
+        foreach ($installedFile in $installedFiles) {
+            Unblock-File -LiteralPath $installedFile -ErrorAction SilentlyContinue
+        }
     }
     if (-not $NoPath) {
         Add-ColabToUserPath -Directory $destination | Out-Null
@@ -1054,6 +1123,12 @@ function Get-ColabDoctor {
     }
     $availableNames = @($inventory.Distros | ForEach-Object { $_.Name }) -join ", "
     Write-Host ("[ok] WSL distributions: {0}" -f $availableNames)
+    try {
+        $null = Get-ColabSettings
+    } catch {
+        Write-Host ("[fail] Settings: {0}" -f $_.Exception.Message)
+        $failures++
+    }
     $selected = $null
     try {
         $selected = Resolve-ColabDistro -ForDoctor
@@ -1126,21 +1201,32 @@ function Remove-ColabWindowsFiles {
         "settings.json",
         (Join-Path "wsl" $script:WslScriptName)
     )
+    $failed = @()
     foreach ($relative in $owned) {
         $file = Join-Path $HomePath $relative
         if (Test-Path -LiteralPath $file -PathType Leaf) {
             Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+            if (Test-Path -LiteralPath $file) {
+                $failed += $relative
+            }
         }
     }
     $wslDirectory = Join-Path $HomePath "wsl"
     if ((Test-Path -LiteralPath $wslDirectory -PathType Container) -and (@(Get-ChildItem -LiteralPath $wslDirectory -Force).Count -eq 0)) {
         Remove-Item -LiteralPath $wslDirectory -Force -ErrorAction SilentlyContinue
+        if (Test-Path -LiteralPath $wslDirectory) {
+            $failed += "wsl"
+        }
     }
-    if (@(Get-ChildItem -LiteralPath $HomePath -Force).Count -eq 0) {
+    $directoryRemoved = $false
+    if ($failed.Count -eq 0 -and (@(Get-ChildItem -LiteralPath $HomePath -Force).Count -eq 0)) {
         Remove-Item -LiteralPath $HomePath -Force -ErrorAction SilentlyContinue
-        return $true
+        $directoryRemoved = -not (Test-Path -LiteralPath $HomePath)
     }
-    return $false
+    return [pscustomobject]@{
+        DirectoryRemoved = $directoryRemoved
+        Failed           = $failed
+    }
 }
 
 function Uninstall-ColabIntegration {
@@ -1180,9 +1266,14 @@ function Uninstall-ColabIntegration {
     if ($removedFromPath) {
         Write-Host "Removed the integration directory from the user PATH."
     }
+    $windowsFailed = $false
     if (Test-Path -LiteralPath $homePath) {
-        $removed = Remove-ColabWindowsFiles -HomePath $homePath
-        if ($removed) {
+        $result = Remove-ColabWindowsFiles -HomePath $homePath
+        if ($result.Failed.Count -gt 0) {
+            $windowsFailed = $true
+            Write-Host ("[fail] Could not remove: {0}" -f ($result.Failed -join ", "))
+            Write-Host ("Close any program that is using '{0}' and run the uninstaller again." -f $homePath)
+        } elseif ($result.DirectoryRemoved) {
             Write-Host ("Removed the Windows integration directory: {0}" -f $homePath)
         } else {
             Write-Host ("[warn] Kept '{0}' because it contains files the integration did not create." -f $homePath)
@@ -1191,7 +1282,11 @@ function Uninstall-ColabIntegration {
         Write-Host "The Windows integration directory is already absent."
     }
     Write-Host "Credentials and session state stored by the official CLI were left untouched."
-    $script:LastExitCode = 0
+    if ($windowsFailed) {
+        $script:LastExitCode = 1
+    } else {
+        $script:LastExitCode = 0
+    }
     if ($null -ne $ExitCode) {
         $ExitCode.Value = $script:LastExitCode
     }
@@ -1230,6 +1325,7 @@ COLAB_WSL_DISTRO. Use 'colab --windows distro --default' to clear it.
 function Invoke-WindowsCommand {
     param(
         [AllowEmptyCollection()]
+        [AllowEmptyString()]
         [string[]]$Arguments = @(),
         [ref]$ExitCode
     )
@@ -1315,5 +1411,7 @@ Export-ModuleMember -Function @(
     "Remove-ColabFromUserPath",
     "Update-UserPathValue",
     "Get-UserPathRegistryValue",
-    "Set-UserPathRegistryValue"
+    "Set-UserPathRegistryValue",
+    "Send-EnvironmentChangeNotification",
+    "Test-NativeInvocationSafe"
 )

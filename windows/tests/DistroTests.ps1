@@ -120,6 +120,16 @@ Describe "Distribution selection" {
         Assert-Equal "Debian" (Resolve-ColabDistro).Name
     }
 
+    It "ignores WSL 1 distributions when choosing a fallback" {
+        $fake = New-FakeWsl -Distros @(
+            [pscustomobject]@{ Name = "docker-desktop"; State = "Running"; Version = 2; IsDefault = $true },
+            [pscustomobject]@{ Name = "Ubuntu"; State = "Stopped"; Version = 2; IsDefault = $false },
+            [pscustomobject]@{ Name = "Legacy"; State = "Stopped"; Version = 1; IsDefault = $false }
+        )
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        Assert-Equal "Ubuntu" (Resolve-ColabDistro).Name
+    }
+
     It "rejects an unknown explicit distribution with available names" {
         $fake = New-FakeWsl -Distros @(
             [pscustomobject]@{ Name = "Ubuntu"; State = "Stopped"; Version = 2; IsDefault = $true }

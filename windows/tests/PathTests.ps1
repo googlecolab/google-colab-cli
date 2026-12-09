@@ -65,6 +65,10 @@ Describe "WSL output decoding" {
 }
 
 Describe "Windows to WSL path conversion" {
+    It "passes an empty path through unchanged" {
+        Assert-Equal "" (ConvertTo-WslPath -Path "" -Distro "Ubuntu" -WorkingDirectory "C:\work")
+    }
+
     It "translates relative paths with spaces and Unicode" {
         $resolver = { param($root) "/mnt/c/" }
         $result = Resolve-WindowsPathToLinux -Path ".\my dir\ü.py" -WorkingDirectory "C:\work" -ResolveMountRoot $resolver
@@ -198,6 +202,18 @@ Describe "CLI argument translation" {
         $result = Convert-ColabArguments -Arguments @("exec", "-f", "/content/remote.py") -WorkingDirectory "C:\work" -PathConverter $converter
         Assert-SequenceEqual @("exec", "-f", "/content/remote.py") $result
     }
+
+    It "keeps an empty path value attached to its option" {
+        $converter = { param($path) if ($path.Length -eq 0) { $path } else { "<$path>" } }
+        $result = Convert-ColabArguments -Arguments @("exec", "--file=") -WorkingDirectory "C:\work" -PathConverter $converter
+        Assert-SequenceEqual @("exec", "--file=") $result
+    }
+
+    It "keeps an empty argument element" {
+        $converter = { param($path) $path }
+        $result = Convert-ColabArguments -Arguments @("exec", "-f", "") -WorkingDirectory "C:\work" -PathConverter $converter
+        Assert-SequenceEqual @("exec", "-f", "") $result
+    }
 }
 
 Describe "WSL invocation construction" {
@@ -207,10 +223,29 @@ Describe "WSL invocation construction" {
     }
 
     It "adds isolated installer environment variables when requested" {
-        $env:COLAB_WIN_PYTHON = "3.12"
-        $env:COLAB_WIN_PACKAGE_SPEC = "google-colab-cli==0.8.1"
-        $result = New-ColabActionArguments -Distro "Ubuntu" -ScriptLinuxPath "/mnt/c/colab-win.sh" -Action "install"
-        Assert-SequenceEqual @("-d", "Ubuntu", "--exec", "env", "COLAB_WIN_PYTHON=3.12", "COLAB_WIN_PACKAGE_SPEC=google-colab-cli==0.8.1", "bash", "/mnt/c/colab-win.sh", "install") $result
+        $previousPython = $env:COLAB_WIN_PYTHON
+        $previousSpec = $env:COLAB_WIN_PACKAGE_SPEC
+        try {
+            $env:COLAB_WIN_PYTHON = "3.12"
+            $env:COLAB_WIN_PACKAGE_SPEC = "google-colab-cli==0.8.1"
+            $result = New-ColabActionArguments -Distro "Ubuntu" -ScriptLinuxPath "/mnt/c/colab-win.sh" -Action "install"
+            Assert-SequenceEqual @("-d", "Ubuntu", "--exec", "env", "COLAB_WIN_PYTHON=3.12", "COLAB_WIN_PACKAGE_SPEC=google-colab-cli==0.8.1", "bash", "/mnt/c/colab-win.sh", "install") $result
+        } finally {
+            $env:COLAB_WIN_PYTHON = $previousPython
+            $env:COLAB_WIN_PACKAGE_SPEC = $previousSpec
+        }
+    }
+
+    It "uses the native invocation when the arguments are safe" {
+        Assert-True (Test-NativeInvocationSafe -Arguments @("exec", "-f", "C:\work\train.py"))
+        Assert-True (Test-NativeInvocationSafe -Arguments @("exec", 'price$USD'))
+        Assert-True (Test-NativeInvocationSafe -Arguments @("exec", "C:\path with space\train.py"))
+    }
+
+    It "detects arguments that the native invocation cannot preserve" {
+        Assert-False (Test-NativeInvocationSafe -Arguments @('a"b'))
+        Assert-False (Test-NativeInvocationSafe -Arguments @('C:\path with space\'))
+        Assert-False (Test-NativeInvocationSafe -Arguments @(""))
     }
 }
 
@@ -226,5 +261,10 @@ Describe "User PATH updates" {
     It "does not add a duplicate directory or remove a missing one" {
         Assert-Equal $null (Update-UserPathValue -Value "C:\one;C:\colab-cli-win" -Directory "C:\colab-cli-win")
         Assert-Equal $null (Update-UserPathValue -Value "C:\one" -Directory "C:\colab-cli-win" -Remove)
+    }
+
+    It "notifies the shell after changing the user PATH" {
+        Send-EnvironmentChangeNotification
+        Assert-True ($null -ne ("ColabWin.NativeMethods" -as [type]))
     }
 }

@@ -27,13 +27,6 @@ try {
         $selected = Set-ColabDistroSelection -Name $Distro
         Write-Host ("Selected WSL distribution: {0}" -f $selected.Name)
     }
-    $installedTo = Install-ColabShim -SourceDirectory $PSScriptRoot -NoPath:$NoPath
-    Write-Host ("Installed the Windows integration files to: {0}" -f $installedTo)
-    if ($NoPath -or $env:COLAB_WIN_NO_PATH -eq "1") {
-        Write-Host "Skipped the user PATH update."
-    } else {
-        Write-Host "Added the integration directory to the user PATH."
-    }
     if (-not $SkipWslSetup) {
         $exitCode = 0
         Install-ColabEnvironment -Distro $Distro -ExitCode ([ref]$exitCode)
@@ -41,6 +34,13 @@ try {
             [Console]::Error.WriteLine("[colab] The WSL setup failed with exit code $exitCode.")
             exit $exitCode
         }
+    }
+    $installedTo = Install-ColabShim -SourceDirectory $PSScriptRoot -NoPath:$NoPath
+    Write-Host ("Installed the Windows integration files to: {0}" -f $installedTo)
+    if ($NoPath -or $env:COLAB_WIN_NO_PATH -eq "1") {
+        Write-Host "Skipped the user PATH update."
+    } else {
+        Write-Host "Added the integration directory to the user PATH."
     }
     Write-Host ""
     Write-Host "Setup complete. Open a new PowerShell window, then run:"

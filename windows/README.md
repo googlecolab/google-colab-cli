@@ -68,8 +68,10 @@ A saved selection takes precedence over `COLAB_WSL_DISTRO`, so an explicit
 `COLAB_WSL_DISTRO` apply again.
 
 `docker-desktop` is never auto-selected. If the WSL default is unusable and more
-than one other distribution exists, the integration stops and asks for an
-explicit choice instead of guessing.
+than one other usable WSL 2 distribution exists, the integration stops and asks
+for an explicit choice instead of guessing. WSL 1 distributions are ignored when
+choosing a fallback; an explicitly selected WSL 1 distribution is rejected with
+a conversion hint.
 
 ```powershell
 colab --windows distro            # list distributions, defaults, and selection
@@ -80,9 +82,10 @@ colab --windows distro --default  # clear the saved selection
 ## Authentication
 
 Authentication happens inside the WSL distribution exactly as it does on Linux.
-Tokens are stored by the CLI's keyring backend inside WSL and are never copied
-to Windows. On first use of a command that talks to Colab, follow the printed
-OAuth instructions:
+OAuth credentials are stored by the CLI's keyring backend inside WSL and are
+never copied to Windows. Runtime session proxy tokens are stored separately in
+`~/.config/colab-cli/sessions.json` inside WSL. On first use of a command that
+talks to Colab, follow the printed OAuth instructions:
 
 ```powershell
 colab sessions   # starts the OAuth flow on first run
@@ -116,14 +119,21 @@ Interactive commands (`colab ssh`, interactive `colab repl`, OAuth prompts) run
 through the WSL TTY, so keyboard input, Ctrl+C, and terminal output behave as
 they do in a normal Linux shell. Piped input is forwarded to the CLI's stdin, so
 `'print(42)' | colab exec` and `Get-Content script.py | colab exec` behave like
-their Linux equivalents.
+their Linux equivalents. CLI output can be piped or captured like any native
+command, for example `colab version | Select-String 0.`.
 
 ## Updating
 
 ```powershell
-colab --windows update            # upgrade the CLI inside WSL
-colab --windows install           # repair or reinstall the environment
+colab --windows update            # upgrade or force-reinstall the CLI inside WSL
+colab --windows install           # set up the environment if it is missing
 ```
+
+`install` is idempotent: when `colab version` already succeeds it reports the
+installed version and does not reinstall. To repair a broken environment, run
+`colab --windows update`, which force-reinstalls the package in the same
+environment. If the environment is still unusable, run
+`colab --windows uninstall` and then `.\windows\install.ps1` again.
 
 The update uses the same isolated `uv` tool environment, so it does not touch
 system packages or other Python installations.
@@ -146,11 +156,22 @@ colab --windows uninstall
 ```
 
 This removes the integration-owned Windows files, removes their entry from the
-user PATH, and deletes the integration-owned WSL environment. It only deletes
-files it created and leaves the directory in place if it also contains unrelated
-files. It does **not** remove the WSL distribution, and it does **not** delete
-credentials or session state stored under `~/.config/colab-cli`, so reinstalling
+user PATH, and deletes the integration-owned WSL environment in the currently
+selected distribution. The WSL environment directory
+`~/.local/share/colab-cli-win` is deleted **in full**, including any unrelated
+files you placed inside it, so back it up first. On the Windows side it only
+deletes files it created and leaves the directory in place if it also contains
+files you added. It does **not** remove the WSL distribution, and it does
+**not** delete credentials or session state stored under `~/.config/colab-cli`
+([OAuth credentials live in the WSL keyring](#authentication), and runtime
+session tokens live in `~/.config/colab-cli/sessions.json`), so reinstalling
 keeps your login.
+
+If you installed the environment in more than one WSL distribution, uninstall
+only cleans the currently selected one. Before the final uninstall, select each
+other distribution and run `colab --windows uninstall`, then select the one you
+want to keep and finish with the command above. The launcher and saved
+selection are removed by that last run.
 
 If the WSL distribution is unavailable, uninstall keeps the Windows launcher and
 saved selection so you can retry. To remove only the Windows side anyway:
@@ -158,6 +179,9 @@ saved selection so you can retry. To remove only the Windows side anyway:
 ```powershell
 colab --windows uninstall --windows-only
 ```
+
+If a Windows file is locked, uninstall reports which file it could not remove
+and returns a non-zero status.
 
 ## Known limitations
 
