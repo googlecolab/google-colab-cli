@@ -7,6 +7,13 @@ log:
 2026-12-02: `colab stop -s <target>` now falls back to `list_assignments()` and matches by server endpoint when `<target>` is not found in local state, allowing orphaned (`[?]`) assignments to be stopped directly (discussion #309).
 2026-12-01: Extracted `assign_runtime` in `session.py` (shared by `colab new` and `colab run`) to translate exhausted `HTTP 502/503/504` and `ReadTimeout` allocation failures into actionable CLI messages (including the browser Colab Terms of Service acceptance hint for first-time/newly entitled accounts, `colab sessions`, and `COLAB_CLI_REQUEST_TIMEOUT`) with exit code 1 instead of raw tracebacks (#273).
 2026-11-23: `colab stop -s <name>` now exits 1 when the named session does not exist (or has already vanished from the backend), delegating missing-session handling to `State.get_session` (#251).
+2026-11-18: `SessionState.attached` marks sessions attached to a runtime the
+  CLI did not create in `sessions.json`; `Client.unassign` refuses attached
+  endpoints, `colab stop` (including `--all` and `-s <endpoint>`) and
+  `colab ssh --rm` remove local records for attached endpoints without stopping
+  or unassigning their runtimes, `colab run` cleanup removes its non-attached
+  record only once its runtime is released, and `State.store` and
+  `setup_logging` derive the default config directory from `SettingsStore.path`.
 2026-11-13: Documented `--auth {oauth2,adc}` (default `oauth2`) and required ADC `gcloud` scopes under Global Flags.
 2026-11-04: `--gpu` and `--tpu` now reject unknown values instead of silently selecting `A100` (GPU) or `v6e1` (TPU). `resolve_runtime_options()` uses the new `GPU_ACCELERATORS` / `TPU_ACCELERATORS` maps and raises a `typer.BadParameter` that names the flag and the supported list; `--help` is generated from the same maps so it cannot drift. Validation runs before any assignment request, in both `colab new` and `colab run`.
 2026-11-02: Added `_check_linux_keyring_locked` in `auth.py` to check if the active Linux `SecretService` keyring collection is locked via `secretstorage` before reading or writing OAuth tokens, logging and printing an immediate warning with the collection label, timeout, and `--auth=adc` hint while still attempting the keyring operation.
@@ -122,6 +129,15 @@ end to end; mocked timeouts alone do not establish backend compatibility.
 - **Future**: Real-time VM resource usage (CPU/RAM/GPU) via a kernel diagnostic snippet is still TODO. For account-level compute-unit balance and usage rate, use `colab usage`.
 
 ### 3. Stop Session (`colab stop`)
+- **Attached sessions**: `colab stop` (and `colab stop --all`) and
+  `colab ssh --rm` on an attached session, or a record sharing an attached
+  session's endpoint, only remove the record from `sessions.json` without
+  shutting down its kernel or unassigning its runtime, and print
+  `[colab] '<name>' wasn't created by the cli and isn't stopped, only removed`
+  `from sessions list`. `Client.unassign` refuses any endpoint the store holds
+  as attached, and `colab run` cleanup removes its non-attached record only
+  once its runtime is released (otherwise it keeps the record and prints a
+  `colab stop -s <name>` retry hint).
 - **API**: `POST https://colab.sandbox.google.com/tun/m/unassign/<endpoint>` (based on `tpu-v5e1-unassign.har`).
 - **Flow**:
     1.  Perform a `GET` request to the unassign URL to obtain a fresh XSRF token.
@@ -130,7 +146,7 @@ end to end; mocked timeouts alone do not establish backend compatibility.
     - `authuser`: 0.
     - `<endpoint>`: The unique session identifier returned during assignment (e.g., `tpu-v5e1-s-kkb-...`).
 - **Cleanup**: Remove the session from the local state file upon successful 204 response.
-- **Endpoint fallback**: If `-s <target>` does not match a local session name, `colab stop` queries `list_assignments()` and matches by server endpoint ID (as shown in `colab sessions`), unassigning the matching runtime and removing any local entry referencing that endpoint.
+- **Endpoint fallback**: If `-s <target>` does not match a local session name, `colab stop` removes local records locally when `<target>` is an attached endpoint; otherwise it queries `list_assignments()` and matches by server endpoint ID (as shown in `colab sessions`), unassigning the matching runtime (unless attached) and removing any local entry referencing that endpoint.
 - **Missing sessions**: Stopping a specific session (`colab stop` or `colab stop -s <name>`) exits with code 1 if no matching local session or server endpoint exists. `colab stop --all` exits 0 when no sessions are active. Combining `-s/--session` with `--all` exits with code 2 (stderr) without modifying any sessions.
 
 ### 4. Session Listing (`colab sessions`)
@@ -159,7 +175,13 @@ The runtime proxy token (`runtimeProxyInfo.token`) authenticates every request t
 - Handle authentication headers (likely `Authorization: Bearer <token>` or cookies).
 
 ### State Persistence & File Locking
-- **Stores**: `StateStore` (`sessions.json`) and `SettingsStore` (`settings.json`) both derive from `_LockedFileStore`, which guards concurrent access across independent `colab` invocations.
+- **Stores**: `StateStore` (`sessions.json`) and `SettingsStore`
+  (`settings.json`) both derive from `_LockedFileStore`, which guards
+  concurrent access across independent `colab` invocations. `State.store` and
+  `setup_logging` derive the default config directory from `SettingsStore.path`.
+- **Attached sessions**: `SessionState.attached` (default `False`) marks
+  sessions in `sessions.json` attached to a runtime the CLI did not create;
+  token refresh and session sync preserve the flag.
 - **Cross-platform locking**: Locking uses the [`filelock`](https://pypi.org/project/filelock/) library rather than `fcntl.flock`. `fcntl` is POSIX-only and is unavailable on Windows, so the original implementation crashed on import there. `filelock` provides the same advisory cross-process locking on Linux, macOS, and Windows.
 - **Shared vs. exclusive**: Each store owns a `filelock.ReadWriteLock` bound to a sidecar file (`<path>.lock`). Reads acquire `read_lock()` (shared — multiple concurrent readers allowed) and writes acquire `write_lock()` (exclusive). This preserves the `LOCK_SH`/`LOCK_EX` distinction of the previous `fcntl` implementation.
 - **`is_singleton=False`**: The `ReadWriteLock` is created with `is_singleton=False`. With `filelock`'s default (`True`), two `ReadWriteLock` objects for the same path *within a single process* are deduplicated into one reentrant lock; its reentrancy guard then raises `RuntimeError` when two threads each construct their own `StateStore` and contend for the write lock. Disabling the singleton registry makes each store's lock independent so they serialize via the underlying file lock instead.
@@ -171,6 +193,7 @@ TDD is mandatory for all session management features.
 - **Test Case**: Verify `colab new` correctly parses a `PostAssignmentResponse` and stores it in the local `StateStore`.
 - **Test Case**: Verify `colab stop` sends a `POST` request with the correct XSRF token to the unassign endpoint.
 - **Test Case**: Verify `colab stop -s <endpoint>` unassigns an orphaned server-side assignment matched via `list_assignments()` (and removes any local record pointing to that endpoint).
+- **Test Case**: Verify `colab stop -s <endpoint>` removes local records for an attached endpoint without calling `list_assignments()` or `unassign()`.
 - **Test Case**: Verify `colab stop -s <missing>` prints a not-found error and exits with status 1 without calling unassign.
 - **Test Case**: Verify `colab stop -s <name> --all` prints an error to stderr and exits with status 2 without syncing or unassigning sessions.
 - **Test Case**: Verify that the path provided via `-c` is correctly passed to the authentication flow.

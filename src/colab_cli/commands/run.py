@@ -399,7 +399,11 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
     try:
         # The script may have outlived the proxy token.
         fresh = state.get_session(name, ignore_missing_session=True)
-        if fresh:
+        if (
+            fresh is not None
+            and not fresh.attached
+            and not state.store.is_attached_endpoint(fresh.endpoint)
+        ):
             rt = ColabRuntime(fresh.url, fresh.token, kernel_id=fresh.kernel_id)
             rt.stop(shutdown_kernel=True)
     except Exception:
@@ -417,7 +421,9 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
         return
 
     try:
-        state.store.remove(name)
+        stored = state.store.get(name)
+        if stored is None or not stored.attached:
+            state.store.remove(name)
     except Exception:
         pass
 
