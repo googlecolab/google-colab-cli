@@ -48,6 +48,7 @@ from colab_cli.commands.execution import (
     _exit_code_from_outputs,
     _make_script_output_hook,
     _parse_env_vars,
+    _prepend_prelude,
 )
 from colab_cli.commands.session import (
     GPU_ACCELERATORS,
@@ -87,14 +88,14 @@ def _build_script_payload(
     # strings (handles quotes, backslashes, non-ASCII).
     argv_literal = f"[{', '.join(repr(x) for x in [basename] + script_args)}]"
 
-    return (
+    prelude = (
         "import sys, warnings\n"
         f"sys.argv = {argv_literal}\n"
         "__name__ = '__main__'\n"
         "warnings.filterwarnings('ignore', message=\"To exit: use\")\n"
         + _build_env_prelude(env_vars or {})
-        + _strip_shebang(body)
     )
+    return _prepend_prelude(prelude, _strip_shebang(body))
 
 
 def _extract_env_args_from_script_args(

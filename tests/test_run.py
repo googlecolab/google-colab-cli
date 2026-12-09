@@ -417,6 +417,49 @@ def test_run_sets_dunder_main(
     assert "__name__" in body and "'__main__'" in body
 
 
+@pytest.mark.parametrize(
+    "source",
+    [
+        (
+            "#!/usr/bin/env -S colab run\n"
+            '"""Module doc."""\n'
+            "from __future__ import annotations\n"
+            "import sys\n"
+            "print(sys.argv)\n"
+        ),
+        ("from __future__ import (\n    annotations,\n    division,\n)\nprint('ok')\n"),
+        "from __future__ import annotations; import sys; print(sys.argv)\n",
+    ],
+    ids=["shebang-docstring", "multiline", "semicolon"],
+)
+def test_run_preserves_future_imports(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    tmp_path,
+    source,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    script = tmp_path / "future_script.py"
+    script.write_text(source, encoding="utf-8")
+
+    result = runner.invoke(app, ["run", "--env", "FOO=bar", str(script), "arg1"])
+    assert result.exit_code == 0, result.output
+    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    body = next(c for c in code_calls if "from __future__" in c)
+    compile(body, str(script), "exec")
+    assert body.index("sys.argv") < body.index("print(")
+    assert body.index("os.environ['FOO'] = 'bar'") < body.index("print(")
+
+
 # ---------------------------------------------------------------------------
 # Error handling
 # ---------------------------------------------------------------------------

@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ast
 import datetime
 import nbformat
 import os
@@ -75,6 +76,53 @@ def _build_env_prelude(env_vars: dict[str, str]) -> str:
     lines = ["import os"]
     lines.extend(f"os.environ[{key!r}] = {value!r}" for key, value in env_vars.items())
     return "\n".join(lines) + "\n"
+
+
+def _prepend_prelude(prelude: str, source: str) -> str:
+    """Insert prelude at the top of source, after any leading __future__ imports."""
+    if not prelude:
+        return source
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return prelude + source
+
+    idx = 0
+    if (
+        tree.body
+        and isinstance(tree.body[0], ast.Expr)
+        and isinstance(tree.body[0].value, ast.Constant)
+        and isinstance(tree.body[0].value.value, str)
+    ):
+        idx = 1
+
+    last_future = None
+    while idx < len(tree.body):
+        node = tree.body[idx]
+        if isinstance(node, ast.ImportFrom) and node.module == "__future__":
+            last_future = node
+            idx += 1
+        else:
+            break
+
+    if last_future is None:
+        return prelude + source
+
+    lines = source.splitlines(keepends=True)
+    end_line = last_future.end_lineno or last_future.lineno
+    if idx < len(tree.body) and tree.body[idx].lineno == end_line:
+        line_bytes = lines[end_line - 1].encode("utf-8")
+        split_at = last_future.end_col_offset
+        before = line_bytes[:split_at].decode("utf-8")
+        after = line_bytes[split_at:].decode("utf-8").lstrip(" \t;")
+        head = "".join(lines[: end_line - 1]) + before + "\n"
+        tail = after + "".join(lines[end_line:])
+    else:
+        head = "".join(lines[:end_line])
+        if head and not head.endswith(("\n", "\r")):
+            head += "\n"
+        tail = "".join(lines[end_line:])
+    return head + prelude + tail
 
 
 def save_output(outputs, cell):
@@ -310,7 +358,7 @@ def exec_command(
         state.store.add(s)
 
         for i, block in enumerate(code_blocks):
-            code = _build_env_prelude(env_vars) + block["code"]
+            code = _prepend_prelude(_build_env_prelude(env_vars), block["code"])
             identifier = None
             if is_nb:
                 title_match = TITLE_REGEX.search(code)
