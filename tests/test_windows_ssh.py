@@ -46,25 +46,26 @@ def windows_python_nospace(tmp_path_factory):
     return str(path / "Scripts" / "python.exe")
 
 
+_LITERAL_SESSION_NAMES = [
+    "simple",
+    "with space",
+    "a'b",
+    'a"b',
+    "$(echo test)",
+    "a;b",
+    "a&b",
+    "a\\b\\",
+    "\u6d4b\u8bd5",
+]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="requires CreateProcessW")
-@pytest.mark.parametrize(
-    "name",
-    [
-        "simple",
-        "with space",
-        "a'b",
-        'a"b',
-        "$(echo test)",
-        "a;b",
-        "a&b",
-        "a\\b\\",
-        "\u6d4b\u8bd5",
-    ],
-)
+@pytest.mark.parametrize("name", _LITERAL_SESSION_NAMES)
 @pytest.mark.parametrize("identity", [None, "C:\\SSH keys\\id_ed25519"])
 def test_proxy_command_launches_with_literal_arguments(
     tmp_path, windows_python, monkeypatch, name, identity
 ):
+    monkeypatch.setattr(ssh.shutil, "which", lambda _: None)
     # A real child process parses the command using Windows argument rules.
     package = tmp_path / "colab_cli"
     package.mkdir()
@@ -103,7 +104,7 @@ def _git_bash() -> str | None:
 @pytest.mark.skipif(
     sys.platform != "win32" or not _git_bash(), reason="requires Git for Windows"
 )
-@pytest.mark.parametrize("name", ["simple", "with space"])
+@pytest.mark.parametrize("name", _LITERAL_SESSION_NAMES)
 @pytest.mark.parametrize("identity", [None, "C:\\SSH keys\\id_ed25519"])
 @pytest.mark.parametrize("python_fixture", ["windows_python", "windows_python_nospace"])
 def test_proxy_command_survives_msys_ssh_shell(
@@ -111,20 +112,27 @@ def test_proxy_command_survives_msys_ssh_shell(
 ):
     """Git for Windows' ssh runs ProxyCommand as `bash -c "exec <cmd>"`.
 
-    Backslash paths from list2cmdline are eaten as escapes by that shell, so
-    `colab ssh` from Git Bash failed with `D:Projects...python.exe: not found`.
+    POSIX shell quoting is required so paths and arguments containing shell
+    metacharacters are passed literally instead of being expanded or split by
+    bash.
     """
+    msys_bin = tmp_path / "msys_bin"
+    msys_bin.mkdir()
+    (msys_bin / "ssh.exe").write_bytes(b"")
+    (msys_bin / "msys-2.0.dll").write_bytes(b"")
     package = tmp_path / "colab_cli"
     package.mkdir()
     (package / "__init__.py").write_text("", encoding="utf-8")
     (package / "cli.py").write_text(
         "import json, sys; print(json.dumps(sys.argv[1:]))", encoding="utf-8"
     )
+    bash = _git_bash()
+    monkeypatch.setattr(ssh.shutil, "which", lambda _: str(msys_bin / "ssh.exe"))
     monkeypatch.setattr(ssh.sys, "executable", request.getfixturevalue(python_fixture))
     command = ssh._proxy_command(SimpleNamespace(name=name), identity, "cmd")
     env = {**os.environ, "PYTHONPATH": str(tmp_path)}
     result = subprocess.run(
-        [_git_bash(), "-c", f"exec {command}"],
+        [bash, "-c", f"exec {command}"],
         cwd=tmp_path,
         env=env,
         capture_output=True,
@@ -233,6 +241,28 @@ def test_native_windows_ssh_keeps_nul(tmp_path, monkeypatch):
     monkeypatch.setattr(ssh.shutil, "which", lambda _: str(tmp_path / "ssh.exe"))
     args = ssh._ssh_base_args("proxy", None)
     assert "UserKnownHostsFile=nul" in args
+
+
+@pytest.mark.parametrize("dll", ["msys-2.0.dll", "cygwin1.dll"])
+def test_msys_ssh_proxy_command_uses_posix_quoting(tmp_path, monkeypatch, dll):
+    (tmp_path / "ssh.exe").write_bytes(b"")
+    (tmp_path / dll).write_bytes(b"")
+    monkeypatch.setattr(ssh.sys, "platform", "win32")
+    monkeypatch.setattr(ssh.sys, "executable", r"D:\Python with spaces\python.exe")
+    monkeypatch.setattr(ssh.shutil, "which", lambda _: str(tmp_path / "ssh.exe"))
+    command = ssh._proxy_command(SimpleNamespace(name="$(echo test);a&b"), None, "cmd")
+    assert "'$(echo test);a&b'" in command
+    assert "'D:/Python with spaces/python.exe'" in command
+
+
+def test_native_windows_ssh_proxy_command_uses_list2cmdline(tmp_path, monkeypatch):
+    (tmp_path / "ssh.exe").write_bytes(b"")
+    monkeypatch.setattr(ssh.sys, "platform", "win32")
+    monkeypatch.setattr(ssh.sys, "executable", r"D:\Python with spaces\python.exe")
+    monkeypatch.setattr(ssh.shutil, "which", lambda _: str(tmp_path / "ssh.exe"))
+    command = ssh._proxy_command(SimpleNamespace(name="$(echo test)"), None, "cmd")
+    assert '"$(echo test)"' in command
+    assert '"D:/Python with spaces/python.exe"' in command
 
 
 def test_rm_handlers_register_available_signals(mocker):
