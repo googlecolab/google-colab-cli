@@ -551,3 +551,9 @@ def test_issue_request_auth_error_uses_cached_support_for_hint(tmp_path, mock_se
 
     assert "--public-api" in str(exc2.value)
     assert store.load().tunnel_api_supported is False
+
+
+def test_requests_supports_socks5_proxy_adapter():
+    adapter = requests.adapters.HTTPAdapter()
+    manager = adapter.proxy_manager_for("socks5://127.0.0.1:1080")
+    assert manager is not None
