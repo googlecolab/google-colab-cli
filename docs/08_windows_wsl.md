@@ -2,7 +2,7 @@
 log:
 2026-12-09: Initial design and implementation of the Windows WSL 2 integration (`windows/`). Adds a PowerShell bootstrapper that runs the published `google-colab-cli` package inside an existing WSL 2 distribution, with distribution detection and explicit selection, isolated `uv`/Python install under `$XDG_DATA_HOME/colab-cli-win`, Windows→WSL path translation, stdio/exit-code forwarding, `--windows install|update|doctor|distro|uninstall` lifecycle commands, and PowerShell plus shell test suites.
 2026-12-09: Address review findings. Invoke WSL with `--exec` so arguments are not shell-expanded, forward PowerShell pipeline input and redirected stdin to the CLI, launch the live process with an explicit argv serializer for Windows PowerShell 5.1, preserve expandable user PATH entries and their registry value kind, keep uninstall retryable when WSL cleanup fails and delete only integration-owned files, make a saved distribution selection outrank `COLAB_WSL_DISTRO`, pass `install.ps1 -Distro` through to the installer, and keep `uv` tool/Python links inside the integration directory.
-2026-12-09: Second review pass. Prefer the native call operator when PowerShell passes arguments unchanged so CLI output still flows to pipelines, falling back to the argv serializer when stdin is forwarded or an argument is unsafe; broadcast `WM_SETTINGCHANGE` after PATH edits; report unreadable settings, a failed CLI probe, and locked Windows files as failures; publish the launcher only after WSL setup succeeds; unblock only the files setup copied; ignore WSL 1 distributions in fallback selection; keep empty argument values; and scope uninstall docs to the WSL directory that is removed in full.
+2026-12-09: Second review pass. Prefer the native call operator when PowerShell passes arguments unchanged so CLI output still flows to pipelines, falling back to the argv serializer when stdin is forwarded or an argument is unsafe, where the child's output is captured and re-emitted to the PowerShell pipeline; broadcast `WM_SETTINGCHANGE` after PATH edits; report unreadable settings, a failed CLI probe, and locked Windows files as failures; publish the launcher only after WSL setup succeeds; unblock only the files setup copied; ignore WSL 1 distributions in fallback selection; keep empty argument values; and scope uninstall docs to the WSL directory that is removed in full.
 ---
 
 # Design: Windows Integration via WSL 2
@@ -118,12 +118,13 @@ Arguments are passed as an array to `wsl.exe`, not re-quoted into a shell
 string. When no stdin is being forwarded and every argument is safe to pass
 through unchanged (no embedded quotes, trailing backslashes, or empty
 elements), the launcher uses the native call operator, so the CLI's output
-still flows to PowerShell pipelines such as `colab version | Select-String`.
-Otherwise it starts `wsl.exe` with an explicit argv serializer so Windows
-PowerShell 5.1 preserves embedded quotes, spaces, Unicode, `$`, and trailing
-backslashes. Console handles are inherited unless PowerShell pipeline input or
-redirected stdin must be forwarded, in which case stdin is connected to the
-child as raw UTF-8 and closed at EOF.
+still flows to PowerShell pipelines such as `colab version | Select-String`
+and interactive terminal commands keep their console handles. Otherwise it
+starts `wsl.exe` with an explicit argv serializer so Windows PowerShell 5.1
+preserves embedded quotes, spaces, Unicode, `$`, and trailing backslashes,
+captures the child's output, and re-emits it to the PowerShell pipeline. When
+PowerShell pipeline input or redirected stdin must be forwarded, stdin is
+connected to the child as raw UTF-8 and closed at EOF.
 
 
 ## Path translation

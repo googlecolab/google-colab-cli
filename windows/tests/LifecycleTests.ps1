@@ -337,6 +337,14 @@ Describe "Command forwarding" {
         Assert-Match -Pattern "colab 9\.9\.9" -Text ($output | Out-String)
     }
 
+    It "captures output from the serializer path too" {
+        $fake = New-FakeWsl
+        $env:COLAB_WIN_HOME = New-TestDirectory
+        $env:COLAB_WIN_FAKE_RUN_STDOUT = "fallback 8.8.8`n"
+        $output = Invoke-ColabEntry -Arguments @("exec", 'a"b') -WorkingDirectory "C:\work"
+        Assert-Match -Pattern "fallback 8\.8\.8" -Text ($output | Out-String)
+    }
+
     It "translates exec file paths with spaces and Unicode" {
         $fake = New-FakeWsl
         $env:COLAB_WIN_FAKE_RUN_ARG_LOG = Join-Path $fake.Directory "run-args.log"

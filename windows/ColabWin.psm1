@@ -707,12 +707,19 @@ function Invoke-WslNative {
         $startInfo.FileName = $executable
         $startInfo.Arguments = Join-NativeArguments $Arguments
         $startInfo.UseShellExecute = $false
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        $env:WSL_UTF8 = "1"
         if ($ForwardStandardInput) {
             $startInfo.RedirectStandardInput = $true
         }
         $process = $null
+        $standardOutput = New-Object System.IO.MemoryStream
+        $standardError = New-Object System.IO.MemoryStream
         try {
             $process = [System.Diagnostics.Process]::Start($startInfo)
+            $outputTask = $process.StandardOutput.BaseStream.CopyToAsync($standardOutput)
+            $errorTask = $process.StandardError.BaseStream.CopyToAsync($standardError)
             if ($ForwardStandardInput) {
                 if (-not [string]::IsNullOrEmpty($StandardInputText)) {
                     $bytes = [System.Text.Encoding]::UTF8.GetBytes($StandardInputText)
@@ -722,8 +729,20 @@ function Invoke-WslNative {
                 $process.StandardInput.Close()
             }
             $process.WaitForExit()
+            $outputTask.Wait()
+            $errorTask.Wait()
             $exitCode = $process.ExitCode
+            $outputText = ConvertFrom-WslOutputBytes $standardOutput.ToArray()
+            $errorText = ConvertFrom-WslOutputBytes $standardError.ToArray()
+            if (-not [string]::IsNullOrEmpty($outputText)) {
+                Write-Output $outputText
+            }
+            if (-not [string]::IsNullOrEmpty($errorText)) {
+                [Console]::Error.Write($errorText)
+            }
         } finally {
+            $standardOutput.Dispose()
+            $standardError.Dispose()
             if ($null -ne $process) {
                 $process.Dispose()
             }
