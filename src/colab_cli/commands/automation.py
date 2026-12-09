@@ -231,7 +231,8 @@ def run_automation(
             return True
         return False
 
-    runtime.colab_request_hook = drivefs_hook
+    if op == "drivemount":
+        runtime.colab_request_hook = drivefs_hook
     try:
         s.running = f"automation({op})"
         s.last_execution = (
