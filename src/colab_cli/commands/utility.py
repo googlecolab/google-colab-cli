@@ -474,7 +474,19 @@ def init_gcp_project_for_public_api(
         )
     else:
         scopes_arg = f"--scopes={','.join(ADC_SCOPES)}"
-        _run_gcloud_step([gcloud, "auth", "application-default", "login", scopes_arg])
+        adc_check = subprocess.run(
+            [gcloud, "auth", "application-default", "print-access-token"],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if adc_check.returncode == 0:
+            typer.echo(
+                "[colab] Already authenticated with GCP ADC; skipping initial login."
+            )
+        else:
+            _run_gcloud_step(
+                [gcloud, "auth", "application-default", "login", scopes_arg]
+            )
 
         describe = subprocess.run(
             [gcloud, "projects", "describe", target_project],
