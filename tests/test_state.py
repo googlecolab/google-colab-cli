@@ -184,6 +184,15 @@ def test_lock_path_is_derived_from_path(temp_config):
     assert store.lock_path == temp_config + ".lock"
 
 
+@pytest.mark.parametrize("store_cls", [StateStore, SettingsStore])
+def test_store_creates_missing_parent_dirs(tmp_path, store_cls):
+    path = tmp_path / "new" / "dir" / "store.json"
+
+    store_cls(str(path))
+
+    assert path.parent.is_dir()
+
+
 def test_store_uses_readwrite_lock_on_sidecar(temp_config):
     """The store holds a ReadWriteLock bound to the sidecar path."""
     store = StateStore(temp_config)

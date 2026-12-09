@@ -34,6 +34,7 @@ below corresponds to a tag of the same name.
 
 ### Fixed
 
+- **sessions:** `--config` can point into a directory that does not exist yet; it used to fail with `FileNotFoundError` on the lock file.
 - **ssh:** `colab --config FILE ssh` and `colab --auth adc ssh` now keep those options in the ProxyCommand that `colab ssh` starts, so it uses the same sessions file and auth provider instead of the defaults.
 - **security:** Create the debug log (`~/.config/colab-cli/colab.log`),
   `sessions.json`, `settings.json` and session history files readable only by
