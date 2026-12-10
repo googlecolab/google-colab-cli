@@ -71,9 +71,9 @@ def main():
     endpoint = None
     try:
         with tempfile.TemporaryDirectory(prefix="colab ssh ") as directory:
-            key = str(Path(directory) / "id_ed25519")
+            key = str(Path(directory) / "id_ecdsa")
             subprocess.run(
-                ["ssh-keygen", "-t", "ed25519", "-N", "", "-f", key],
+                ["ssh-keygen", "-t", "ecdsa", "-b", "384", "-N", "", "-f", key],
                 check=True,
                 timeout=30,
             )

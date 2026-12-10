@@ -30,8 +30,8 @@ session is created if it does not exist (so a config host works on first
 connect), ``--gpu/--tpu`` pick the accelerator for that auto-created runtime,
 and ``--rm`` stops the runtime when you disconnect.
 
-``--identity/-i`` overrides the default key order (``~/.ssh/id_ed25519`` ->
-``id_ecdsa``); it accepts either a public key (``.pub``) or a private key path,
+``--identity/-i`` overrides the default key order (``~/.ssh/id_ecdsa`` ->
+``id_ed25519``); it accepts either a public key (``.pub``) or a private key path,
 reading the ``.pub`` file directly when present and falling back to
 ``ssh-keygen -y -f`` to populate the ``X-Colab-Ssh-Pubkey`` header. RSA keys are
 rejected by the server, so ``id_rsa`` is not auto-selected.
@@ -61,7 +61,7 @@ import websocket
 
 _SSH_PATH = "/colab/ssh"
 # ssh-rsa keys are rejected server-side, so they are not auto-selected.
-_KEY_TYPES = ["id_ed25519.pub", "id_ecdsa.pub"]
+_KEY_TYPES = ["id_ecdsa.pub", "id_ed25519.pub"]
 _PUBKEY_HEADER = "X-Colab-Ssh-Pubkey"
 _SSH_HOST = "root@colab-runtime"
 # Colab's standard working directory; land here instead of root's home.
@@ -148,7 +148,7 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
             return candidate.read_text().strip()
     typer.echo(
         "[colab] no SSH public key found in ~/.ssh/. Run "
-        "`ssh-keygen -t ed25519` to generate one, or pass --identity.",
+        "`ssh-keygen -t ecdsa -b 384` to generate one, or pass --identity.",
         err=True,
     )
     raise typer.Exit(code=2)
@@ -300,10 +300,10 @@ def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
         case 400 if "unsupported key type" in snippet:
             message = (
                 "Server rejected pubkey: unsupported key type. Accepted "
-                "key types: ssh-ed25519, ecdsa-sha2-nistp{256,384,521}. RSA "
-                "keys (ssh-rsa) are NOT accepted. Generate an Ed25519 key "
-                "with `ssh-keygen -t ed25519` and re-run (optionally with "
-                "--identity)."
+                "key types: ecdsa-sha2-nistp{256,384,521}, ssh-ed25519. RSA "
+                "keys (ssh-rsa) are NOT accepted. Generate an ECDSA P-384 key "
+                "with `ssh-keygen -t ecdsa -b 384` and re-run (optionally "
+                "with --identity)."
             )
         case 400:
             message = (
@@ -794,7 +794,7 @@ def ssh(
             help=(
                 "SSH key (public `.pub` or private key path) whose public key "
                 "is sent in the X-Colab-Ssh-Pubkey header (default: first of "
-                "~/.ssh/id_ed25519.pub, id_ecdsa.pub)."
+                "~/.ssh/id_ecdsa.pub, id_ed25519.pub)."
             ),
         ),
     ] = None,

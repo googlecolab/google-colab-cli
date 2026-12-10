@@ -174,15 +174,15 @@ def test_resolve_pubkey_identity_derivation_failures_exit_2(
 @pytest.mark.parametrize(
     ("present", "expect_found"),
     [
-        ("id_ed25519.pub", True),
         ("id_ecdsa.pub", True),
-        ("id_rsa.pub", False),  # RSA is server-rejected -> not auto-selected
-        (None, False),  # no keys at all
+        ("id_ed25519.pub", True),
+        ("id_rsa.pub", False),
+        (None, False),
     ],
-    ids=["ed25519", "ecdsa", "rsa-not-selected", "no-keys"],
+    ids=["ecdsa", "ed25519", "rsa-not-selected", "no-keys"],
 )
 def test_resolve_pubkey_default_scan_key_order(
-    monkeypatch, tmp_path, present, expect_found
+    monkeypatch, tmp_path, capsys, present, expect_found
 ):
     fake_home = tmp_path / "home"
     ssh_dir = fake_home / ".ssh"
@@ -198,6 +198,20 @@ def test_resolve_pubkey_default_scan_key_order(
         with pytest.raises(typer.Exit) as exc_info:
             ssh_module._resolve_pubkey(None)
         assert exc_info.value.exit_code == 2
+        assert "ssh-keygen -t ecdsa -b 384" in capsys.readouterr().err
+
+
+def test_resolve_pubkey_default_scan_prefers_ecdsa_over_ed25519(monkeypatch, tmp_path):
+    fake_home = tmp_path / "home"
+    ssh_dir = fake_home / ".ssh"
+    ssh_dir.mkdir(parents=True)
+    ecdsa_pub = "ecdsa-sha2-nistp384 AAAAE2fake user@host"
+    ed25519_pub = "ssh-ed25519 AAAAC3fake user@host"
+    (ssh_dir / "id_ecdsa.pub").write_text(ecdsa_pub + "\n")
+    (ssh_dir / "id_ed25519.pub").write_text(ed25519_pub + "\n")
+    monkeypatch.setattr("os.path.expanduser", lambda p: p.replace("~", str(fake_home)))
+
+    assert ssh_module._resolve_pubkey(None) == ecdsa_pub
 
 
 # --- Per-failure-mode error mapping -----------------------------------------
@@ -625,7 +639,7 @@ def test_ssh_handshake_400_emits_actionable_message(
     result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "s1"])
     assert result.exit_code == 1
     assert "unsupported key type" in result.stderr
-    assert "ssh-keygen -t ed25519" in result.stderr
+    assert "ssh-keygen -t ecdsa -b 384" in result.stderr
 
 
 @pytest.mark.parametrize(
