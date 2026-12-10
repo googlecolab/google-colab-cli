@@ -127,10 +127,15 @@ def _parse_version(payload: Optional[dict]) -> Optional[str]:
 
 def _fetch_pypi(url: str, quiet: bool) -> Optional[dict]:
     """Fetches and parses the PyPI-style JSON document at ``url``."""
+    logger.debug("Request: GET %s", url)
     try:
         with urllib.request.urlopen(url, timeout=5) as response:
-            return json.loads(response.read().decode("utf-8"))
+            payload = json.loads(response.read().decode("utf-8"))
+            if isinstance(payload, dict):
+                logger.debug("Response: %s", payload.get("info", {}).get("version"))
+            return payload
     except Exception as e:
+        logger.warning("Failed to fetch update info from %s: %s", url, e)
         if not quiet:
             typer.echo(f"[colab] Warning: Failed to fetch update info: {e}")
         return None
@@ -169,17 +174,23 @@ def _fetch_notices(url: str, quiet: bool) -> Optional[list[UpdateNotice]]:
     """
     if not url:
         return []
+    logger.debug("Request: GET %s", url)
     try:
         with urllib.request.urlopen(url, timeout=5) as response:
             payload = json.loads(response.read().decode("utf-8"))
-        return _parse_notices(payload)
+        notices = _parse_notices(payload)
+        logger.debug("Response: %s", notices)
+        return notices
     except urllib.error.HTTPError as e:
         if e.code == 404:
+            logger.debug("Response: %s %s", e.code, e.reason)
             return []
+        logger.warning("Failed to fetch update notices from %s: %s", url, e)
         if not quiet:
             typer.echo(f"[colab] Warning: Failed to fetch update notices: {e}")
         return None
     except Exception as e:
+        logger.warning("Failed to fetch update notices from %s: %s", url, e)
         if not quiet:
             typer.echo(f"[colab] Warning: Failed to fetch update notices: {e}")
         return None
@@ -332,6 +343,7 @@ def check_for_updates(quiet: bool = False) -> Optional[str]:
         return pypi_v
 
     except Exception as e:
+        logger.warning("Failed to check for updates: %s", e)
         if not quiet:
             typer.echo(f"[colab] Failed to check for updates: {e}")
         return None
