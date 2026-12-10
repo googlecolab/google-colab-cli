@@ -22,6 +22,7 @@ from typing_extensions import Annotated
 from colab_cli.client import (
     Accelerator,
     Assignment,
+    AssignmentVariant,
     ColabRequestError,
     HIGH_MEM_MACHINES,
     PostAssignmentResponse,
@@ -114,6 +115,112 @@ def resolve_runtime_options(
 
     shape = resolve_assign_shape(accelerator, high_mem=high_mem)
     return variant, accelerator, shape
+
+
+def _format_runtime_spec(
+    accelerator: str, variant: str, machine_shape: Optional[Shape]
+) -> str:
+    shape_label = (
+        "Unknown" if machine_shape is None else shape_display_label(machine_shape)
+    )
+    return (
+        f"Hardware: {_hardware_label(accelerator)}"
+        f" | Shape: {shape_label}"
+        f" | Variant: {variant}"
+    )
+
+
+def _extract_actual_runtime(
+    res,
+    endpoint: str,
+    client,
+    expected_variant: Variant,
+    expected_accelerator: Accelerator,
+) -> Optional[tuple[AssignmentVariant, Accelerator, Optional[Shape]]]:
+    if isinstance(res, PostAssignmentResponse):
+        if (
+            res.variant.name != expected_variant.value
+            or res.accelerator != expected_accelerator
+            or res.machine_shape is not None
+        ):
+            return res.variant, res.accelerator, res.machine_shape
+
+    for assignment in client.list_assignments():
+        if assignment.endpoint == endpoint:
+            return (
+                assignment.variant,
+                assignment.accelerator,
+                assignment.machine_shape,
+            )
+    return None
+
+
+def _stop_unverified(name: str, session_state: SessionState) -> None:
+    try:
+        _stopOne(name, session_state, reason="verification_failed")
+    except Exception as e:
+        typer.echo(f"[colab] Failed to stop session '{name}': {e}", err=True)
+
+
+def _verify_created_session(
+    name: str,
+    session_state: SessionState,
+    res,
+    expected_variant: Variant,
+    expected_accelerator: Accelerator,
+    expected_shape: Shape,
+) -> None:
+    from colab_cli.common import state
+
+    try:
+        actual = _extract_actual_runtime(
+            res,
+            session_state.endpoint,
+            state.client,
+            expected_variant,
+            expected_accelerator,
+        )
+    except Exception as e:
+        typer.echo(
+            f"[colab] Runtime verification failed for session '{name}': {e}",
+            err=True,
+        )
+        _stop_unverified(name, session_state)
+        raise typer.Exit(code=1)
+
+    if actual is None:
+        typer.echo(
+            f"[colab] Runtime verification failed for session '{name}': "
+            f"assignment '{session_state.endpoint}' not found on server.",
+            err=True,
+        )
+        _stop_unverified(name, session_state)
+        raise typer.Exit(code=1)
+
+    actual_variant, actual_accelerator, actual_shape = actual
+    if (
+        actual_variant.name != expected_variant.value
+        or actual_accelerator != expected_accelerator
+        or actual_shape != expected_shape
+    ):
+        expected_desc = _format_runtime_spec(
+            expected_accelerator.value, expected_variant.value, expected_shape
+        )
+        actual_desc = _format_runtime_spec(
+            actual_accelerator.value, actual_variant.name, actual_shape
+        )
+        typer.echo(
+            f"[colab] Runtime verification failed for session '{name}': "
+            f"expected {expected_desc}, got {actual_desc}.",
+            err=True,
+        )
+        _stop_unverified(name, session_state)
+        raise typer.Exit(code=1)
+
+    verified_desc = _format_runtime_spec(
+        actual_accelerator.value, actual_variant.name, actual_shape
+    )
+    typer.echo(f"[colab] Verified session '{name}': {verified_desc}.")
 
 
 def assign_runtime(
@@ -210,6 +317,18 @@ def new(
             ),
         ),
     ] = False,
+    verify: Annotated[
+        bool,
+        typer.Option(
+            "-v",
+            "--verify",
+            help=(
+                "Verify the created session matches the requested runtime "
+                "type (variant, accelerator, and machine shape). Stops the "
+                "session and exits 1 on mismatch."
+            ),
+        ),
+    ] = False,
 ):
     """Create a new session"""
     from colab_cli.common import state
@@ -270,6 +389,17 @@ def new(
             "machine_shape": s.machine_shape,
         },
     )
+    if verify:
+        _verify_created_session(
+            name=name,
+            session_state=s,
+            res=res,
+            expected_variant=variant,
+            expected_accelerator=accelerator,
+            expected_shape=(
+                Shape.HIGH_RAM if shape == Shape.HIGH_RAM else Shape.STANDARD
+            ),
+        )
     typer.echo("[colab] Session READY.")
 
 
@@ -378,7 +508,7 @@ def status(
         _print_status_for(s)
 
 
-def _stopOne(name: str, s: SessionState) -> None:
+def _stopOne(name: str, s: SessionState, *, reason: str = "user_requested") -> None:
     """Terminate a single session (kernel, backend, local store)."""
     from colab_cli.common import state
 
@@ -389,7 +519,7 @@ def _stopOne(name: str, s: SessionState) -> None:
         pass
     state.client.unassign(s.endpoint)
     state.store.remove(name)
-    state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
+    state.history.log_event(name, "session_terminated", {"reason": reason})
 
 
 def stop(
