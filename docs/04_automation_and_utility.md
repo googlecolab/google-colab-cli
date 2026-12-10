@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-04: `colab auth` now answers the kernel's `input_request`: the stdin hook sends an `input_reply` on the stdin channel instead of only returning the typed value (which `jupyter_kernel_client` discards), prints `content.prompt` instead of the raw message, uses `getpass` for password prompts, and logs `***` in history for those. Added `tests/test_runtime_stdin.py`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
 2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
@@ -118,8 +119,10 @@ How each provider supplies the scopes:
     google.colab import auth auth.authenticate_user()`
 -   **Handling**: Setting `USE_AUTH_EPHEM` to `'0'` forces the kernel to print a
     standard `gcloud` verification URL and trigger an `input_request` message on
-    the `iopub` channel. The CLI intercepts this via a `stdin_hook` and prompts
-    the user locally, returning the code to unlock the kernel.
+    the `stdin` channel. `ColabRuntime.execute_code(allow_stdin=True)` wraps the
+    kernel client's `stdin_hook`, prints `content.prompt` locally (via `getpass`
+    for password prompts), and sends the typed value back as an `input_reply`
+    so the kernel's `input()` returns.
 
 ### 2. Package Installation (`colab install`)
 
@@ -364,6 +367,10 @@ TDD is mandatory for all automation features.
 -   **Test Case**: Verify `colab drivemount` correctly injects `drive.mount()`
     commands and registers the `colab_request_hook` to intercept credential
     propagation events.
+-   **Test Case**: Verify `ColabRuntime.execute_code(allow_stdin=True)` answers
+    each `input_request` with an `input_reply`: prompt text, `getpass` for
+    password prompts, `"\x04"` on EOF, no reply on Ctrl-C or when a channel
+    already has a queued message (`tests/test_runtime_stdin.py`).
 
 ### 2. History Capture
 
