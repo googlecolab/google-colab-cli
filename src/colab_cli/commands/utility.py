@@ -441,14 +441,16 @@ def init_gcp_project_for_public_api(
     from colab_cli.auth import ADC_SCOPES
     from colab_cli.common import state
 
-    if existing_project is not None and new_project_name is not None:
+    existing_project = (existing_project or "").strip()
+    new_project_name = (new_project_name or "").strip()
+    if existing_project and new_project_name:
         _fail("Pass at most one of --existing-project or --new-project-name.", code=2)
-    create = existing_project is None
-    if create and new_project_name is None:
-        new_project_name = f"colab-cli-public-api-{secrets.token_hex(4)}"
-    project = (new_project_name if create else existing_project).strip()
-    if not project:
-        _fail("The project ID must not be blank.", code=2)
+    create = not existing_project
+    project = (
+        existing_project
+        or new_project_name
+        or f"colab-cli-public-api-{secrets.token_hex(4)}"
+    )
 
     gcloud = shutil.which("gcloud")
     if gcloud:

@@ -131,14 +131,19 @@ def test_existing_project_skips_login_and_create(cli_state, verify_calls, mocker
     assert [name for name, _, _ in verify_calls] == ["whoami", "test_public_api"]
 
 
-def test_no_flags_creates_project_with_random_default_name(
-    cli_state, verify_calls, mocker
+@pytest.mark.parametrize(
+    "args",
+    [[], ["--existing-project", "", "--new-project-name", " "]],
+    ids=["no_flags", "blank_flags"],
+)
+def test_unset_or_blank_flags_create_project_with_random_default_name(
+    cli_state, verify_calls, mocker, args
 ):
     mock_run = _mock_gcloud(mocker, [0, 1, 0, 0, 0, 0] * 2)
 
     names = []
     for _ in range(2):
-        result = runner.invoke(app, [COMMAND])
+        result = runner.invoke(app, [COMMAND, *args])
         assert result.exit_code == 0, result.output
         names.append(cli_state.settings_store.load().quota_project)
 
@@ -154,12 +159,10 @@ def test_no_flags_creates_project_with_random_default_name(
     "args",
     [
         ["--existing-project", "a", "--new-project-name", "b"],
-        ["--existing-project", " "],
-        ["--new-project-name", ""],
         [PROJECT],
         ["--project", PROJECT],
     ],
-    ids=["both", "blank_existing", "blank_new", "positional", "old_project_flag"],
+    ids=["both", "positional", "old_project_flag"],
 )
 def test_invalid_arguments_exit_2_before_running_gcloud(
     cli_state, verify_calls, mocker, args
