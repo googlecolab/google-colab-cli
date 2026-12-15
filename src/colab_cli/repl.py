@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import datetime
+import logging
 from typing import Any, List, Optional
 
 from prompt_toolkit import PromptSession
@@ -26,6 +27,8 @@ from rich.text import Text
 
 from colab_cli.runtime import ColabRuntime
 from colab_cli.utils import handle_image, render_display_data
+
+logger = logging.getLogger(__name__)
 
 
 class ColabREPL:
@@ -110,16 +113,21 @@ class ColabREPL:
 
     def execute(self, code: str):
         if self.session_name:
-            from colab_cli.common import state
+            from colab_cli.common import state, update_matching_state
+            from colab_cli.state import StoreError
 
-            s = state.store.get(self.session_name)
+            try:
+                s = state.store.get(self.session_name)
+            except StoreError as e:
+                logger.warning("Could not read session state: %s", e)
+                s = None
             if s:
                 s.last_execution = (
                     "REPL",
                     None,
                     datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 )
-                state.store.add(s)
+                update_matching_state(self.session_name, s, log=logger)
 
         try:
             outputs = self.runtime.execute_code(

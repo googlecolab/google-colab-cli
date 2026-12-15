@@ -30,12 +30,29 @@ import keyring
 from keyring.errors import KeyringError
 
 from colab_cli.auth import KEYRING_SERVICE_NAME, KEYRING_USERNAME
-from colab_cli.commands.ssh import _proxy_command, _ssh_base_args
+from colab_cli.commands.ssh import _ssh_base_args
 from colab_cli.common import State
+from colab_cli.state import SessionState
 
 
 def has_oauth2_token() -> bool:
     return bool(keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME))
+
+
+def ssh_args(session: SessionState, key: str | None) -> list[str]:
+    """Returns the ssh argv whose ProxyCommand also stops the runtime.
+
+    Args:
+      session: Session record whose ProxyCommand will be executed.
+      key: Optional path to the SSH identity key file.
+
+    Returns:
+      Command-line argument list for invoking ``ssh`` with ``--rm``.
+    """
+    args = _ssh_base_args(session, key, "proxy")
+    proxy = next(i for i, a in enumerate(args) if a.startswith("ProxyCommand="))
+    args[proxy] = f"{args[proxy]} --rm"
+    return args
 
 
 def colab(*args, check=True):
@@ -83,8 +100,7 @@ def main():
                 raise RuntimeError("Created session missing from local state")
             endpoint = session.endpoint
             print(f"Created endpoint: {endpoint}", flush=True)
-            proxy = _proxy_command(session, key, "proxy") + " --rm"
-            args = _ssh_base_args(proxy, key)
+            args = ssh_args(session, key)
             args.extend(
                 [
                     "-F",

@@ -37,6 +37,7 @@ echo "$HELP"
 
 fail=0
 for needle in "--proxy-mode" "--identity" "--session" "--gpu" "--tpu" "--rm" \
+  "--attach" "--high-mem" \
   "Connect to a Colab runtime via SSH"; do
   if ! printf '%s' "$HELP" | grep -q -- "$needle"; then
     echo "FAIL: '$needle' missing from 'colab ssh --help'"
@@ -197,7 +198,7 @@ echo "[*] Stopping session (REAL API CALL)..."
 uv run colab $AUTH_FLAGS --config "$SESSION_FILE" stop -s "$SESSION_NAME"
 SESSIONS_OUT=$(uv run colab $AUTH_FLAGS --config "$SESSION_FILE" sessions 2>&1)
 echo "$SESSIONS_OUT"
-if ! echo "$SESSIONS_OUT" | grep -q "No active sessions found on server."; then
+if ! echo "$SESSIONS_OUT" | grep -q "No runtimes found for"; then
   echo "[FAILURE] After stop, the server still reports active sessions"
   echo "          (possible orphan VM — investigate)."
   exit 1

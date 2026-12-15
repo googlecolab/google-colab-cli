@@ -12,20 +12,65 @@ below corresponds to a tag of the same name.
 
 ### Changed
 
-- **ssh:** Every `colab ssh` WebSocket now sends `X-Colab-Client-Agent: colab-cli` and the query values `colab-client-agent=colab-cli` and `colab-client-agent=ssh-mode-<mode>`, where the mode is `interactive` for plain `colab ssh`, `cmd` for `colab ssh -- CMD`, and `proxy` otherwise.
+- **ssh:** Every `colab ssh` WebSocket now sends
+  `X-Colab-Client-Agent: colab-cli` and the query values
+  `colab-client-agent=colab-cli` and `colab-client-agent=ssh-mode-<mode>`,
+  where the mode is `interactive` for plain `colab ssh`, `cmd` for
+  `colab ssh -- CMD`, and `proxy` otherwise. An attached session also sends
+  `colab-client-agent=ssh-attach`.
 - **ssh:** When the server rejects a connection with HTTP 429 and reports its
   SSH session limit, `colab ssh` now says the limit is reached (N of N sessions
   in use on the runtime) and that the limit depends on the Colab plan. A 429
   without a usable limit keeps the previous message.
+- **sessions:** An empty `colab sessions` now says `No runtimes found for
+  <account> on <site>` and that sandbox, local and custom GCE runtimes are not
+  listed, instead of `No active sessions found on server.` The `--attach` error
+  for an unlisted endpoint says the same for that endpoint and adds a remedy.
+  Scripts that check for an empty listing should match `No runtimes found for`.
 
 ### Added
 
+- **ssh:** `colab ssh --attach ENDPOINT` connects to a runtime opened
+  elsewhere, such as a notebook (interactive shell in `/content`, `-- CMD`, or
+  `--proxy-mode` bridge). The endpoint must
+  be listed for the CLI's account (an unlisted endpoint is an error that names
+  the CLI's account), and `--attach` never creates, stops or unassigns a
+  runtime. The listed proxy URL, token, variant and machine shape
+  are saved as an attached session in `sessions.json` only once a connection
+  succeeds, so a failed handshake or missing key changes nothing. `-s`, `--gpu`,
+  `--tpu`, `--high-mem` and `--force` are refused with `--attach`, `--force` is
+  refused on attached sessions, `--rm` is ignored, an endpoint or name a CLI
+  session uses is refused in favor of `colab ssh -s NAME`, and an endpoint that
+  an attached session of another runtime already uses as its name is refused
+  with `colab stop -s NAME`. Handshake 401, 404,
+  429 and 502 failures on attached sessions give attach-specific advice without
+  suggesting `colab new`, `colab stop` or `--force`.
 - **ssh:** `colab ssh [-s NAME] -- CMD` runs one command on an existing runtime and exits with its status. Output is byte-exact when piped (a PTY only when stdin and stdout are terminals), and it never creates a runtime. Its handshake is tagged `ssh-mode-cmd`.
 - **sessions:** Track sessions attached to runtimes the CLI did not create
   in `sessions.json`, refuse unassignment for attached endpoints, make
   `colab stop`, `colab stop --all`, and `colab ssh --rm` remove attached
-  sessions without stopping or unassigning their runtimes, and make
-  `colab run` cleanup keep its record until the runtime is released.
+  sessions without stopping or unassigning their runtimes, make `colab run`
+  cleanup keep its record until the runtime is released, and refuse an
+  attached `NAME` in `colab new -s NAME` and `colab run -s NAME` before any
+  request.
+- **sessions:** Attached sessions are ssh-only: commands other than
+  `colab ssh`, `colab stop`, `colab sessions` and `colab status` refuse an
+  attached session before any request and point to `colab ssh -s NAME`,
+  including `colab url`; commands that load an existing session, `colab url`
+  and `colab ssh` also refuse a CLI session whose runtime is attached and point
+  to `colab stop -s NAME`. Shells and commands that `colab ssh` starts on an
+  attached session pass
+  `-o ForwardAgent=no -o ForwardX11=no -o ControlMaster=no -o ControlPath=none
+  -o ClearAllForwardings=yes -o GSSAPIDelegateCredentials=no -o Tunnel=no` to
+  `ssh`, so agent, X11, and port forwarding, Kerberos credential delegation,
+  tunnel devices, and connection sharing set in `~/.ssh/config` do not apply
+  to them; an `ssh` command or `Host` block of your own that runs
+  `colab ssh --proxy-mode --attach` as its ProxyCommand keeps its own
+  forwarding settings.
+- **sessions:** Without `-s`, the unique-session pick skips attached sessions,
+  and when only attached sessions are stored (or remain after stale ones are
+  pruned) it refuses and names `colab ssh -s NAME` and `colab stop -s NAME`, so
+  bare `colab stop` never acts on an attached runtime.
 
 ### Removed
 
@@ -39,6 +84,36 @@ below corresponds to a tag of the same name.
 
 ### Fixed
 
+- **ssh:** `colab ssh --proxy-mode -s NAME` reads the runtime listing before
+  it creates a runtime named NAME. A NAME that is already one of your runtimes,
+  such as a notebook's endpoint, exits 1 and points at
+  `colab ssh --proxy-mode --attach NAME` instead of creating a second runtime,
+  and a failed listing exits 1 without creating one. A stored session connects
+  without the listing, as before.
+- **run:** `colab run` cleanup forgets a CLI session whose runtime is attached
+  instead of unassigning it, never unassigns an attached record, prints a
+  `colab stop -s NAME` retry hint and exits non-zero when a damaged
+  `sessions.json` stops cleanup, and keeps the record while exiting non-zero
+  when the client refuses to unassign an attached runtime.
+- **sessions:** The ProxyCommand that `colab ssh` starts for an attached session
+  passes `--attach ENDPOINT`, so a record removed in between cannot make it
+  create a runtime; it saves an attached record for that endpoint, named after
+  the endpoint.
+- **ssh:** A failed `colab ssh` handshake prints the server's response body
+  with each character that cannot be printed replaced by `?`, so escape
+  sequences in it never reach the terminal.
+
+- **security:** The debug log now also masks the proxy `url` of each runtime in
+  a logged runtime listing, as defense in depth: the runtime proxy token is the
+  secret, and it was already masked. The runtime's host can still appear in
+  urllib3's connection and request lines, such as
+  `Starting new HTTPS connection (1): HOST:443`.
+- **security:** On POSIX systems, a `sessions.json` file or its lock that is a
+  symbolic link, is not a regular file (such as a FIFO or a directory) or
+  belongs to another user is refused with a one-line error instead of being
+  followed or opened, one the user owns that cannot be made private (0600) is
+  refused instead of being used as it is, and a `sessions.json` file that
+  cannot be read or parsed is refused instead of being read as empty.
 - **ssh:** `colab --config FILE ssh` and `colab --auth adc ssh` now keep those options in the ProxyCommand that `colab ssh` starts, so it uses the same sessions file and auth provider instead of the defaults.
 - **security:** Create the debug log (`~/.config/colab-cli/colab.log`),
   `sessions.json`, `settings.json` and session history files readable only by

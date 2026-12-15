@@ -87,13 +87,14 @@ def url(
     # elsewhere in this module and avoid a circular import via colab_cli.common.
     from urllib.parse import quote
 
-    from colab_cli.common import state
+    from colab_cli.common import refuse_attached_session, state
 
     name = state.resolve_session(session)
     s = state.store.get(name)
     if not s:
         typer.echo(f"[colab] Session '{name}' not found.", err=True)
         raise typer.Exit(code=1)
+    refuse_attached_session(state.store, name, s)
 
     # Strip a trailing slash so we don't produce `https://host//notebooks/...`
     # or `https://host//tun/m/...` in the fragment URL.
@@ -220,12 +221,9 @@ def whoami():
     Hidden from `colab --help` because end users shouldn't need it; reach
     it via `colab whoami --help` or by knowing the name.
     """
-    import json
     import urllib.error
-    import urllib.parse
-    import urllib.request
 
-    from colab_cli.auth import get_credentials
+    from colab_cli.auth import get_credentials, token_info
 
     provider = state.auth_provider
 
@@ -252,15 +250,8 @@ def whoami():
         )
         raise typer.Exit(code=1)
 
-    # Hit Google's tokeninfo endpoint. We use stdlib urllib (rather than the
-    # already-authorized `sess`) deliberately: tokeninfo accepts the token as
-    # a query parameter and does NOT want a Bearer header alongside it.
-    qs = urllib.parse.urlencode({"access_token": token})
-    url = f"https://oauth2.googleapis.com/tokeninfo?{qs}"
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
-            body = resp.read().decode("utf-8")
-            info = json.loads(body)
+        info = token_info(token)
     except urllib.error.HTTPError as e:
         # tokeninfo returns 400 for invalid/expired/revoked tokens with a
         # JSON body like {"error":"invalid_token","error_description":"..."}.

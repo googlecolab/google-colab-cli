@@ -20,8 +20,17 @@ import shutil
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch, MagicMock, ANY
+from unittest.mock import ANY, patch
 from colab_cli.cli import main
+from colab_cli.state import SessionState
+
+
+@pytest.fixture(autouse=True)
+def _seed_session(mock_common_state):
+    mock_common_state.resolve_session.return_value = "test-s"
+    mock_common_state.store.get.return_value = SessionState(
+        name="test-s", token="token", url="http://url", endpoint="ep1"
+    )
 
 
 class TestIpynbExec(unittest.TestCase):
@@ -66,20 +75,13 @@ class TestIpynbExec(unittest.TestCase):
         shutil.rmtree(self.temp_dir)
 
     @patch("colab_cli.commands.execution.ColabRuntime")
-    @patch("colab_cli.state.StateStore")
     def test_exec_ipynb(
         self,
-        mock_store_class,
         mock_runtime_class,
     ):
         with patch.object(
             sys, "argv", ["colab", "exec", "-s", "test-s", "-f", self.nb_path]
         ):
-            mock_store = mock_store_class.return_value
-            mock_store.get.return_value = MagicMock(
-                name="test-s", url="http://url", token="token"
-            )
-
             mock_runtime = mock_runtime_class.return_value
             mock_runtime.execute_code.side_effect = [
                 [],  # os.makedirs and os.chdir setup
@@ -105,12 +107,10 @@ class TestIpynbExec(unittest.TestCase):
             )
 
     @patch("colab_cli.commands.execution.ColabRuntime")
-    @patch("colab_cli.state.StateStore")
     @patch("colab_cli.commands.execution.typer.echo")
     def test_exec_ipynb_output_format(
         self,
         mock_echo,
-        mock_store_class,
         mock_runtime_class,
     ):
         nb_path = os.path.join(self.temp_dir, "test_format.ipynb")
@@ -143,11 +143,6 @@ class TestIpynbExec(unittest.TestCase):
         with patch.object(
             sys, "argv", ["colab", "exec", "-s", "test-s", "-f", nb_path]
         ):
-            mock_store = mock_store_class.return_value
-            mock_store.get.return_value = MagicMock(
-                name="test-s", url="http://url", token="token"
-            )
-
             mock_runtime = mock_runtime_class.return_value
             mock_runtime.execute_code.side_effect = [
                 [],  # setup
@@ -164,22 +159,15 @@ class TestIpynbExec(unittest.TestCase):
             mock_echo.assert_any_call("[colab] Executing cell 2/2 - fallback-id-456...")
 
     @patch("colab_cli.commands.execution.ColabRuntime")
-    @patch("colab_cli.state.StateStore")
     @patch("colab_cli.commands.execution.typer.echo")
     def test_exec_ipynb_creates_output_file(
         self,
         mock_echo,
-        mock_store_class,
         mock_runtime_class,
     ):
         with patch.object(
             sys, "argv", ["colab", "exec", "-s", "test-s", "-f", self.nb_path]
         ):
-            mock_store = mock_store_class.return_value
-            mock_store.get.return_value = MagicMock(
-                name="test-s", url="http://url", token="token"
-            )
-
             mock_runtime = mock_runtime_class.return_value
             mock_runtime.execute_code.side_effect = [
                 [],
@@ -212,22 +200,15 @@ class TestIpynbExec(unittest.TestCase):
             self.assertEqual(output_nb.cells[2].outputs[0].text, "cell 2\n")
 
     @patch("colab_cli.commands.execution.ColabRuntime")
-    @patch("colab_cli.state.StateStore")
     @patch("colab_cli.commands.execution.typer.echo")
     def test_exec_ipynb_cell_error_stops_and_exits_nonzero(
         self,
         mock_echo,
-        mock_store_class,
         mock_runtime_class,
     ):
         with patch.object(
             sys, "argv", ["colab", "exec", "-s", "test-s", "-f", self.nb_path]
         ):
-            mock_store = mock_store_class.return_value
-            mock_store.get.return_value = MagicMock(
-                name="test-s", url="http://url", token="token"
-            )
-
             mock_runtime = mock_runtime_class.return_value
             mock_runtime.execute_code.side_effect = [
                 [],
