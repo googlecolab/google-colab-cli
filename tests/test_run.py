@@ -16,6 +16,7 @@
 execution that bundles `colab new` + `colab exec` + `colab stop`.
 """
 
+import logging
 from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
@@ -26,13 +27,14 @@ from typer.testing import CliRunner
 from colab_cli.cli import app
 from colab_cli.client import (
     Accelerator,
+    AttachedRuntimeError,
     ColabRequestError,
     PostAssignmentResponse,
     RuntimeProxyInfo,
     TooManyAssignmentsError,
     Variant,
 )
-from colab_cli.state import SessionState
+from colab_cli.state import SessionState, StateStore
 
 runner = CliRunner()
 
@@ -489,6 +491,7 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
     mock_runtime_class,
     assign_response,
     script_path,
+    caplog,
 ):
     mock_client.assign.return_value = assign_response
     mock_runtime_class.return_value.execute_code.return_value = []
@@ -498,9 +501,11 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
     mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
     mock_store.get.side_effect = lambda name: persisted.get("s")
 
-    result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+    with caplog.at_level(logging.WARNING, logger="colab_cli.commands.run"):
+        result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
 
     assert result.exit_code == 0, result.output
+    mock_runtime_class.return_value.stop.assert_any_call(shutdown_kernel=True)
     mock_client.unassign.assert_called_once_with("ep-123")
     mock_store.remove.assert_not_called()
     terminated_events = [
@@ -509,8 +514,9 @@ def test_run_teardown_keeps_local_session_when_unassign_fails(
         if len(c.args) >= 2 and c.args[1] == "session_terminated"
     ]
     assert not terminated_events
-    assert "Failed to stop session 'demo'" in result.stderr
-    assert "colab stop -s demo" in result.stderr
+    assert "Failed to unassign session" in caplog.text
+    assert "[colab] Failed to stop session 'demo' (network down)." in result.stderr
+    assert "Run `colab stop -s demo` to retry." in result.stderr
     assert "Session terminated." not in result.stderr
 
 
@@ -819,3 +825,109 @@ def test_run_with_timeout_flag(
     code_calls = mock_runtime.execute_code.call_args_list
     body_call = next(c for c in code_calls if "hello from script" in c.args[0])
     assert body_call.kwargs.get("timeout") == 3600.0
+
+
+def test_teardown_preserves_concurrent_attached_record(
+    mock_common_state,
+    mock_client,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+    tmp_path,
+):
+    store = StateStore(str(tmp_path / "sessions.json"))
+    mock_common_state.store = store
+    mock_common_state.get_session.side_effect = lambda name, **_: store.get(name)
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+
+    def attach_same_name_during_unassign(endpoint):
+        store.add(
+            SessionState(
+                name="job1",
+                token="t2",
+                url="http://u2",
+                endpoint="ep-attached",
+                attached=True,
+            )
+        )
+
+    mock_client.unassign.side_effect = attach_same_name_during_unassign
+
+    result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_client.unassign.assert_called_once_with("ep-123")
+    preserved = store.get("job1")
+    assert preserved is not None
+    assert preserved.attached is True
+    assert preserved.endpoint == "ep-attached"
+
+
+def test_teardown_skips_kernel_and_keeps_attached_record(
+    mock_common_state,
+    mock_client,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+    tmp_path,
+):
+    store = StateStore(str(tmp_path / "sessions.json"))
+    mock_common_state.store = store
+    mock_common_state.get_session.side_effect = lambda name, **_: store.get(name)
+    mock_client.assign.return_value = assign_response
+    mock_client.unassign.side_effect = AttachedRuntimeError("attached")
+
+    def add_attached_mid_run(code, **kwargs):
+        if "hello from script" in code:
+            store.add(
+                SessionState(
+                    name="nb1",
+                    token="t",
+                    url="http://u",
+                    endpoint="ep-123",
+                    attached=True,
+                )
+            )
+        return []
+
+    mock_runtime_class.return_value.execute_code.side_effect = add_attached_mid_run
+
+    result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_runtime_class.return_value.stop.assert_called_once_with()
+    assert store.get("job1") is not None
+    assert store.get("nb1") is not None
+    assert "colab stop -s job1" in result.stderr
+
+
+def test_teardown_skips_kernel_shutdown_when_fresh_record_attached(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+):
+    mock_client.assign.return_value = assign_response
+    mock_store.is_attached_endpoint.return_value = False
+    mock_store.get.return_value = None
+
+    def mark_attached_during_run(code, **kwargs):
+        if "hello from script" in code:
+            mock_store.get.return_value = SessionState(
+                name="job1",
+                token="t",
+                url="http://u",
+                endpoint="ep-123",
+                attached=True,
+            )
+        return []
+
+    mock_runtime_class.return_value.execute_code.side_effect = mark_attached_during_run
+
+    result = runner.invoke(app, ["run", "-s", "job1", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_runtime_class.return_value.stop.assert_called_once_with()
+    mock_client.unassign.assert_called_once_with("ep-123")

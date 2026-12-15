@@ -45,9 +45,16 @@ def mock_session():
     )
 
 
+@pytest.fixture
+def mock_state(mock_common_state, tmp_path):
+    mock_common_state.get_session.side_effect = None
+    mock_common_state.store.is_attached_endpoint.return_value = False
+    mock_common_state.settings_store.path = str(tmp_path / "settings.json")
+    return mock_common_state
+
+
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_auth(mock_state, mock_runtime_class, mock_session):
+def test_cli_auth(mock_runtime_class, mock_state, mock_session):
     mock_state.get_session.return_value = mock_session
     mock_state.resolve_session.return_value = "test-session"
 
@@ -71,8 +78,7 @@ def test_cli_auth(mock_state, mock_runtime_class, mock_session):
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_install(mock_state, mock_runtime_class, mock_session):
+def test_cli_install(mock_runtime_class, mock_state, mock_session):
     mock_state.get_session.return_value = mock_session
     mock_state.resolve_session.return_value = "test-session"
 
@@ -95,8 +101,7 @@ def test_cli_install(mock_state, mock_runtime_class, mock_session):
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_drivemount(mock_state, mock_runtime_class, mock_session):
+def test_cli_drivemount(mock_runtime_class, mock_state, mock_session):
     mock_state.get_session.return_value = mock_session
     mock_state.resolve_session.return_value = "test-session"
 
@@ -121,8 +126,7 @@ def test_cli_drivemount(mock_state, mock_runtime_class, mock_session):
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
-def test_cli_auth_uses_long_timeout(mock_state, mock_runtime_class, mock_session):
+def test_cli_auth_uses_long_timeout(mock_runtime_class, mock_state, mock_session):
     """`colab auth` walks the user through a paste-the-code flow that
     routinely takes >10s, so it must pass a generous timeout to
     runtime.execute_code or the call will TimeoutError mid-flow."""
@@ -195,9 +199,8 @@ def _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_reports_400_without_raw_html(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     """The multi-account 400 must not echo HTML or re-prompt for consent."""
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
@@ -228,9 +231,8 @@ def test_drivefs_hook_reports_400_without_raw_html(
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_does_not_prompt_when_auth_is_not_the_cause(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     """A refusal without an auth URL must not claim Drive authorization is needed."""
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
@@ -251,9 +253,8 @@ def test_drivefs_hook_does_not_prompt_when_auth_is_not_the_cause(
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_reports_token_request_failure(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
     mock_creds.return_value.request.side_effect = [
@@ -271,9 +272,8 @@ def test_drivefs_hook_reports_token_request_failure(
 
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_replies_after_successful_propagation(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys
 ):
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
     mock_creds.return_value.request.side_effect = [
@@ -327,9 +327,8 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     ],
 )
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_run_automation_exits_nonzero_on_kernel_error(
-    mock_state, mock_runtime_class, mock_session, argv
+    mock_runtime_class, mock_state, mock_session, argv
 ):
     """Kernel error outputs in automation commands must exit non-zero after cleanup."""
     mock_state.get_session.return_value = mock_session
@@ -363,9 +362,8 @@ def test_run_automation_exits_nonzero_on_kernel_error(
     ],
 )
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_run_automation_preserves_systemexit_code(
-    mock_state, mock_runtime_class, mock_session, evalue, expected_exit
+    mock_runtime_class, mock_state, mock_session, evalue, expected_exit
 ):
     """SystemExit from kernel code follows CPython exit status semantics."""
     mock_state.get_session.return_value = mock_session
@@ -395,9 +393,8 @@ def test_run_automation_preserves_systemexit_code(
 )
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_reports_unsuccessful_200_propagation(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys, final_body
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys, final_body
 ):
     """HTTP 200 without success=true on dryrun=false must report failure, not success."""
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
@@ -426,9 +423,8 @@ def test_drivefs_hook_reports_unsuccessful_200_propagation(
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_automation_commands_safely_quote_kernel_literals(
-    mock_state, mock_runtime_class, mock_session
+    mock_runtime_class, mock_state, mock_session
 ):
     """Quoted PEP 508 markers and mount paths must produce valid Python source."""
     mock_state.get_session.return_value = mock_session
