@@ -108,8 +108,7 @@ class State:
         if self._client is None:
             settings = self.settings_store.load()
             creds = get_credentials(
-                self.client_oauth_config,
-                provider=self.auth_provider,
+                self.client_oauth_config, provider=self.auth_provider
             )
             use_public = (
                 self.use_public_api

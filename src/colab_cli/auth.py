@@ -274,11 +274,14 @@ BUNDLED_OAUTH_CLIENT_ID = (
 REMOTE_REDIRECT_URI = "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
 
 
-def _extract_client_id(client_config: dict) -> Optional[str]:
-    for key in ("installed", "web"):
-        section = client_config.get(key)
-        if isinstance(section, dict) and isinstance(section.get("client_id"), str):
-            return section["client_id"]
+def _custom_client_id(client_config) -> Optional[str]:
+    """Returns the config's OAuth client ID unless it is absent or the bundled one."""
+    if isinstance(client_config, dict):
+        for key in ("installed", "web"):
+            section = client_config.get(key)
+            if isinstance(section, dict) and isinstance(section.get("client_id"), str):
+                client_id = section["client_id"]
+                return None if client_id == BUNDLED_OAUTH_CLIENT_ID else client_id
     return None
 
 
@@ -290,8 +293,8 @@ def _run_remote_flow(client_config: dict) -> Credentials:
     code for credentials. See ``REMOTE_REDIRECT_URI`` for why this is preferred
     over a localhost server or the blocked OOB flow.
     """
-    client_id = _extract_client_id(client_config)
-    if client_id and client_id != BUNDLED_OAUTH_CLIENT_ID:
+    client_id = _custom_client_id(client_config)
+    if client_id:
         logger.warning(
             "Starting remote OAuth flow with non-bundled client_id %r; %s is "
             "registered only to the bundled Google Cloud SDK client, so Google "
@@ -325,12 +328,8 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
     if os.path.exists(config_path):
         with open(config_path, "r") as f:
             client_config = json.load(f)
-        client_id = (
-            _extract_client_id(client_config)
-            if isinstance(client_config, dict)
-            else None
-        )
-        if client_id and client_id != BUNDLED_OAUTH_CLIENT_ID:
+        client_id = _custom_client_id(client_config)
+        if client_id:
             logger.warning(
                 "Loaded non-bundled OAuth client config from %s (client_id=%r). "
                 "Against colaboratory.googleapis.com, ensure the API is enabled on "

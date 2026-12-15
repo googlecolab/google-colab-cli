@@ -932,6 +932,7 @@ def test_cli_public_api_respects_settings_json(
 def test_cli_test_public_api_reports_status_and_setup_steps(mock_common_state):
     help_res = runner.invoke(app, ["--help"])
     assert "test-public-api" in help_res.output
+    assert "whoami" in help_res.output
 
     mock_common_state.settings_store.load.return_value = Settings()
     mock_common_state.client.check_api_access.return_value = (False, True)

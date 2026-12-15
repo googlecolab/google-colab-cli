@@ -207,7 +207,7 @@ def log(
 
 
 def whoami():
-    """[debug] Print the active credentials' identity, scopes, and expiry.
+    """Show the signed-in account, its scopes, token expiry and quota project.
 
     Mints an access token using the same path the rest of the CLI uses
     (`auth.get_credentials(...)` honoring the global `--auth=...` flag),
@@ -216,9 +216,6 @@ def whoami():
     colab.pa.googleapis.com 403-ing" — the answer is almost always a
     missing scope or a token whose `email` doesn't match what you
     expected.
-
-    Hidden from `colab --help` because end users shouldn't need it; reach
-    it via `colab whoami --help` or by knowing the name.
     """
     import json
     import urllib.error
@@ -623,9 +620,7 @@ def register(app: typer.Typer):
     app.command(name="url")(url)
     app.command(name="version")(version_command)
     app.command(name="update")(update_command)
-    # Developer-only debugging aid; hidden from `colab --help` but still
-    # reachable via `colab whoami` / `colab whoami --help`.
-    app.command(name="whoami", hidden=True)(whoami)
+    app.command(name="whoami")(whoami)
     app.command(name="test-public-api")(test_public_api)
     app.command(name="init-gcp-project-for-public-api")(init_gcp_project_for_public_api)
     app.command(name="readme")(readme)

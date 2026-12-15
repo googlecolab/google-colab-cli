@@ -136,6 +136,7 @@ Run `colab <command> --help` to view specific options, defaults, and detailed he
 | `colab usage` | Show account compute-unit usage rate and balance |
 | `colab pay` | Open the Colab subscription page to manage compute units |
 | `colab version` | Print the installed version of the CLI |
+| `colab whoami` | Show the signed-in account, its scopes, token expiry and quota project |
 | `colab update [--install]` | Check for a newer release (and optionally upgrade the CLI in place) |
 | `colab init-gcp-project-for-public-api [--existing-project ID \| --new-project-name ID]` | Set up the GCP quota project the Colab Public API needs |
 | `colab test-public-api` | Check access to the Colab Public API and print setup steps |
