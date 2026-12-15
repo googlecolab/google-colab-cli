@@ -2,6 +2,7 @@
 log:
 2026-12-05: `colab ssh` now passes `-o ControlMaster=no -o ControlPath=none` so `Host *` multiplexing in `~/.ssh/config` cannot route commands for one session to another session's runtime (discussion #247).
 2026-12-04: `colab ssh` no longer sends an `Origin` header on the `/colab/ssh` upgrade (`suppress_origin=True`); the runtime rejects an upgrade that carries one with HTTP 403.
+2026-12-03: `colab status` now shows a session as busy while any live `colab ssh` process holds it (`BUSY (ssh)` for an interactive shell with `ssh_started` in `colab log`, `BUSY (ssh(cmd))` for `colab ssh -- CMD`, and `BUSY (ssh(proxy))` for `--proxy-mode`, both after a successful handshake with `ssh_proxy_started`). Each holding process keeps an exclusive OS lock on its own empty `0600` file in a `0700` per-session directory under `0700` `ssh-holders/` next to `sessions.json` (and pre-existing holder directories are tightened to `0700`), without writing to `sessions.json`; overlapping sessions stay busy until the last one ends, a refused handshake holds nothing, a killed process drops at the next `colab status` or session removal (`colab stop` / session pruning), and empty per-session directories are removed on `unregister` or session removal.
 2026-11-27: Fixed `colab ssh` under Git for Windows' MSYS `ssh` (`/usr/bin/ssh` in Git Bash): ProxyCommand path arguments now use forward slashes on Windows (bash stripped the backslashes, failing with `D:Projects...python.exe: not found`), and `UserKnownHostsFile` is `/dev/null` when `ssh.exe` is an MSYS/Cygwin build (it wrote the host key to a `./nul` file). Native Windows OpenSSH keeps `nul`. Verified live from Git Bash and PowerShell (OpenSSH_for_Windows 9.5), and `integration/repro_windows_ssh/test.py` passed.
 2026-11-23: Updated `integration/repro_windows_ssh/test.py` to check cached OAuth2 credentials via the OS `keyring` (`KEYRING_SERVICE_NAME` / `KEYRING_USERNAME`) instead of the removed `TOKEN_CONFIG_PATH`, and added portable import and prerequisite-skip regression tests in `tests/test_windows_ssh.py`.
 2026-11-09: `--identity/-i` now accepts either a `.pub` public key or a private key path: `_resolve_pubkey` reads the `.pub` file directly when present before falling back to `_pubkey_from_identity` (`ssh-keygen -y -f`), and `_ssh_base_args` strips `.pub` for `ssh -i` when the sibling private key exists on disk.
@@ -130,7 +131,29 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    Windows has no SIGHUP, so registration skips it and retains SIGTERM/SIGINT.
    Forced process termination on Windows can also bypass cleanup; this change
    does not guarantee teardown after a killed process.
-6. **Error handling**: The WebSocket upgrade maps each common HTTP status to an
+6. **Session lifecycle**: `colab status` shows a session as busy while any
+   live `colab ssh` process holds it: an interactive shell holds it from just
+   before `ssh` starts until it returns, as `BUSY (ssh)`, and logs
+   `ssh_started` for `colab log`. A `--proxy-mode` bridge holds it from a
+   successful handshake until it ends, as `BUSY (ssh(proxy))`, and logs
+   `ssh_proxy_started`; a refused handshake (for example HTTP 429) holds
+   nothing. A `-- CMD` run's ProxyCommand child holds it the same way, as
+   `BUSY (ssh(cmd))`. The shell's own `--proxy-mode` child also holds the
+   session (and logs `ssh_proxy_started`); status prefers `ssh`, then
+   `ssh(cmd)`, then `ssh(proxy)`. Overlapping sessions each hold it, so the
+   session stays busy until the last one ends. Each holding process keeps an
+   exclusive OS lock on its own empty `0600` file in a `0700` per-session
+   directory (named by a hash of the session name) under `0700` `ssh-holders/`
+   next to `sessions.json` (and pre-existing holder directories are tightened
+   to `0700`). The OS releases that lock however the process ends, so a session
+   killed with `kill -9`, a bridge ended by a signal without `--rm`, or one
+   that OpenSSH for Windows terminates drops at the next `colab status` or when
+   the session is removed (`colab stop` or session pruning), which also removes
+   empty per-session directories (on Windows the OS may release the lock a
+   moment later). Where the filesystem offers no file locking, busy state is not
+   tracked. A `running` label set by `exec`, `repl` or `run` is shown first.
+   `colab ssh` never reads any of this to decide whether to connect.
+7. **Error handling**: The WebSocket upgrade maps each common HTTP status to an
    actionable message:
 
    | Status | Meaning surfaced to the user |
@@ -143,7 +166,7 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    | 502 | Runtime `sshd` unreachable — runtime may be unhealthy |
    | other / none | Raw status or a network-check hint |
 
-7. **Remote command**: `-- CMD` resolves an existing session and runs CMD as
+8. **Remote command**: `-- CMD` resolves an existing session and runs CMD as
    described under Remote command. Its ProxyCommand child (mode `cmd`) only
    resolves the session too, so neither process creates a runtime.
 

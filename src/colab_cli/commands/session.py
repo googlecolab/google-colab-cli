@@ -32,7 +32,7 @@ from colab_cli.client import (
     shape_display_label,
 )
 from colab_cli.utils import get_status_code
-from colab_cli.state import SessionState
+from colab_cli.state import SessionState, ssh_busy_label
 from colab_cli.runtime import ColabRuntime
 
 
@@ -336,7 +336,13 @@ def sessions_command():
 
 def _print_status_for(s: SessionState) -> None:
     """Print one session's status line plus optional last-execution detail."""
-    status = f"BUSY ({s.running})" if s.running else "IDLE"
+    from colab_cli.common import state
+
+    if s.running:
+        status = f"BUSY ({s.running})"
+    else:
+        busy = ssh_busy_label(state.store.ssh_holders.labels(s.name))
+        status = f"BUSY ({busy})" if busy else "IDLE"
     typer.echo(
         _format_session_line(
             name=s.name,

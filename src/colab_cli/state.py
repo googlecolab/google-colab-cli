@@ -12,9 +12,13 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import collections.abc
 import contextlib
+import hashlib
 import json
 import os
+import re
+import secrets
 from datetime import datetime
 from typing import Dict, Optional, Tuple, Iterator, IO
 
@@ -44,6 +48,151 @@ class UpdateNotice(BaseModel):
     message: str
 
 
+SSH_INTERACTIVE = "ssh"
+SSH_CMD = "ssh(cmd)"
+SSH_PROXY = "ssh(proxy)"
+SSH_LABELS = (SSH_INTERACTIVE, SSH_CMD, SSH_PROXY)
+_HOLDER_LOCK_TIMEOUT_SECONDS = 3
+_HOLDER_NAME = re.compile(
+    rf"[0-9]+-[0-9a-f]{{8}}\.({'|'.join(map(re.escape, SSH_LABELS))})"
+)
+
+
+def ssh_busy_label(labels: collections.abc.Set[str]) -> str | None:
+    """Returns the highest-priority held label in ``SSH_LABELS``, or None."""
+    return next((label for label in SSH_LABELS if label in labels), None)
+
+
+_RELEASE_DELETES = int(filelock.__version__.split(".")[0]) < 4
+
+
+def _delete_and_release(lock: filelock.BaseFileLock) -> None:
+    """Deletes the lock file under the lock on filelock 4+ before releasing.
+
+    filelock 3 and Windows release() already delete the file.
+    """
+    if lock.is_locked and not _RELEASE_DELETES:
+        with contextlib.suppress(OSError):
+            os.unlink(lock.lock_file)
+    lock.release()
+
+
+class SshHolders:
+    """The live ``colab ssh`` processes of each session, kept as lock files.
+
+    A process holding a session keeps an exclusive OS lock on its own empty
+    file, ``<pid>-<random>.<label>``, in the session's directory. The OS drops
+    the lock however the process ends, so a file whose lock can be taken
+    belongs to a process that is gone, and whoever takes that lock deletes it.
+
+    Attributes:
+      directory: The root holding one directory per session.
+    """
+
+    def __init__(self, directory: str):
+        """Initializes the instance."""
+        self.directory = directory
+
+    def session_dir(self, session: str) -> str:
+        """Returns the session's holder directory, named by a hash of the name."""
+        digest = hashlib.sha256(session.encode("utf-8")).hexdigest()[:16]
+        return os.path.join(self.directory, digest)
+
+    def _ensure_session_dir(self, session_dir: str) -> None:
+        for directory in (self.directory, session_dir):
+            os.makedirs(directory, mode=_PRIVATE_DIR_MODE, exist_ok=True)
+            make_private(directory, _PRIVATE_DIR_MODE)
+
+    def register(self, session: str, label: str) -> filelock.BaseFileLock | None:
+        """Marks this process as holding ``session`` until ``unregister``.
+
+        Args:
+          session: The session name.
+          label: One of ``SSH_LABELS``.
+
+        Returns:
+          The held lock to pass to ``unregister``, or None where only soft
+          locks exist, so busy state is not tracked.
+
+        Raises:
+          ValueError: If ``label`` is not one of ``SSH_LABELS``.
+          filelock.Timeout: If the lock is not acquired within
+            ``_HOLDER_LOCK_TIMEOUT_SECONDS`` seconds.
+          OSError: If the holder file cannot be created.
+        """
+        if label not in SSH_LABELS:
+            raise ValueError(f"unknown ssh holder label: {label!r}")
+        self.labels(session)
+        session_dir = self.session_dir(session)
+        self._ensure_session_dir(session_dir)
+        name = f"{os.getpid()}-{secrets.token_hex(4)}.{label}"
+        path = os.path.join(session_dir, name)
+        holder = filelock.FileLock(
+            path,
+            timeout=_HOLDER_LOCK_TIMEOUT_SECONDS,
+            thread_local=False,
+            mode=_OWNER_ONLY_MODE,
+        )
+        try:
+            holder.acquire()
+        except FileNotFoundError:
+            self._ensure_session_dir(session_dir)
+            holder.acquire()
+        if isinstance(holder, filelock.SoftFileLock):
+            holder.release()
+            return None
+        return holder
+
+    def unregister(self, session: str, holder: filelock.BaseFileLock) -> None:
+        """Releases a holder from ``register``, deleting its file; repeatable."""
+        _delete_and_release(holder)
+        self.cleanup_session(session)
+
+    def cleanup_session(self, session: str) -> None:
+        """Deletes unlocked holder files for ``session`` and removes its empty dir.
+
+        Args:
+          session: The session name.
+        """
+        self.labels(session)
+        with contextlib.suppress(OSError):
+            os.rmdir(self.session_dir(session))
+
+    def labels(self, session: str) -> set[str]:
+        """Returns the labels of the live holders of ``session``.
+
+        A holder whose lock is free belongs to a process that is gone; probing
+        it deletes its file. Other entries are left alone. Where only soft locks
+        exist, no holder counts as live.
+
+        Args:
+          session: The session name.
+        """
+        session_dir = self.session_dir(session)
+        try:
+            names = os.listdir(session_dir)
+        except OSError:
+            return set()
+        live = set()
+        for name in names:
+            match = _HOLDER_NAME.fullmatch(name)
+            if not match:
+                continue
+            probe = filelock.FileLock(
+                os.path.join(session_dir, name), timeout=0, mode=_OWNER_ONLY_MODE
+            )
+            try:
+                probe.acquire()
+            except filelock.Timeout:
+                if not isinstance(probe, filelock.SoftFileLock):
+                    live.add(match.group(1))
+            except (OSError, NotImplementedError):
+                continue
+            else:
+                _delete_and_release(probe)
+        return live
+
+
 class Settings(BaseModel):
     update_url: str = "https://pypi.org/pypi/google-colab-cli/json"
     notices_url: str = (
@@ -60,6 +209,7 @@ class Settings(BaseModel):
 
 
 _OWNER_ONLY_MODE = 0o600
+_PRIVATE_DIR_MODE = 0o700
 
 
 def private_opener(path: str, flags: int) -> int:
@@ -70,10 +220,10 @@ def private_opener(path: str, flags: int) -> int:
     return os.open(path, flags, _OWNER_ONLY_MODE)
 
 
-def make_private(path: str) -> None:
-    """Restricts an existing file to owner-only access, ignoring errors."""
+def make_private(path: str, mode: int = _OWNER_ONLY_MODE) -> None:
+    """Restricts an existing path to owner-only access, ignoring errors."""
     with contextlib.suppress(OSError):
-        os.chmod(path, _OWNER_ONLY_MODE)
+        os.chmod(path, mode)
 
 
 class _LockedFileStore:
@@ -146,6 +296,9 @@ class StateStore(_LockedFileStore):
         if not path:
             path = os.path.expanduser("~/.config/colab-cli/sessions.json")
         super().__init__(path)
+        self.ssh_holders = SshHolders(
+            os.path.join(os.path.dirname(self.path), "ssh-holders")
+        )
 
     def _load_raw(self, f) -> Dict[str, SessionState]:
         try:
@@ -183,6 +336,7 @@ class StateStore(_LockedFileStore):
             if name in sessions:
                 del sessions[name]
                 self._save_raw(f, sessions)
+        self.ssh_holders.cleanup_session(name)
 
     def list(self) -> Dict[str, SessionState]:
         with self._lock_shared() as f:
