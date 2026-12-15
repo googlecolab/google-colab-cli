@@ -1,5 +1,7 @@
 ---
 log:
+2026-12-15: `colab ssh` now checks its key before resolving or creating a session (exiting 2 on a missing `--identity` file, accepting either `.pub` or private paths), prefers `~/.ssh/colab_cli_ecdsa` ahead of `id_ecdsa` and `id_ed25519`, and generates a 384-bit ECDSA key there on first use when no usable key exists (sharing one key across parallel runs, explaining why `id_rsa` is skipped, and noting the `IdentityFile` line for `~/.ssh/config` users).
+2026-12-08: Upgraded default SSH key preference and keygen remediation from Ed25519 (`ssh-keygen -t ed25519`) to 384-bit ECDSA (`ssh-keygen -t ecdsa -b 384`, `ecdsa-sha2-nistp384`): `_KEY_TYPES` now checks `~/.ssh/id_ecdsa.pub` before `id_ed25519.pub`, error hints recommend `ssh-keygen -t ecdsa -b 384`, and live integration tests generate P-384 ECDSA keys. Verified live against Colab prod (`ecdsa-sha2-nistp{256,384,521}` and `ssh-ed25519` accepted; `ssh-rsa` rejected).
 2026-12-05: `colab ssh` now passes `-o ControlMaster=no -o ControlPath=none` so `Host *` multiplexing in `~/.ssh/config` cannot route commands for one session to another session's runtime (discussion #247).
 2026-12-04: `colab ssh` no longer sends an `Origin` header on the `/colab/ssh` upgrade (`suppress_origin=True`); the runtime rejects an upgrade that carries one with HTTP 403.
 2026-11-27: Fixed `colab ssh` under Git for Windows' MSYS `ssh` (`/usr/bin/ssh` in Git Bash): ProxyCommand path arguments now use forward slashes on Windows (bash stripped the backslashes, failing with `D:Projects...python.exe: not found`), and `UserKnownHostsFile` is `/dev/null` when `ssh.exe` is an MSYS/Cygwin build (it wrote the host key to a `./nul` file). Native Windows OpenSSH keeps `nul`. Verified live from Git Bash and PowerShell (OpenSSH_for_Windows 9.5), and `integration/repro_windows_ssh/test.py` passed.
@@ -40,7 +42,7 @@ colab ssh [OPTIONS] [-- CMD [ARGS]...]
 |---|---|---|---|
 | `-s`, `--session` | str | auto | Session to connect to. If omitted, uses your only active session, auto-creates one when you have none (not with `-- CMD`), or errors when you have several. |
 | `--proxy-mode` | bool | False | Act as an OpenSSH `ProxyCommand`-compatible WebSocket↔stdio bridge (reads stdin, writes stdout) for `~/.ssh/config`. Every other flag still applies. |
-| `-i`, `--identity` | str | auto | SSH key (`.pub` public key or private key path) for the public key sent to Colab. Default: first of `~/.ssh/id_ed25519.pub`, `id_ecdsa.pub`. |
+| `-i`, `--identity` | str | auto | SSH key (`.pub` public key or private key path) for the public key sent to Colab. Default: first of `~/.ssh/colab_cli_ecdsa`, `id_ecdsa`, `id_ed25519` (else a 384-bit ECDSA key is generated at `~/.ssh/colab_cli_ecdsa`). |
 | `--gpu` | str | None | GPU accelerator for a runtime this command creates (T4, L4, G4, H100, A100). |
 | `--tpu` | str | None | TPU accelerator for a runtime this command creates (v5e1, v6e1). |
 | `--high-mem` | bool | False | Request high-RAM when this command auto-creates a runtime (ignored when connecting to an existing session). |
@@ -63,6 +65,12 @@ first connect, `--gpu/--tpu` size it, and `--rm` makes the host ephemeral. Use a
 where a bare `colab` may not be on `PATH`. External SSH tools run their own
 remote command, so to also land in `/content` add `RequestTTY yes` and
 `RemoteCommand cd /content 2>/dev/null; exec bash -l`.
+
+If `colab ssh` created `~/.ssh/colab_cli_ecdsa` (384-bit ECDSA) for you, also
+add `IdentityFile ~/.ssh/colab_cli_ecdsa`. A config `IdentityFile` works even on
+the first connect, when the ProxyCommand creates the key; `ssh -i` with a
+missing file does not. `--proxy-mode` prints this line when it picks that key;
+adding `--identity ~/.ssh/colab_cli_ecdsa` to the ProxyCommand silences it.
 
 ### Remote command
 `colab ssh [-s NAME] -- CMD [ARGS]...` runs CMD in `/content` on an existing
@@ -89,16 +97,25 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    (via `state.resolve_session`, the same helper the other commands use). Bare
    `colab ssh` uses your only active session; with **no** session it auto-creates
    one (mirrors `colab new`: assign → persist `SessionState`; never with
-   `-- CMD`); with **multiple**
-   it errors and asks you to pick one with `-s`.
+   `-- CMD`); with **multiple** it errors and asks you to pick one with `-s`.
+   Before that, it checks the key: a missing `--identity` file, an empty
+   `--identity` value, an empty `.pub` with no private key, or an unusable or
+   uncreatable default key (such as a stray path or missing `ssh-keygen`) exits 2
+   before any session is resolved or created.
 2. **Connect**: Opens the WebSocket to `wss://<netloc>/colab/ssh?colab-runtime-proxy-token=<token>`
    and sends the resolved public key verbatim in the `X-Colab-Ssh-Pubkey` header
    (no transformation -- the bytes the user controls are exactly what the server
-   receives). Only `ssh-ed25519` / `ecdsa-sha2-nistp{256,384,521}` keys are
-   accepted. It also sends `X-Colab-Client-Agent: colab-cli` and appends
+   receives). Only `ecdsa-sha2-nistp{256,384,521}` / `ssh-ed25519` keys are
+   accepted (with `ssh-keygen -t ecdsa -b 384` recommended). It also sends
+   `X-Colab-Client-Agent: colab-cli` and appends
    `&colab-client-agent=colab-cli&colab-client-agent=ssh-mode-<mode>`: `interactive`
    for plain `colab ssh`, `cmd` for `colab ssh -- CMD`, `proxy` for a
    user-written `ProxyCommand` or an IDE.
+   Without `--identity`, the key is `~/.ssh/colab_cli_ecdsa` (with its `.pub`),
+   then `id_ecdsa`, then `id_ed25519` (each with its `.pub`). The first is passed
+   to `ssh` as `-i`; the other two leave `ssh` its own key choice. With none of
+   them, `colab ssh` generates a 384-bit ECDSA key at `~/.ssh/colab_cli_ecdsa`;
+   parallel first runs share one key.
 3. **Interactive shell**: Spawns the system `ssh` binary with the CLI re-invoked
    as its own `ProxyCommand` (`python -m colab_cli.cli ssh --proxy-mode --colab-internal-mode interactive`), so the
    WebSocket bridge and the interactive shell share one code path. It forces a
@@ -135,7 +152,7 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
 
    | Status | Meaning surfaced to the user |
    | --- | --- |
-   | 400 | Bad/unsupported/missing pubkey, with remediation (`ssh-keygen -t ed25519`) |
+   | 400 | Bad/unsupported/missing pubkey, with remediation (`ssh-keygen -t ecdsa -b 384`) |
    | 401 | Token invalid/expired — try `colab new` |
    | 403 | Forbidden — token lacks permission for this action (feature-off returns 404, not 403) |
    | 404 | SSH not exposed on this runtime — SSH is baked in at creation, so run `colab new` |
@@ -151,10 +168,13 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
 
 ### Unit tests (`tests/test_ssh.py`)
 1. WebSocket URL construction (`wss` for https, `ws` for http; token query param).
-2. Pubkey resolution — `--identity` (reads the matching `.pub` file first,
-   whether passed with or without `.pub`, before falling back to `ssh-keygen -y
-   -f`) and the `~/.ssh` default scan; missing-key and missing-identity exit
-   paths.
+2. Pubkey resolution & key setup — `--identity` (reads the matching `.pub` file
+   first, whether passed with or without `.pub`, before falling back to
+   `ssh-keygen -y -f`), `resolve_default_identity()` (`~/.ssh/colab_cli_ecdsa`
+   -> `id_ecdsa` -> `id_ed25519`), automatic generation and reuse of
+   `~/.ssh/colab_cli_ecdsa` (384-bit ECDSA, with RSA notice, `IdentityFile`
+   hint, write-error cleanup, and parallel first-run sharing), and
+   missing-identity early exits.
 3. The full status→message map (400/401/403/404/429/502/other/none).
 4. Shell quoting for the `ProxyCommand` string.
 5. Session resolution (existing vs missing).

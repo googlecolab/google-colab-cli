@@ -46,15 +46,18 @@ done
 
 echo "== A2: an unknown session exits 2 with an actionable message (offline) =="
 OFFLINE_CFG="$(mktemp -d)/sessions.json"
-A2_OUT="$(uv run colab --config "$OFFLINE_CFG" ssh -s ghost-no-such-session 2>&1)"
+A2_KEY="$(mktemp)"
+A2_OUT="$(uv run colab --config "${OFFLINE_CFG}" ssh -s ghost-no-such-session \
+  -i "${A2_KEY}" 2>&1)"
 A2_RC=$?
+rm -f "${A2_KEY}"
 echo "$A2_OUT"
 if [ "$A2_RC" -ne 2 ]; then
   echo "FAIL: expected exit 2 for an unknown session, got $A2_RC"
   fail=1
 fi
-if ! printf '%s' "$A2_OUT" | grep -q "not found"; then
-  echo "FAIL: expected a 'not found' message for an unknown session"
+if ! printf '%s' "${A2_OUT}" | grep -q "session 'ghost-no-such-session' not found"; then
+  echo "FAIL: expected the unknown-session message"
   fail=1
 fi
 
@@ -96,7 +99,7 @@ fi
 
 TMP_DIR=$(mktemp -d)
 SESSION_FILE="$TMP_DIR/sessions.json"
-KEY="$TMP_DIR/id_ed25519"
+KEY="$TMP_DIR/id_ecdsa"
 RSA_KEY="$TMP_DIR/id_rsa"
 SESSION_NAME="repro-ssh-$(date +%s)"
 
@@ -108,8 +111,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Throwaway ed25519 key (RSA is server-rejected) so we never touch ~/.ssh.
-ssh-keygen -t ed25519 -N "" -f "$KEY" >/dev/null
+# Throwaway ECDSA P-384 key (RSA is server-rejected) so we never touch ~/.ssh.
+ssh-keygen -t ecdsa -b 384 -N "" -f "$KEY" >/dev/null
 
 echo "[*] Creating runtime '$SESSION_NAME' (REAL API CALL)..."
 if ! uv run colab $AUTH_FLAGS --config "$SESSION_FILE" new -s "$SESSION_NAME"; then
