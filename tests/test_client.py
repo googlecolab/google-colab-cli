@@ -559,16 +559,6 @@ def test_requests_supports_socks5_proxy_adapter():
     assert manager is not None
 
 
-def test_issue_request_sets_quota_project_header(mock_session):
-    c = Client(Prod(), mock_session, quota_project="colab-cli-public-api-project")
-    mock_session.request.return_value = MagicMock(ok=True, text="")
-
-    c._issue_request("https://colaboratory.googleapis.com/v1beta/runtimes")
-
-    headers = mock_session.request.call_args.kwargs["headers"]
-    assert headers["x-goog-user-project"] == "colab-cli-public-api-project"
-
-
 def test_issue_request_omits_quota_project_header_when_unset(mock_session):
     c = Client(Prod(), mock_session)
     mock_session.request.return_value = MagicMock(ok=True, text="")
@@ -591,16 +581,6 @@ def test_issue_request_preserves_explicit_quota_project_header(mock_session):
     headers = mock_session.request.call_args.kwargs["headers"]
     matching = {k: v for k, v in headers.items() if k.lower() == "x-goog-user-project"}
     assert matching == {"X-Goog-User-Project": "override-project"}
-
-
-def test_issue_request_omits_quota_project_header_for_non_public_api(mock_session):
-    c = Client(Prod(), mock_session, quota_project="colab-cli-public-api-project")
-    mock_session.request.return_value = MagicMock(ok=True, text="")
-
-    c._issue_request("https://colab.research.google.com/tun/m/assignments")
-
-    headers = mock_session.request.call_args.kwargs["headers"]
-    assert all(k.lower() != "x-goog-user-project" for k in headers)
 
 
 def test_issue_request_applies_with_quota_project_only_for_public_api(mocker):

@@ -262,20 +262,17 @@ class Client:
         Keeping the scoped copy separate ensures tunnel endpoints remain untouched
         while overriding any stale ADC quota project on ``colab_public_api``.
         """
-        if self._public_api_session is not None:
-            return self._public_api_session
-        if not self.quota_project or not isinstance(self.session, AuthorizedSession):
-            return self.session
-        creds = self.session.credentials
-        if hasattr(creds, "with_quota_project"):
-            try:
-                self._public_api_session = AuthorizedSession(
-                    creds.with_quota_project(self.quota_project)
-                )
-                return self._public_api_session
-            except Exception as e:
-                self.logger.debug(f"Could not set quota project on credentials: {e}")
-        self._public_api_session = self.session
+        if self._public_api_session is None:
+            self._public_api_session = self.session
+            if isinstance(self.session, AuthorizedSession):
+                try:
+                    self._public_api_session = AuthorizedSession(
+                        self.session.credentials.with_quota_project(self.quota_project)
+                    )
+                except Exception as e:
+                    self.logger.debug(
+                        f"Could not set quota project on credentials: {e}"
+                    )
         return self._public_api_session
 
     def _auth_error_hint(self, endpoint: str, status_code: int) -> str:
