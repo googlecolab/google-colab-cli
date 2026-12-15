@@ -14,6 +14,9 @@
 
 import base64
 import json
+import os
+import posixpath
+from pathlib import Path
 from urllib.parse import quote
 
 import requests
@@ -97,6 +100,17 @@ class ContentsClient:
         }
 
         return self._request("PUT", remote_path, json_data=payload)
+
+    def mkdir(self, remote_path: str):
+        return self._request("PUT", remote_path, json_data={"type": "directory"})
+
+    def upload_dir(self, local_dir: str, remote_dir: str):
+        for root, _, files in os.walk(local_dir):
+            subdirs = Path(root).relative_to(local_dir).parts
+            remote_root = posixpath.join(remote_dir, *subdirs)
+            self.mkdir(remote_root)
+            for name in files:
+                self.upload(os.path.join(root, name), posixpath.join(remote_root, name))
 
     def download(self, remote_path: str, local_path: str):
         data = self._request("GET", remote_path, params={"content": "1"})

@@ -194,6 +194,28 @@ def test_upload_file(mock_request, client, tmp_path):
     )
 
 
+def test_upload_dir(client, tmp_path):
+    (tmp_path / "sub" / "empty").mkdir(parents=True)
+    (tmp_path / "a.txt").write_text("a")
+    (tmp_path / "sub" / "b.txt").write_text("b")
+    (tmp_path / "sub" / "linked_dir").symlink_to(tmp_path)
+
+    with patch.object(client, "_request") as mock_request:
+        client.upload_dir(str(tmp_path), "content/proj")
+
+    puts = [
+        (call.args[1], call.kwargs["json_data"]["type"])
+        for call in mock_request.call_args_list
+    ]
+    assert puts == [
+        ("content/proj", "directory"),
+        ("content/proj/a.txt", "file"),
+        ("content/proj/sub", "directory"),
+        ("content/proj/sub/b.txt", "file"),
+        ("content/proj/sub/empty", "directory"),
+    ]
+
+
 def test_request_times_out_when_server_stops_responding(client, monkeypatch):
     # A server that accepts the connection but never answers (e.g. the network
     # dropped mid-transfer) must not make upload/download hang forever.
