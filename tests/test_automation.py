@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import ast
 from unittest.mock import MagicMock, mock_open, patch
 import pytest
 from typer.testing import CliRunner
@@ -315,3 +316,143 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     out = capsys.readouterr().out
     assert url in out
     assert "Opened the authorization page" not in out
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["install", "-s", "test-session", "nonexistent-pkg"],
+        ["drivemount", "-s", "test-session"],
+        ["auth", "-s", "test-session"],
+    ],
+)
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_run_automation_exits_nonzero_on_kernel_error(
+    mock_state, mock_runtime_class, mock_session, argv
+):
+    """Kernel error outputs in automation commands must exit non-zero after cleanup."""
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [
+        {
+            "output_type": "error",
+            "ename": "ValueError",
+            "evalue": "mount failed",
+            "traceback": ["ValueError: mount failed"],
+        }
+    ]
+
+    result = runner.invoke(app, argv)
+    assert result.exit_code == 1
+    assert mock_session.running is None
+    mock_runtime.stop.assert_called_once()
+    assert any(
+        call.args[1] == "automation_result"
+        for call in mock_state.history.log_event.call_args_list
+    )
+
+
+@pytest.mark.parametrize(
+    ("evalue", "expected_exit"),
+    [
+        ("0", 0),
+        ("2", 2),
+    ],
+)
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_run_automation_preserves_systemexit_code(
+    mock_state, mock_runtime_class, mock_session, evalue, expected_exit
+):
+    """SystemExit from kernel code follows CPython exit status semantics."""
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [
+        {
+            "output_type": "error",
+            "ename": "SystemExit",
+            "evalue": evalue,
+            "traceback": [],
+        }
+    ]
+
+    result = runner.invoke(app, ["install", "-s", "test-session", "pkg"])
+    assert result.exit_code == expected_exit
+
+
+@pytest.mark.parametrize(
+    "final_body",
+    [
+        'prefix\n{"success": false}',
+        'prefix\n{"success": false, "unauthorized_redirect_uri": "https://auth"}',
+        "<html><body>Unexpected page</body></html>",
+    ],
+)
+@patch("colab_cli.commands.automation.get_credentials")
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivefs_hook_reports_unsuccessful_200_propagation(
+    mock_state, mock_runtime_class, mock_creds, mock_session, capsys, final_body
+):
+    """HTTP 200 without success=true on dryrun=false must report failure, not success."""
+    hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
+    mock_creds.return_value.request.side_effect = [
+        _FakeResponse('prefix\n{"success": true, "token": "tok"}'),
+        _FakeResponse(
+            'prefix\n{"success": false, "unauthorized_redirect_uri": "https://auth"}'
+        ),
+        _FakeResponse(final_body, status_code=200),
+    ]
+    wsclient = MagicMock()
+    wsclient.session.msg.return_value = {}
+
+    with patch("builtins.open", mock_open(read_data="\n")):
+        hook(_drive_request(), wsclient)
+
+    out = capsys.readouterr().out
+    assert "Credentials propagated" not in out
+    assert "could not be propagated" in out
+    wsclient.stdin_channel.send.assert_called_once()
+    logged_events = [
+        call.args[1] for call in mock_state.history.log_event.call_args_list
+    ]
+    assert "drive_auth_success" not in logged_events
+    assert "drive_auth_failed" in logged_events
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_automation_commands_safely_quote_kernel_literals(
+    mock_state, mock_runtime_class, mock_session
+):
+    """Quoted PEP 508 markers and mount paths must produce valid Python source."""
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [{"text": "ok"}]
+
+    spec = "triton>=3.0; sys_platform == 'linux'"
+    res_install = runner.invoke(app, ["install", "-s", "test-session", spec])
+    assert res_install.exit_code == 0
+    install_code = mock_runtime.execute_code.call_args[0][0]
+    install_tree = ast.parse(install_code)
+    assert any(
+        isinstance(node, ast.Constant) and node.value == spec
+        for node in ast.walk(install_tree)
+    )
+
+    mount_path = "/content/drive's_mount"
+    res_mount = runner.invoke(app, ["drivemount", "-s", "test-session", mount_path])
+    assert res_mount.exit_code == 0
+    mount_code = mock_runtime.execute_code.call_args[0][0]
+    mount_tree = ast.parse(mount_code)
+    assert any(
+        isinstance(node, ast.Constant) and node.value == mount_path
+        for node in ast.walk(mount_tree)
+    )
