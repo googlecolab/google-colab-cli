@@ -96,7 +96,7 @@ fi
 
 TMP_DIR=$(mktemp -d)
 SESSION_FILE="$TMP_DIR/sessions.json"
-KEY="$TMP_DIR/id_ed25519"
+KEY="$TMP_DIR/id_ecdsa"
 RSA_KEY="$TMP_DIR/id_rsa"
 SESSION_NAME="repro-ssh-$(date +%s)"
 
@@ -108,8 +108,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Throwaway ed25519 key (RSA is server-rejected) so we never touch ~/.ssh.
-ssh-keygen -t ed25519 -N "" -f "$KEY" >/dev/null
+# Throwaway ECDSA P-384 key (RSA is server-rejected) so we never touch ~/.ssh.
+ssh-keygen -t ecdsa -b 384 -N "" -f "$KEY" >/dev/null
 
 echo "[*] Creating runtime '$SESSION_NAME' (REAL API CALL)..."
 if ! uv run colab $AUTH_FLAGS --config "$SESSION_FILE" new -s "$SESSION_NAME"; then
