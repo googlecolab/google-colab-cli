@@ -204,7 +204,7 @@ class State:
             remove = f", remove it with {cli_command('stop', name)}"
             exit_ssh_only(name, f"{remove}, or pick another name")
 
-    def prune_session(self, name: str, attached: bool | None = None) -> None:
+    def prune_session(self, name: str, *, attached: bool | None = None) -> None:
         """Removes a session from local state.
 
         Args:
@@ -230,7 +230,7 @@ class State:
             self.store.update_matching(name, s)
             return s
         kind = s.attached if isinstance(s.attached, bool) else None
-        self.prune_session(name, kind)
+        self.prune_session(name, attached=kind)
         return None
 
     def get_session(

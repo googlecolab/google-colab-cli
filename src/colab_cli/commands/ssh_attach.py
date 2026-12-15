@@ -181,10 +181,10 @@ def check_options(
       force: Whether ``--force`` was passed.
 
     Raises:
-      typer.Exit: Code 2 when ``session`` is not None or any of ``gpu``,
-        ``tpu``, ``high_mem``, or ``force`` is truthy.
+      typer.Exit: Code 2 when any of ``session``, ``gpu``, or ``tpu`` is not
+        None, or either of ``high_mem`` or ``force`` is truthy.
     """
-    if session is not None or gpu or tpu or high_mem or force:
+    if session is not None or gpu is not None or tpu is not None or high_mem or force:
         typer.echo(
             "[colab] --attach names the runtime itself; it takes no -s, "
             "--gpu, --tpu, --high-mem or --force.",
