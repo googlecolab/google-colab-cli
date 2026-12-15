@@ -50,8 +50,8 @@ CONFIGURE = [
         "colaboratory.googleapis.com",
         f"--project={PROJECT}",
     ],
+    LOGIN,
     [GCLOUD, "auth", "application-default", "set-quota-project", PROJECT],
-    [*LOGIN, f"--billing-project={PROJECT}"],
 ]
 
 
@@ -244,7 +244,7 @@ def test_missing_gcloud_saves_and_verifies_existing_project(
         [0, 1, 0, 0, 5],
         [0, 1, 0, 0, 0, 6],
     ],
-    ids=["login", "create", "enable", "set_quota_project", "relogin"],
+    ids=["login", "create", "enable", "relogin", "set_quota_project"],
 )
 def test_gcloud_failure_aborts_with_its_exit_code(
     cli_state, verify_calls, mocker, returncodes

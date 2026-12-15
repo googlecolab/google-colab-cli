@@ -503,8 +503,8 @@ def init_gcp_project_for_public_api(
             COLAB_PUBLIC_API_SERVICE,
             f"--project={project}",
         )
+        _run_gcloud(gcloud, *login)
         _run_gcloud(gcloud, *adc, "set-quota-project", project)
-        _run_gcloud(gcloud, *login, f"--billing-project={project}")
     elif create:
         _fail(
             "'gcloud' CLI not found on PATH, so the project cannot be created "
