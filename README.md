@@ -69,6 +69,31 @@ colab stop
 
 ---
 
+## Colab Public API Setup
+
+`colab-cli` is moving from the legacy tunnel API to the Colab Public API (`colaboratory.googleapis.com`). The tunnel API is being turned down; see the [announcement](https://github.com/googlecolab/google-colab-cli/issues/289). The Public API needs a GCP *quota project* with the Colab API enabled. No billing account is required.
+
+New and upgrading users can set it up in three steps (requires the [gcloud CLI](https://cloud.google.com/sdk/docs/install)):
+
+```bash
+# 1. Create a quota project named colab-cli-public-api-<8 random hex digits>,
+#    enable the Colab API on it, and save it in ~/.config/colab-cli/settings.json.
+#    This opens a gcloud sign-in.
+colab init-gcp-project-for-public-api
+
+# 2. Check access. "Public API (colaboratory.googleapis.com): OK" means it works.
+colab test-public-api
+
+# 3. Opt in to the Public API (or set COLAB_CLI_PUBLIC_API=1).
+colab --public-api new
+```
+
+* To use a project you already have, run `colab init-gcp-project-for-public-api --existing-project <PROJECT_ID>`. To choose the new project's ID, pass `--new-project-name <PROJECT_ID>`.
+* Without `gcloud`, create a project and enable the Colab API in the [Cloud Console](https://console.cloud.google.com/apis/library/colaboratory.googleapis.com), then pass `--existing-project <PROJECT_ID>`.
+* Until a quota project is saved, every command that talks to Colab prints the API status and these setup steps on stderr.
+
+---
+
 ## Command Index
 
 Run `colab <command> --help` to view specific options, defaults, and detailed help.
@@ -111,7 +136,10 @@ Run `colab <command> --help` to view specific options, defaults, and detailed he
 | `colab usage` | Show account compute-unit usage rate and balance |
 | `colab pay` | Open the Colab subscription page to manage compute units |
 | `colab version` | Print the installed version of the CLI |
+| `colab whoami` | Show the signed-in account, its scopes, token expiry and quota project |
 | `colab update [--install]` | Check for a newer release (and optionally upgrade the CLI in place) |
+| `colab init-gcp-project-for-public-api [--existing-project ID \| --new-project-name ID]` | Set up the GCP quota project the Colab Public API needs |
+| `colab test-public-api` | Check access to the Colab Public API and print setup steps |
 
 ### Global Options
 * `--auth {oauth2,adc}` — Authentication strategy for the Colab API (default: `oauth2`). To authenticate with Application Default Credentials (`--auth adc`), run:
@@ -119,6 +147,7 @@ Run `colab <command> --help` to view specific options, defaults, and detailed he
   gcloud auth application-default login \
       --scopes=openid,https://www.googleapis.com/auth/cloud-platform,https://www.googleapis.com/auth/userinfo.email,https://www.googleapis.com/auth/colaboratory
   ```
+* `--public-api / --no-public-api` — Use the Colab Public API instead of the legacy tunnel API (also `COLAB_CLI_PUBLIC_API=1`). See [Colab Public API Setup](#colab-public-api-setup).
 * `-c, --client-oauth-config PATH` — Path to public OAuth client credentials configuration (default: `~/.colab-cli-oauth-config.json`).
 * `--config PATH` — Path to local session metadata storage (default: `~/.config/colab-cli/sessions.json`).
 * `--logtostderr` — Direct debug logging output to stderr.

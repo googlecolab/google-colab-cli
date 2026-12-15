@@ -557,3 +557,80 @@ def test_requests_supports_socks5_proxy_adapter():
     adapter = requests.adapters.HTTPAdapter()
     manager = adapter.proxy_manager_for("socks5://127.0.0.1:1080")
     assert manager is not None
+
+
+def test_issue_request_omits_quota_project_header_when_unset(mock_session):
+    c = Client(Prod(), mock_session)
+    mock_session.request.return_value = MagicMock(ok=True, text="")
+
+    c._issue_request("https://colaboratory.googleapis.com/v1beta/runtimes")
+
+    headers = mock_session.request.call_args.kwargs["headers"]
+    assert all(k.lower() != "x-goog-user-project" for k in headers)
+
+
+def test_issue_request_preserves_explicit_quota_project_header(mock_session):
+    c = Client(Prod(), mock_session, quota_project="default-project")
+    mock_session.request.return_value = MagicMock(ok=True, text="")
+
+    c._issue_request(
+        "https://colaboratory.googleapis.com/v1beta/runtimes",
+        headers={"X-Goog-User-Project": "override-project"},
+    )
+
+    headers = mock_session.request.call_args.kwargs["headers"]
+    matching = {k: v for k, v in headers.items() if k.lower() == "x-goog-user-project"}
+    assert matching == {"X-Goog-User-Project": "override-project"}
+
+
+def test_issue_request_applies_with_quota_project_only_for_public_api(mocker):
+    from google.auth.transport.requests import AuthorizedSession
+
+    base_creds = MagicMock()
+    scoped_creds = MagicMock()
+    base_creds.with_quota_project.return_value = scoped_creds
+    base_session = AuthorizedSession(base_creds)
+    seen_creds = []
+
+    def fake_request(self, method, url, **kwargs):
+        seen_creds.append((url, self.credentials, kwargs["headers"]))
+        return MagicMock(ok=True, text="")
+
+    mocker.patch.object(
+        AuthorizedSession, "request", autospec=True, side_effect=fake_request
+    )
+
+    c = Client(Prod(), base_session, quota_project="colab-cli-public-api-project")
+    c._issue_request("https://colab.research.google.com/tun/m/assignments")
+    base_creds.with_quota_project.assert_not_called()
+
+    c._issue_request("https://colaboratory.googleapis.com/v1beta/runtimes")
+    c._issue_request("https://colaboratory.googleapis.com/v1beta/runtimes")
+    base_creds.with_quota_project.assert_called_once_with(
+        "colab-cli-public-api-project"
+    )
+    assert seen_creds[0][1] is base_creds
+    assert all(k.lower() != "x-goog-user-project" for k in seen_creds[0][2])
+    assert seen_creds[1][1] is scoped_creds
+    assert seen_creds[2][1] is scoped_creds
+    assert seen_creds[1][2]["x-goog-user-project"] == "colab-cli-public-api-project"
+
+
+def test_issue_request_tolerates_with_quota_project_error(mocker):
+    from google.auth.transport.requests import AuthorizedSession
+
+    base_creds = MagicMock()
+    base_creds.with_quota_project.side_effect = NotImplementedError()
+    base_session = AuthorizedSession(base_creds)
+    base_request = mocker.patch.object(
+        base_session, "request", return_value=MagicMock(ok=True, text="")
+    )
+
+    c = Client(Prod(), base_session, quota_project="colab-cli-public-api-project")
+    c._issue_request("https://colaboratory.googleapis.com/v1beta/runtimes")
+
+    base_creds.with_quota_project.assert_called_once_with(
+        "colab-cli-public-api-project"
+    )
+    headers = base_request.call_args.kwargs["headers"]
+    assert headers["x-goog-user-project"] == "colab-cli-public-api-project"

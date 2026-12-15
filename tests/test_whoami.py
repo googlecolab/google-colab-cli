@@ -12,9 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Tests for the developer-only `colab whoami` command.
+"""Tests for the `colab whoami` command.
 
-This is a debugging aid that resolves the active credentials, mints an access
+It resolves the active credentials, mints an access
 token, and queries Google's tokeninfo endpoint to print the human-readable
 identity (email), grant scopes, and expiry of whatever the CLI is about to
 send to colab.research.google.com / colab.pa.googleapis.com.
@@ -27,6 +27,7 @@ import pytest
 
 from colab_cli.cli import main
 from colab_cli.auth import AuthProvider
+from colab_cli.state import Settings
 
 
 # Unambiguously-fake placeholders so credential-scanner pre-commit hooks
@@ -55,6 +56,9 @@ def test_whoami_prints_human_readable_summary(mock_common_state, capsys):
     a labelled summary including email, the active auth provider, scopes
     (one per line), and an Expires line."""
     mock_common_state.auth_provider = AuthProvider.ADC
+    mock_common_state.settings_store.load.return_value = Settings(
+        quota_project="my-gcp-proj"
+    )
 
     fake_response = MagicMock()
     fake_response.status_code = 200
@@ -85,6 +89,8 @@ def test_whoami_prints_human_readable_summary(mock_common_state, capsys):
     out = capsys.readouterr().out
     assert "user@example.com" in out
     assert "adc" in out.lower()
+    assert "Quota project:" in out
+    assert "my-gcp-proj" in out
     assert "userinfo.email" in out
     assert "colaboratory" in out
     # Expiry should be rendered in a human form (minutes), not raw seconds.
@@ -118,31 +124,6 @@ def test_whoami_handles_tokeninfo_error_gracefully(mock_common_state, capsys):
     captured = capsys.readouterr()
     assert "tokeninfo" in (captured.out + captured.err).lower() or "400" in (
         captured.out + captured.err
-    )
-
-
-def test_whoami_is_hidden_from_top_level_help(mock_common_state, capsys):
-    """`colab --help` should not list `whoami` (it's a developer tool).
-    Also asserts that `colab whoami --help` still works (the command is
-    hidden, not removed)."""
-    # `--help` exits 0
-    with patch.object(sys, "argv", ["colab", "--help"]):
-        with pytest.raises(SystemExit) as error:
-            main()
-        assert error.value.code == 0
-    out = capsys.readouterr().out
-    assert "whoami" not in out, (
-        f"`whoami` should be hidden from `colab --help`, but appeared in:\n{out}"
-    )
-
-    # Confirm `colab whoami --help` is still reachable.
-    with patch.object(sys, "argv", ["colab", "whoami", "--help"]):
-        with pytest.raises(SystemExit) as error:
-            main()
-        assert error.value.code == 0
-    out2 = capsys.readouterr().out
-    assert "whoami" in out2.lower(), (
-        f"`colab whoami --help` should describe the command, got:\n{out2}"
     )
 
 

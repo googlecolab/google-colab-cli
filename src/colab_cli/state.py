@@ -57,6 +57,7 @@ class Settings(BaseModel):
     use_public_api: bool = False
     public_api_supported: Optional[bool] = None
     tunnel_api_supported: Optional[bool] = None
+    quota_project: Optional[str] = None
 
 
 _OWNER_ONLY_MODE = 0o600

@@ -56,6 +56,13 @@ PUBLIC_SCOPES = [
     "https://www.googleapis.com/auth/drive.file",
 ]
 
+ADC_SCOPES = (
+    "openid",
+    "https://www.googleapis.com/auth/cloud-platform",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/colaboratory",
+)
+
 
 KEYRING_SERVICE_NAME = "google-colab-cli"
 KEYRING_USERNAME = "oauth_token"
@@ -261,7 +268,21 @@ def clear_oauth_token() -> bool:
 # (`764086051850-...`), which is also the client shipped in
 # `colab_cli/oauth_config.json`; reusing another client id with this redirect
 # yields `redirect_uri_mismatch`.
+BUNDLED_OAUTH_CLIENT_ID = (
+    "764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com"
+)
 REMOTE_REDIRECT_URI = "https://sdk.cloud.google.com/applicationdefaultauthcode.html"
+
+
+def _custom_client_id(client_config) -> Optional[str]:
+    """Returns the config's OAuth client ID unless it is absent or the bundled one."""
+    if isinstance(client_config, dict):
+        for key in ("installed", "web"):
+            section = client_config.get(key)
+            if isinstance(section, dict) and isinstance(section.get("client_id"), str):
+                client_id = section["client_id"]
+                return None if client_id == BUNDLED_OAUTH_CLIENT_ID else client_id
+    return None
 
 
 def _run_remote_flow(client_config: dict) -> Credentials:
@@ -272,6 +293,15 @@ def _run_remote_flow(client_config: dict) -> Credentials:
     code for credentials. See ``REMOTE_REDIRECT_URI`` for why this is preferred
     over a localhost server or the blocked OOB flow.
     """
+    client_id = _custom_client_id(client_config)
+    if client_id:
+        logger.warning(
+            "Starting remote OAuth flow with non-bundled client_id %r; %s is "
+            "registered only to the bundled Google Cloud SDK client, so Google "
+            "will reject authorization with redirect_uri_mismatch.",
+            client_id,
+            REMOTE_REDIRECT_URI,
+        )
     flow = InstalledAppFlow.from_client_config(client_config, PUBLIC_SCOPES)
     flow.redirect_uri = REMOTE_REDIRECT_URI
     auth_url, _ = flow.authorization_url(prompt="consent", token_usage="remote")
@@ -298,6 +328,20 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
     if os.path.exists(config_path):
         with open(config_path, "r") as f:
             client_config = json.load(f)
+        client_id = _custom_client_id(client_config)
+        if client_id:
+            logger.warning(
+                "Loaded non-bundled OAuth client config from %s (client_id=%r). "
+                "Against colaboratory.googleapis.com, ensure the API is enabled on "
+                "this client's GCP project (or set Settings.quota_project to a "
+                "project where you hold serviceusage.services.use); note that "
+                "PUBLIC_SCOPES also requests scopes beyond colaboratory "
+                "(cloud-platform, drive.file), and interactive re-authorization "
+                "uses %s which requires the bundled Cloud SDK client.",
+                config_path,
+                client_id,
+                REMOTE_REDIRECT_URI,
+            )
     else:
         # Last resort: try inlined config
         try:
@@ -455,10 +499,7 @@ def _get_adc_credentials() -> Credentials:
         typer.echo(
             "No valid default credentials found. To authenticate, run:\n\n"
             "  gcloud auth application-default login \\\n"
-            "      --scopes=openid,"
-            "https://www.googleapis.com/auth/cloud-platform,"
-            "https://www.googleapis.com/auth/userinfo.email,"
-            "https://www.googleapis.com/auth/colaboratory\n",
+            f"      --scopes={','.join(ADC_SCOPES)}\n",
             err=True,
         )
         sys.exit(1)

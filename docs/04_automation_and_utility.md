@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-15: Added Colab Public API setup. `colab init-gcp-project-for-public-api [--existing-project ID | --new-project-name ID]` (visible, suppressed from auto-update banners) creates `colab-cli-public-api-<8 random hex digits>` by default (blank flag values count as unset; both flags with values exit 2). With `gcloud` it skips the initial ADC login when `gcloud auth application-default print-access-token` succeeds, checks the project with `gcloud projects describe` (exit 1 if `--existing-project` is missing or a new project already exists, otherwise `gcloud projects create`), enables `colaboratory.googleapis.com`, re-runs `gcloud auth application-default login` with the shared `ADC_SCOPES`, and runs `gcloud auth application-default set-quota-project` last. Without `gcloud` it prints manual Cloud Console steps for a new project (exit 1) or saves `--existing-project` unchecked. It then saves `Settings.quota_project`, resets `state._client`, and runs `whoami()` and `test_public_api()`. `Client` applies `Settings.quota_project` through a lazily cached `with_quota_project` session and a lowercase `x-goog-user-project` header only on `colaboratory.googleapis.com` requests. `colab test-public-api` and `colab whoami` are no longer hidden and both print the saved quota project; `test-public-api` also prints setup steps (tunnel API turn-down notice linking https://github.com/googlecolab/google-colab-cli/issues/289, `colab init-gcp-project-for-public-api`, verify, opt in) when the Public API probe fails or no quota project is saved, and `State.client` runs that report on stderr for every command that talks to Colab while `quota_project` is unset. `auth.py` logs a warning when a non-bundled OAuth client config is loaded or used for the remote copy-paste flow. Added a "Colab Public API Setup" section to `README.md` and `SKILL.md`.
 2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
@@ -272,15 +273,12 @@ How each provider supplies the scopes:
     automation. If the upgrade command exits non-zero, `colab update --install`
     propagates the same exit code.
 
-### 9. Identity Inspection (`colab whoami`) [developer-only]
+### 9. Identity Inspection (`colab whoami`)
 
 -   **Action**: Resolve the active credentials, mint an access token, and
     print the email, audience, scopes, and expiry of that token.
--   **Visibility**: Registered with `hidden=True` so it does not appear in
-    `colab --help`. Discoverable via source code, `colab whoami --help`, or
-    word-of-mouth. The intent is to keep the public surface focused on
-    end-user commands while still giving developers a one-shot debugging
-    aid.
+-   **Visibility**: Listed in `colab --help` so users can check which
+    account, scopes and quota project the CLI is using.
 -   **Implementation**:
     -   Calls `auth.get_credentials(state.client_oauth_config,
         provider=state.auth_provider)` — the exact same code path the
@@ -329,10 +327,12 @@ How each provider supplies the scopes:
 
 ### 11. Public & Tunnel API Probe (`colab test-public-api`)
 
--   **Action**: Hidden diagnostic command (`hidden=True`, suppressed from auto-update banner) that runs `state.client.check_api_access()`.
+-   **Action**: Visible command (suppressed from the auto-update banner) that calls `common.report_public_api_access(state.client, quota_project)`, which runs `client.check_api_access()`.
 -   **Implementation**:
     -   Issues read-only GET probes to `https://colaboratory.googleapis.com/v1beta/runtimes` and `https://colab.research.google.com/tun/m/assignments`.
-    -   Persists `public_api_supported` and `tunnel_api_supported` booleans in `~/.config/colab-cli/settings.json` and prints `OK` or `FAILED` for each backend.
+    -   Persists `public_api_supported` and `tunnel_api_supported` booleans in `~/.config/colab-cli/settings.json` and prints the saved quota project plus `OK` or `FAILED` for each backend.
+    -   When the Public API probe fails or no `quota_project` is saved, appends `PUBLIC_API_SETUP_STEPS`: a notice that the tunnel API is being turned down (linking https://github.com/googlecolab/google-colab-cli/issues/289), the `colab init-gcp-project-for-public-api` and `colab init-gcp-project-for-public-api --existing-project <PROJECT_ID>` invocations, and how to verify (`colab test-public-api`) and opt in (`--public-api` / `COLAB_CLI_PUBLIC_API=1`).
+    -   **Automatic run**: `State.client` calls the same report on stderr right after constructing the client whenever `Settings.quota_project` is unset, so every command that talks to Colab shows it until `init-gcp-project-for-public-api` saves a project. `test-public-api` sets `state.check_public_api_setup = False` first so it reports once, on stdout.
     -   When `Client._issue_request` receives HTTP 401/403, it updates the failed backend's cached flag and appends a targeted remediation hint (`--no-public-api` or `--public-api`) if the alternate backend is cached as supported.
 
 ### 12. Sign Out (`colab logout`)
@@ -343,6 +343,24 @@ How each provider supplies the scopes:
     -   Under `--auth=adc`, leaves local ADC untouched and directs the user to `gcloud auth application-default revoke`.
     -   Blanks cached `token` and `token_expires_at` on local `sessions.json` entries (so `-s NAME` cannot bypass re-auth with stale proxy tokens), resets cached `public_api_supported`/`tunnel_api_supported` flags in `settings.json`, and warns on stderr if local sessions exist.
     -   Suppressed from the daily auto-update banner (`_AUTO_UPDATE_SUPPRESSED`).
+
+### 13. Initialize GCP Project for Public API (`colab init-gcp-project-for-public-api [--existing-project ID | --new-project-name ID]`)
+
+-   **Action**: Visible setup command (suppressed from `_AUTO_UPDATE_SUPPRESSED`) that configures a GCP quota project for `colaboratory.googleapis.com`, caches it in `settings.json`, and checks access via `whoami` and `test-public-api` (both of which print the stored `quota_project` from `settings.json`, or `<none>`).
+-   **Arguments / Options**: No positional arguments. At most one of `--existing-project ID` (use a project that already exists) or `--new-project-name ID` (create the project). With neither, the command creates a project named `colab-cli-public-api-<8 random hex digits>` (`secrets.token_hex(4)`). Blank values count as unset. Passing both with values exits 2 before `gcloud` is invoked.
+-   **Sequence**:
+    1. Resolve `gcloud` via `shutil.which("gcloud")`. If absent:
+        -   With `--new-project-name` or no flag, print manual Cloud Console instructions to stderr (create the project with no billing account required, enable `colaboratory.googleapis.com`, and re-run with `--existing-project <PROJECT_ID>`) and exit 1 without mutating settings.
+        -   With `--existing-project`, skip the `gcloud` steps (the project's existence is not checked and it is assumed to already have `colaboratory.googleapis.com` enabled) and proceed directly to step 7.
+    2. Probe existing GCP ADC credentials with `gcloud auth application-default print-access-token` (stdout/stderr suppressed); run `gcloud auth application-default login --scopes=<ADC_SCOPES>` (reusing `ADC_SCOPES` from `auth.py`: `openid`, `cloud-platform`, `userinfo.email`, `colaboratory`) only if the probe exits non-zero.
+    3. Probe existence with `gcloud projects describe <project>` (stdout/stderr suppressed). With `--existing-project`, exit 1 if the project is not found (or not visible to the active `gcloud` account). With `--new-project-name` or the generated default, exit 1 if it already exists, otherwise run `gcloud projects create <project>`. Neither failure mutates settings.
+    4. `gcloud services enable colaboratory.googleapis.com --project=<project>`.
+    5. `gcloud auth application-default login --scopes=<ADC_SCOPES>` so ADC carries the requested scopes even when step 2 skipped the login.
+    6. `gcloud auth application-default set-quota-project <project>`. This runs after the re-login because a login rewrites the ADC file and resets its quota project (to gcloud's `core/project` when the account may use it, otherwise to none); running it last avoids passing `--billing-project` to the login.
+    7. Persist `Settings.quota_project = <project>` in `~/.config/colab-cli/settings.json` (preserving unrelated settings) and clear `state._client`. Any failing `gcloud` step aborts immediately with that step's exit code before writing settings or running verification.
+    8. Run `whoami()` and `test_public_api()` keeping the caller's active `--auth` provider.
+-   **Subsequent Requests**: `State.client` passes `Settings.quota_project` only to `Client(..., quota_project=...)`. Inside `Client._issue_request`, when targeting the `colab_public_api` host (`colaboratory.googleapis.com`) and no caller-supplied `x-goog-user-project` header is present, it injects lowercase `x-goog-user-project` and switches to a lazily cached `AuthorizedSession` built from `creds.with_quota_project(quota_project)` (tolerating errors such as `NotImplementedError`) so `google.auth` does not overwrite the header with a stale ADC `quota_project_id` while leaving non-Public-API requests (such as `colab.research.google.com`) untouched.
+-   **Custom `-c/--client-oauth-config` Caveats**: Loading an on-disk OAuth config whose `client_id` differs from the bundled Google Cloud SDK client (`764086051850-6qr4p6gpi6hn506pt8ejuq83di341hur.apps.googleusercontent.com`) logs a warning in `colab.log` noting `colaboratory.googleapis.com` project-enablement and extra `PUBLIC_SCOPES` (`cloud-platform`, `drive.file`) caveats; entering `_run_remote_flow` with a non-bundled `client_id` logs a warning that `REMOTE_REDIRECT_URI` will be rejected with `redirect_uri_mismatch`.
 
 ## Implementation Details
 
@@ -401,3 +419,11 @@ TDD is mandatory for all automation features.
 
 -   **Test Case**: Verify `clear_oauth_token()` removes both keyring entries (including across `ChainerBackend` backends) and `LEGACY_TOKEN_PATH`, handles concurrent `FileNotFoundError` and macOS `NotFound` cleanly, and re-raises locked/denied/cancelled `PasswordDeleteError` and `OSError` without skipping the remaining store.
 -   **Test Case**: Verify `colab logout` invalidates cached runtime tokens in `sessions.json`, resets cached capability flags in `settings.json`, suppresses auto-update checks, emits warnings/errors to stderr, and prints the `gcloud` hint under `--auth=adc`.
+
+### 6. `init-gcp-project-for-public-api` Setup & Quota Project
+
+-   **Test Case**: Verify `Settings.quota_project` defaults to `None` and round-trips through `SettingsStore`.
+-   **Test Case**: Verify `Client._issue_request` injects lowercase `x-goog-user-project` and invokes/caches `creds.with_quota_project(...)` (tolerating `NotImplementedError`) only for `colab_public_api` requests, omits both for tunnel-host requests, preserves explicit `x-goog-user-project` headers, and that `State.client` forwards `Settings.quota_project` only to `Client` (not `auth.get_credentials`).
+-   **Test Case**: Verify `colab init-gcp-project-for-public-api` suppresses auto-update checks, probes existing ADC via `gcloud auth application-default print-access-token` (skipping the initial login when it exits 0 and running it when non-zero), runs the `gcloud` steps in order for `--new-project-name` (including `create`) and `--existing-project` (no `create`), creates a differently named `colab-cli-public-api-<8 hex>` project on each run with no flags or blank flags, exits 2 before running `gcloud` for both flags, a positional argument, or the removed `--project`, exits 1 without mutating settings when `--existing-project` is not found or `--new-project-name` already exists, prints manual Cloud Console setup instructions and exits 1 when `gcloud` is missing and a project would be created, saves `quota_project` and verifies via `whoami()` then `test_public_api()` when `gcloud` is missing with `--existing-project`, and aborts with the failing step's exit code on `gcloud` failure.
+-   **Test Case**: Verify `colab test-public-api` and `colab whoami` are listed in `colab --help`, and that `test-public-api` prints the quota project and both API statuses, includes the setup steps and announcement link when the Public API probe fails or no quota project is saved and omits them otherwise, and that `State.client` runs the report once on stderr when `quota_project` is unset but not when it is set or `check_public_api_setup` is false.
+-   **Test Case**: Verify `auth.py` logs warnings for non-bundled on-disk OAuth client configs and remote flow attempts while staying silent for `BUNDLED_OAUTH_CLIENT_ID`.

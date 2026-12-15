@@ -550,7 +550,7 @@ def _extract_command_names(help_output: str) -> list[str]:
     """
     lines = click.unstyle(help_output).splitlines()
     in_commands = False
-    names = []
+    rows = []
     for line in lines:
         if "Commands" in line and ("─" in line or "-" in line):
             in_commands = True
@@ -559,14 +559,14 @@ def _extract_command_names(help_output: str) -> list[str]:
             stripped = line.strip()
             if stripped.startswith("╰") or stripped.startswith("`"):
                 break
-            # Lines look like:  "│ help        Show help for a command. │"
-            # Strip the rich box characters.
-            inner = stripped.strip("│").strip()
-            if not inner:
+            inner = stripped.strip("│")
+            if not inner.strip():
                 continue
-            tok = inner.split()[0]
-            names.append(tok)
-    return names
+            rows.append((len(inner) - len(inner.lstrip()), inner.split()[0]))
+    if not rows:
+        return []
+    cmd_indent = min(indent for indent, _ in rows)
+    return [tok for indent, tok in rows if indent == cmd_indent]
 
 
 def test_cli_help_commands_sorted_alphabetically():
@@ -929,18 +929,31 @@ def test_cli_public_api_respects_settings_json(
     assert real_state.client.use_public_api is expected
 
 
-def test_cli_test_public_api_hidden_and_reports_status(mock_common_state):
+def test_cli_test_public_api_reports_status_and_setup_steps(mock_common_state):
     help_res = runner.invoke(app, ["--help"])
-    assert "test-public-api" not in help_res.output
+    assert "test-public-api" in help_res.output
+    assert "whoami" in help_res.output
 
-    sub_help = runner.invoke(app, ["test-public-api", "--help"])
-    assert sub_help.exit_code == 0
-
+    mock_common_state.settings_store.load.return_value = Settings()
     mock_common_state.client.check_api_access.return_value = (False, True)
     res = runner.invoke(app, ["test-public-api"])
     assert res.exit_code == 0
-    assert "Public API" in res.output
-    assert "Tunnel API" in res.output
+    assert "<none>" in res.output
+    assert "Public API (colaboratory.googleapis.com): FAILED" in res.output
+    assert "Tunnel API (colab.research.google.com):   OK" in res.output
+    assert "https://github.com/googlecolab/google-colab-cli/issues/289" in res.output
+    assert "colab init-gcp-project-for-public-api" in res.output
+    assert mock_common_state.check_public_api_setup is False
+
+    mock_common_state.settings_store.load.return_value = Settings(
+        quota_project="my-gcp-proj"
+    )
+    mock_common_state.client.check_api_access.return_value = (True, True)
+    ready = runner.invoke(app, ["test-public-api"])
+    assert ready.exit_code == 0
+    assert "my-gcp-proj" in ready.output
+    assert "Public API (colaboratory.googleapis.com): OK" in ready.output
+    assert "init-gcp-project-for-public-api" not in ready.output
 
 
 def test_cli_logout_removes_token(mock_common_state, mock_store, mocker):

@@ -113,8 +113,8 @@ def callback(
     #     output users routinely pipe / scrape (e.g. `colab url -s s1 | xclip`);
     #     a stochastic upgrade banner injected once a day would corrupt those
     #     pipelines.
-    #   - `whoami`: developer-only debugging tool; banner would obscure the
-    #     auth/scope info the user invoked it to see.
+    #   - `whoami`: banner would obscure the auth/scope info the user invoked
+    #     it to see.
     #   - `ssh` when stdout is not a terminal: piped `-- CMD` output and the
     #     ProxyCommand's ssh byte stream must stay byte-exact.
     _AUTO_UPDATE_SUPPRESSED = {
@@ -127,6 +127,7 @@ def callback(
         "url",
         "whoami",
         "test-public-api",
+        "init-gcp-project-for-public-api",
         "readme",
         "README",
         "skill",

@@ -148,6 +148,7 @@ def test_settings_store_defaults(temp_config):
     assert settings.use_public_api is False
     assert settings.public_api_supported is None
     assert settings.tunnel_api_supported is None
+    assert settings.quota_project is None
 
 
 def test_settings_store_save_load(temp_config):
@@ -160,6 +161,7 @@ def test_settings_store_save_load(temp_config):
         use_public_api=True,
         public_api_supported=True,
         tunnel_api_supported=False,
+        quota_project="colab-cli-public-api-project",
     )
     store.save(settings)
 
@@ -173,6 +175,7 @@ def test_settings_store_save_load(temp_config):
     assert loaded.use_public_api is True
     assert loaded.public_api_supported is True
     assert loaded.tunnel_api_supported is False
+    assert loaded.quota_project == "colab-cli-public-api-project"
 
 
 # --- Cross-platform locking (filelock ReadWriteLock) behavior ---------------

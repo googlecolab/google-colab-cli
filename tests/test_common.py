@@ -146,3 +146,65 @@ def test_state_client_use_public_api_precedence(
     mocker.patch("colab_cli.common.get_credentials", return_value=MagicMock())
 
     assert st.client.use_public_api is expected
+
+
+def test_state_client_applies_saved_quota_project(tmp_path, mocker):
+    from colab_cli.state import Settings, SettingsStore
+
+    st = State()
+    st._settings_store = SettingsStore(str(tmp_path / "settings.json"))
+    st._settings_store.save(Settings(quota_project="colab-cli-public-api-project"))
+    mock_get_creds = mocker.patch(
+        "colab_cli.common.get_credentials", return_value=MagicMock()
+    )
+
+    client = st.client
+
+    assert client.quota_project == "colab-cli-public-api-project"
+    assert "quota_project" not in mock_get_creds.call_args.kwargs
+
+
+def _state_with_settings(tmp_path, mocker, **settings):
+    from colab_cli.state import Settings, SettingsStore
+
+    st = State()
+    st._settings_store = SettingsStore(str(tmp_path / "settings.json"))
+    st._settings_store.save(Settings(**settings))
+    mocker.patch("colab_cli.common.get_credentials", return_value=MagicMock())
+    return st
+
+
+def test_state_client_reports_public_api_setup_without_quota_project(
+    tmp_path, mocker, capsys
+):
+    st = _state_with_settings(tmp_path, mocker)
+    mock_check = mocker.patch(
+        "colab_cli.client.Client.check_api_access", return_value=(False, True)
+    )
+
+    assert st.client is st.client
+
+    mock_check.assert_called_once_with()
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "Public API (colaboratory.googleapis.com): FAILED" in captured.err
+    assert "https://github.com/googlecolab/google-colab-cli/issues/289" in captured.err
+    assert "colab init-gcp-project-for-public-api" in captured.err
+
+
+@pytest.mark.parametrize(
+    "quota_project,check_enabled",
+    [("my-proj", True), (None, False)],
+    ids=["quota_project_set", "check_disabled"],
+)
+def test_state_client_skips_public_api_report(
+    tmp_path, mocker, capsys, quota_project, check_enabled
+):
+    st = _state_with_settings(tmp_path, mocker, quota_project=quota_project)
+    st.check_public_api_setup = check_enabled
+    mock_check = mocker.patch("colab_cli.client.Client.check_api_access")
+
+    assert st.client is not None
+
+    mock_check.assert_not_called()
+    assert capsys.readouterr().err == ""

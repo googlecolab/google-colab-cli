@@ -88,6 +88,7 @@ def test_resolve_session_avoids_sync_if_no_local():
 def test_state_client_auth_flag_propagation():
     state = State()
     state.auth_provider = AuthProvider.OAUTH2
+    state.check_public_api_setup = False
 
     with patch("colab_cli.common.get_credentials") as mock_get_creds:
         with patch("colab_cli.common.Client"):
@@ -100,6 +101,7 @@ def test_state_client_auth_flag_propagation():
 def test_state_client_auth_provider_default_is_oauth2():
     state = State()
     assert state.auth_provider is AuthProvider.OAUTH2
+    state.check_public_api_setup = False
 
     with patch("colab_cli.common.get_credentials") as mock_get_creds:
         with patch("colab_cli.common.Client"):
@@ -111,6 +113,7 @@ def test_state_client_auth_provider_default_is_oauth2():
 def test_state_client_auth_provider_adc():
     state = State()
     state.auth_provider = AuthProvider.ADC
+    state.check_public_api_setup = False
 
     with patch("colab_cli.common.get_credentials") as mock_get_creds:
         with patch("colab_cli.common.Client"):

@@ -1015,3 +1015,56 @@ def test_unit_tests_isolate_keyring_via_env_and_null_backend():
     """Unit tests lock PYTHON_KEYRING_BACKEND and active keyring to the null backend."""
     assert os.environ.get("PYTHON_KEYRING_BACKEND") == "keyring.backends.null.Keyring"
     assert isinstance(keyring.get_keyring(), keyring.backends.null.Keyring)
+
+
+def test_custom_client_config_logs_warning_for_non_bundled_client(mock_deps, caplog):
+    mock_deps["exists"].side_effect = lambda path: path == "custom.json"
+    mock_deps["keyring"].get_password.return_value = '{"token": "valid"}'
+    mock_creds = MagicMock(valid=True)
+    mock_deps["creds_cls"].from_authorized_user_info.return_value = mock_creds
+
+    payload = json.dumps(
+        {"installed": {"client_id": "12345-custom.apps.googleusercontent.com"}}
+    )
+    with caplog.at_level("WARNING", logger="colab_cli.auth"):
+        with patch("builtins.open", mock_open(read_data=payload)):
+            get_credentials("custom.json", provider=AuthProvider.OAUTH2)
+
+    assert any("colaboratory.googleapis.com" in rec.message for rec in caplog.records)
+
+
+def test_custom_client_config_skips_warning_for_bundled_client(mock_deps, caplog):
+    from colab_cli.auth import BUNDLED_OAUTH_CLIENT_ID
+
+    mock_deps["exists"].side_effect = lambda path: path == "bundled.json"
+    mock_deps["keyring"].get_password.return_value = '{"token": "valid"}'
+    mock_creds = MagicMock(valid=True)
+    mock_deps["creds_cls"].from_authorized_user_info.return_value = mock_creds
+
+    payload = json.dumps({"installed": {"client_id": BUNDLED_OAUTH_CLIENT_ID}})
+    with caplog.at_level("WARNING", logger="colab_cli.auth"):
+        with patch("builtins.open", mock_open(read_data=payload)):
+            get_credentials("bundled.json", provider=AuthProvider.OAUTH2)
+
+    assert not caplog.records
+
+
+def test_run_remote_flow_warns_on_non_bundled_client(mocker, caplog):
+    from colab_cli.auth import _run_remote_flow
+
+    mock_flow = MagicMock()
+    mock_flow.authorization_url.return_value = (
+        "https://accounts.google.com/auth",
+        "st",
+    )
+    mock_flow.fetch_token.return_value = {"scope": PUBLIC_SCOPES}
+    mocker.patch(
+        "colab_cli.auth.InstalledAppFlow.from_client_config", return_value=mock_flow
+    )
+    mocker.patch("builtins.input", return_value="auth-code")
+
+    config = {"installed": {"client_id": "12345-custom.apps.googleusercontent.com"}}
+    with caplog.at_level("WARNING", logger="colab_cli.auth"):
+        _run_remote_flow(config)
+
+    assert any("redirect_uri_mismatch" in rec.message for rec in caplog.records)

@@ -25,6 +25,7 @@ from typing import Dict, List, Optional, Union
 from urllib.parse import urljoin, urlparse
 
 import requests
+from google.auth.transport.requests import AuthorizedSession
 from pydantic import BaseModel, Field, TypeAdapter
 
 from colab_cli.consumption import (
@@ -241,6 +242,7 @@ class Client:
         logger=None,
         use_public_api: bool = False,
         settings_store=None,
+        quota_project: Optional[str] = None,
     ):
         self.colab_domain = env.domain
         self.colab_api_domain = env.api
@@ -249,6 +251,29 @@ class Client:
         self.logger = logger or logging.getLogger(__name__)
         self.use_public_api = use_public_api
         self.settings_store = settings_store
+        self.quota_project = quota_project
+        self._public_api_session = None
+
+    def _get_public_api_session(self):
+        """Return a session whose credentials pin ``quota_project`` for Public API calls.
+
+        ``google.auth`` credentials apply ``quota_project_id`` unconditionally in
+        ``before_request()``, overwriting any ``x-goog-user-project`` request header.
+        Keeping the scoped copy separate ensures tunnel endpoints remain untouched
+        while overriding any stale ADC quota project on ``colab_public_api``.
+        """
+        if self._public_api_session is None:
+            self._public_api_session = self.session
+            if isinstance(self.session, AuthorizedSession):
+                try:
+                    self._public_api_session = AuthorizedSession(
+                        self.session.credentials.with_quota_project(self.quota_project)
+                    )
+                except Exception as e:
+                    self.logger.debug(
+                        f"Could not set quota project on credentials: {e}"
+                    )
+        return self._public_api_session
 
     def _auth_error_hint(self, endpoint: str, status_code: int) -> str:
         if status_code not in (401, 403) or self.settings_store is None:
@@ -292,6 +317,18 @@ class Client:
         request_headers[COLAB_CLIENT_AGENT_HEADER["key"]] = COLAB_CLIENT_AGENT_HEADER[
             "value"
         ]
+        public_api_host = urlparse(self.colab_public_api).hostname
+        is_public_api = (
+            bool(public_api_host) and parsed_endpoint.hostname == public_api_host
+        )
+        session = self.session
+        if (
+            is_public_api
+            and self.quota_project
+            and not any(k.lower() == "x-goog-user-project" for k in request_headers)
+        ):
+            request_headers["x-goog-user-project"] = self.quota_project
+            session = self._get_public_api_session()
 
         # Slow allocations may outlive AuthorizedSession's default read timeout.
         if "timeout" not in kwargs:
@@ -309,7 +346,7 @@ class Client:
         self.logger.debug(f"Request: {method} {endpoint}")
         self.logger.debug(f"Params: {params}")
 
-        response = self.session.request(
+        response = session.request(
             method, endpoint, headers=request_headers, params=params, **kwargs
         )
 
