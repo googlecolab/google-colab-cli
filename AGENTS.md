@@ -13,7 +13,7 @@
 - **State**:
   - `StateStore` persists session metadata in `~/.config/colab-cli/sessions.json`.
   - Persistent settings are in `~/.config/colab-cli/settings.json`.
-- **History**: `HistoryLogger` records structured events in `~/.config/colab-cli/history/*.jsonl`.
+- **History**: `HistoryLogger` records structured events in `history/*.jsonl` beside the sessions file (default `~/.config/colab-cli/history/`).
 
 ## Core Mandates
 - **Minimalism**: Favor standard library where possible (e.g., `urllib`) while utilizing `Typer` for CLI ergonomics.
