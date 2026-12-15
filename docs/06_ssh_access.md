@@ -114,13 +114,15 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    PTY (`-t`) and runs `cd /content 2>/dev/null; exec $SHELL -l` so you land in
    `/content` (Colab's working dir) rather than root's home; a missing `/content`
    falls back to the login home.
-   Attached sessions force `ForwardAgent=no`, `ForwardX11=no`,
-   `ControlMaster=no`, `ControlPath=none`, `ClearAllForwardings=yes`,
-   `GSSAPIDelegateCredentials=no`, and `Tunnel=no` on the `ssh` command line so
-   `~/.ssh/config` forwarding and connection-sharing defaults cannot apply to an
-   unowned runtime (records sharing an attached endpoint are refused with
-   `colab stop -s NAME` before connect, and `_ssh_base_args` also keys these
-   options on attached endpoints as a defense-in-depth backstop).
+   All sessions pass `ControlMaster=no` and `ControlPath=none` so `Host *`
+   multiplexing in `~/.ssh/config` cannot route one session to another runtime.
+   Attached sessions additionally force `ForwardAgent=no`, `ForwardX11=no`,
+   `ClearAllForwardings=yes`, `GSSAPIDelegateCredentials=no`, and `Tunnel=no`
+   on the `ssh` command line so `~/.ssh/config` forwarding, delegation, and
+   tunnel defaults cannot apply to an unowned runtime (records sharing an
+   attached endpoint are refused with `colab stop -s NAME` before connect, and
+   `_ssh_base_args` also keys these options on attached endpoints as a
+   defense-in-depth backstop).
    On native Windows, the ProxyCommand uses `subprocess.list2cmdline` for
    CreateProcessW argument parsing; POSIX systems continue to use `shlex.join`.
    Path arguments (the interpreter, `--config`, `--identity`) are emitted with
@@ -163,8 +165,9 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
 7. **Remote command**: `-- CMD` resolves an existing session and runs CMD as
    described under Remote command. Its ProxyCommand child (mode `cmd`) only
    resolves the session too, so neither process creates a runtime. As with the
-   interactive shell, attached sessions force `ForwardAgent=no`, `ForwardX11=no`,
-   `ControlMaster=no`, `ControlPath=none`, `ClearAllForwardings=yes`,
+   interactive shell, all sessions disable ControlMaster multiplexing
+   (`ControlMaster=no`, `ControlPath=none`), and attached sessions additionally
+   force `ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes`,
    `GSSAPIDelegateCredentials=no`, and `Tunnel=no` on the `ssh` command line
    (records sharing an attached endpoint are refused with `colab stop -s NAME`
    before connect, and `_ssh_base_args` also keys these options on attached

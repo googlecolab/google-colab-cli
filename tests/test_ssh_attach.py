@@ -1130,8 +1130,6 @@ NO_FORWARDING = tuple(
     for opt in (
         "ForwardAgent=no",
         "ForwardX11=no",
-        "ControlMaster=no",
-        "ControlPath=none",
         "ClearAllForwardings=yes",
         "GSSAPIDelegateCredentials=no",
         "Tunnel=no",
@@ -1171,6 +1169,9 @@ def test_attached_sessions_turn_forwarding_off(
     assert result.exit_code == 0, result.output
     argv = spawn.call_args.args[0]
     head = argv[: argv.index("root@colab-runtime")]
+    pairs = list(zip(head, head[1:]))
+    assert pairs.count(("-o", "ControlMaster=no")) == 1
+    assert pairs.count(("-o", "ControlPath=none")) == 1
     windows = [tuple(head[i : i + len(NO_FORWARDING)]) for i in range(len(head))]
     assert (NO_FORWARDING in windows) is attached
     assert ("ForwardAgent=no" in argv) is attached

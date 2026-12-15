@@ -712,7 +712,7 @@ def test_kill_stale_sshd_body(mock_common_state, mocker):
 
 
 def test_ssh_base_args_disables_control_multiplexing():
-    argv = ssh_module._ssh_base_args("proxy-cmd", None)
+    argv = ssh_module._ssh_base_args(_make_session(), None, "interactive")
     pairs = list(zip(argv, argv[1:]))
     assert ("-o", "ControlMaster=no") in pairs
     assert ("-o", "ControlPath=none") in pairs

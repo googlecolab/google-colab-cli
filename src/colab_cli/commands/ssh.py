@@ -572,8 +572,6 @@ def _ssh_null_device() -> str:
 _ATTACHED_SSH_OPTIONS = (
     "ForwardAgent=no",
     "ForwardX11=no",
-    "ControlMaster=no",
-    "ControlPath=none",
     "ClearAllForwardings=yes",
     "GSSAPIDelegateCredentials=no",
     "Tunnel=no",
@@ -589,10 +587,12 @@ def _ssh_base_args(
 ) -> list[str]:
     """Builds the shared ``ssh`` invocation (ProxyCommand + hardening).
 
-    Attached sessions and records sharing an attached endpoint connect to
-    runtimes the CLI did not create, so agent, X11 and port forwarding,
-    Kerberos credential delegation, tunnel devices and connection sharing from
-    ``~/.ssh/config`` are turned off on the command line.
+    All sessions disable OpenSSH ControlMaster connection multiplexing so
+    ``Host *`` defaults in ``~/.ssh/config`` cannot route one session to
+    another runtime. Attached sessions and records sharing an attached endpoint
+    connect to runtimes the CLI did not create, so agent, X11 and port
+    forwarding, Kerberos credential delegation, and tunnel devices from
+    ``~/.ssh/config`` are also turned off on the command line.
     """
     from colab_cli.common import state
 

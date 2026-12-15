@@ -204,7 +204,10 @@ def test_ssh_cmd_builds_cli_argv(mocker):
     )
     proxy = [sys.executable, "-m", "colab_cli.cli", "ssh", "--proxy-mode"]
     proxy.extend(["-s", "s1", "--colab-internal-mode", "cmd"])
-    opts = f"StrictHostKeyChecking=no -o UserKnownHostsFile={os.devnull}"
+    opts = (
+        f"StrictHostKeyChecking=no -o UserKnownHostsFile={os.devnull} "
+        "-o ControlMaster=no -o ControlPath=none"
+    )
 
     result = runner.invoke(app, ["ssh", "-s", "s1", "--", "true"])
 
