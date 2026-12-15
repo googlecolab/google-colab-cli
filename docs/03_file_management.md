@@ -1,3 +1,8 @@
+---
+log:
+2026-12-15: Added `-r`/`--recursive` to `colab upload`: `ContentsClient.upload_dir` walks the local directory, creating each remote directory with `ContentsClient.mkdir` before uploading its files.
+---
+
 # Design: File Management (`ls`, `rm`, `upload`, `download`, `edit`)
 
 ## Overview
@@ -27,6 +32,7 @@ File management on the Colab VM will be implemented using the Jupyter Contents A
     ```
 - **Base64 Encoding**: Use `format: base64` for binary files.
 - **Progress**: Implement a simple progress bar for large uploads by chunking or providing status updates.
+- **Recursive (`-r` / `--recursive`)**: Walks the local directory top-down. Each directory, including empty ones, is created with `PUT /api/contents/<path>` and body `{"type": "directory"}`, then its files are uploaded. `REMOTE` names the uploaded directory itself, and its parent must already exist. Uploading a directory without `-r` exits non-zero with a hint to use `-r`.
 
 ### 3. Downloading Files (`colab download`)
 - **API**: `GET /api/contents/<remote_path>?content=1` (as seen in HAR).
@@ -54,6 +60,7 @@ TDD is mandatory for all file management features.
 ### 1. Mock Contents API
 - **Test Case**: Verify `colab ls` correctly parses a Jupyter `contents` JSON response with `type: directory` and `type: file`.
 - **Test Case**: Verify `colab upload` correctly base64-encodes a binary local file for the `PUT` payload.
+- **Test Case**: Verify `colab upload -r` creates every directory before uploading the files inside it, and that a directory without `-r` is rejected.
 - **Test Case**: Verify `colab download` correctly decodes the `content` field from the `GET` response and saves it locally.
 - **Test Case**: Verify `colab edit` safely handles when a file is or isn't modified.
 - **Test Case**: Verify `colab edit` securely opens a system editor safely through mocks without hanging the testing environment.

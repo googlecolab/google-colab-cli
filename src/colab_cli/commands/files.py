@@ -77,20 +77,32 @@ def upload(
     session: Annotated[
         Optional[str], typer.Option("-s", "--session", help="Session name")
     ] = None,
-    local_path: Annotated[str, typer.Argument(help="Local file to upload")] = ...,
+    local_path: Annotated[
+        str, typer.Argument(help="Local file or directory to upload")
+    ] = ...,
     remote_path: Annotated[str, typer.Argument(help="Remote path to upload to")] = ...,
+    recursive: Annotated[
+        bool, typer.Option("-r", "--recursive", help="Upload a directory tree")
+    ] = False,
 ):
-    """Upload a file to a session"""
+    """Upload a file or directory to a session"""
     from colab_cli.common import state
 
     name = state.resolve_session(session)
     s = state.get_session(name)
-    if not os.path.isfile(local_path):
+    is_dir = os.path.isdir(local_path)
+    if is_dir and not recursive:
+        typer.echo(f"[colab] '{local_path}' is a directory. Use -r to upload it.")
+        raise typer.Exit(1)
+    if not is_dir and not os.path.isfile(local_path):
         typer.echo(f"[colab] Local file '{local_path}' not found.")
         raise typer.Exit(1)
     contents = ContentsClient(s)
     try:
-        contents.upload(local_path, remote_path)
+        if is_dir:
+            contents.upload_dir(local_path, remote_path)
+        else:
+            contents.upload(local_path, remote_path)
         state.history.log_event(
             name,
             "file_operation",

@@ -669,6 +669,34 @@ def test_cli_upload(mock_contents_class, mock_isfile, mock_store, mock_common_st
 
 
 @patch("colab_cli.commands.files.ContentsClient")
+def test_cli_upload_directory_requires_recursive(
+    mock_contents_class, mock_store, mock_common_state, tmp_path
+):
+    mock_common_state.resolve_session.return_value = "s1"
+    result = runner.invoke(app, ["upload", "-s", "s1", str(tmp_path), "content/proj"])
+    assert result.exit_code == 1
+
+    assert "Use -r" in result.output
+    mock_contents_class.return_value.upload_dir.assert_not_called()
+
+
+@patch("colab_cli.commands.files.ContentsClient")
+def test_cli_upload_recursive(
+    mock_contents_class, mock_store, mock_common_state, tmp_path
+):
+    mock_common_state.resolve_session.return_value = "s1"
+    result = runner.invoke(
+        app, ["upload", "-s", "s1", "-r", str(tmp_path), "content/proj"]
+    )
+    assert result.exit_code == 0
+
+    mock_contents_class.return_value.upload_dir.assert_called_once_with(
+        str(tmp_path), "content/proj"
+    )
+    assert f"Uploaded '{tmp_path}' to 'content/proj'" in result.output
+
+
+@patch("colab_cli.commands.files.ContentsClient")
 def test_cli_download(mock_contents_class, mock_store, mock_common_state):
     mock_session_state = MagicMock()
     mock_store.get.return_value = mock_session_state
