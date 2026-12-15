@@ -426,21 +426,29 @@ def init_gcp_project_for_public_api(
         Optional[str],
         typer.Option(
             "--new-project-name",
-            help="ID of a GCP project to create and use as the Colab Public API quota project.",
+            help=(
+                "ID of a GCP project to create and use as the Colab Public API quota "
+                "project. Defaults to colab-cli-public-api-<8 random hex digits> "
+                "when neither flag is passed."
+            ),
         ),
     ] = None,
 ):
     """Set up a GCP quota project for the Colab Public API."""
+    import secrets
     import shutil
 
     from colab_cli.auth import ADC_SCOPES
     from colab_cli.common import state
 
-    existing_project = (existing_project or "").strip()
-    new_project_name = (new_project_name or "").strip()
-    if bool(existing_project) == bool(new_project_name):
-        _fail("Pass exactly one of --existing-project or --new-project-name.", code=2)
-    project = existing_project or new_project_name
+    if existing_project is not None and new_project_name is not None:
+        _fail("Pass at most one of --existing-project or --new-project-name.", code=2)
+    create = existing_project is None
+    if create and new_project_name is None:
+        new_project_name = f"colab-cli-public-api-{secrets.token_hex(4)}"
+    project = (new_project_name if create else existing_project).strip()
+    if not project:
+        _fail("The project ID must not be blank.", code=2)
 
     gcloud = shutil.which("gcloud")
     if gcloud:
@@ -454,7 +462,7 @@ def init_gcp_project_for_public_api(
             _run_gcloud(gcloud, *login)
 
         exists = _gcloud_succeeds(gcloud, "projects", "describe", project)
-        if new_project_name:
+        if create:
             if exists:
                 _fail(
                     f"Project '{project}' already exists. To use it, pass "
@@ -476,7 +484,7 @@ def init_gcp_project_for_public_api(
         )
         _run_gcloud(gcloud, *adc, "set-quota-project", project)
         _run_gcloud(gcloud, *login, f"--billing-project={project}")
-    elif new_project_name:
+    elif create:
         _fail(
             "'gcloud' CLI not found on PATH, so the project cannot be created "
             "automatically.\n\n"
@@ -486,7 +494,7 @@ def init_gcp_project_for_public_api(
             f"  2. Enable the Colab API ({COLAB_PUBLIC_API_SERVICE}) on it:\n"
             f"     https://console.cloud.google.com/apis/library/{COLAB_PUBLIC_API_SERVICE}\n"
             "  3. Save the project and verify access with:\n"
-            f"     colab init-gcp-project-for-public-api --existing-project {project}\n\n"
+            "     colab init-gcp-project-for-public-api --existing-project <PROJECT_ID>\n\n"
             "Or install the Google Cloud SDK and re-run this command."
         )
     else:

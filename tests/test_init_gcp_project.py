@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import re
 import subprocess
 from unittest.mock import MagicMock
 
@@ -130,16 +131,35 @@ def test_existing_project_skips_login_and_create(cli_state, verify_calls, mocker
     assert [name for name, _, _ in verify_calls] == ["whoami", "test_public_api"]
 
 
+def test_no_flags_creates_project_with_random_default_name(
+    cli_state, verify_calls, mocker
+):
+    mock_run = _mock_gcloud(mocker, [0, 1, 0, 0, 0, 0] * 2)
+
+    names = []
+    for _ in range(2):
+        result = runner.invoke(app, [COMMAND])
+        assert result.exit_code == 0, result.output
+        names.append(cli_state.settings_store.load().quota_project)
+
+    assert all(re.fullmatch(r"colab-cli-public-api-[0-9a-f]{8}", n) for n in names)
+    assert names[0] != names[1]
+    assert _commands(mock_run)[1:3] == [
+        [GCLOUD, "projects", "describe", names[0]],
+        [GCLOUD, "projects", "create", names[0]],
+    ]
+
+
 @pytest.mark.parametrize(
     "args",
     [
-        [],
         ["--existing-project", "a", "--new-project-name", "b"],
         ["--existing-project", " "],
+        ["--new-project-name", ""],
         [PROJECT],
         ["--project", PROJECT],
     ],
-    ids=["neither", "both", "blank", "positional", "old_project_flag"],
+    ids=["both", "blank_existing", "blank_new", "positional", "old_project_flag"],
 )
 def test_invalid_arguments_exit_2_before_running_gcloud(
     cli_state, verify_calls, mocker, args
@@ -190,7 +210,7 @@ def test_missing_gcloud_cannot_create_project_and_prints_manual_steps(
         "https://console.cloud.google.com/apis/library/colaboratory.googleapis.com"
         in result.output
     )
-    assert f"colab {COMMAND} --existing-project {PROJECT}" in result.output
+    assert f"colab {COMMAND} --existing-project <PROJECT_ID>" in result.output
     assert cli_state.settings_store.load().quota_project is None
     assert verify_calls == []
 
