@@ -434,7 +434,26 @@ def init_gcp_project_for_public_api(
         ),
     ] = None,
 ):
-    """Set up a GCP quota project for the Colab Public API."""
+    """Set up a GCP quota project for the Colab Public API.
+
+    colab-cli is moving from the legacy tunnel API, which is being turned down
+    (https://github.com/googlecolab/google-colab-cli/issues/289), to the Colab
+    Public API (colaboratory.googleapis.com). Requests to the Public API are
+    counted against a GCP "quota project" that has the Colab API enabled. No
+    billing account is required.
+
+    With no flags, creates a project named colab-cli-public-api-<8 random hex
+    digits>. Pass --new-project-name to choose the ID, or --existing-project to
+    use a project you already have.
+
+    The command then enables the Colab API on the project, makes it the quota
+    project for gcloud Application Default Credentials (signing in to gcloud
+    when needed), saves it in ~/.config/colab-cli/settings.json and checks
+    access like `colab test-public-api`.
+
+    Requires the gcloud CLI. Without it, create the project and enable the
+    Colab API in the Cloud Console, then pass --existing-project.
+    """
     import secrets
     import shutil
 
@@ -516,18 +535,21 @@ def init_gcp_project_for_public_api(
 
 
 def test_public_api():
-    """Probe and cache whether active credentials can access the Public and Tunnel APIs."""
-    from colab_cli.common import state
+    """Check access to the Colab Public API and show how to set it up.
 
-    quota_project = state.settings_store.load().quota_project or "<none>"
-    pub_ok, tun_ok = state.client.check_api_access()
-    typer.echo(f"Quota project (settings.json):            {quota_project}")
-    typer.echo(
-        f"Public API (colaboratory.googleapis.com): {'OK' if pub_ok else 'FAILED'}"
-    )
-    typer.echo(
-        f"Tunnel API (colab.research.google.com):   {'OK' if tun_ok else 'FAILED'}"
-    )
+    Probes the Colab Public API (colaboratory.googleapis.com) and the legacy
+    tunnel API (colab.research.google.com) with your current credentials, and
+    prints the setup steps when the Public API is not ready.
+
+    The tunnel API is being turned down; see
+    https://github.com/googlecolab/google-colab-cli/issues/289. Until a quota
+    project is saved with `colab init-gcp-project-for-public-api`, this check
+    also runs (on stderr) before every command that talks to Colab.
+    """
+    from colab_cli.common import report_public_api_access, state
+
+    state.check_public_api_setup = False
+    report_public_api_access(state.client, state.settings_store.load().quota_project)
 
 
 def logout():
@@ -604,7 +626,7 @@ def register(app: typer.Typer):
     # Developer-only debugging aid; hidden from `colab --help` but still
     # reachable via `colab whoami` / `colab whoami --help`.
     app.command(name="whoami", hidden=True)(whoami)
-    app.command(name="test-public-api", hidden=True)(test_public_api)
+    app.command(name="test-public-api")(test_public_api)
     app.command(name="init-gcp-project-for-public-api")(init_gcp_project_for_public_api)
     app.command(name="readme")(readme)
     app.command(name="README", hidden=True)(readme)

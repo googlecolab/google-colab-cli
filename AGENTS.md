@@ -39,7 +39,7 @@
 - **Session Management**: `new`, `sessions`, `status`, `stop`.
 - **Execution**: `repl`, `exec`, `ssh`.
 - **Files**: `ls`, `rm`, `upload`, `download`, `edit`.
-- **Automation**: `auth`, `drivemount`, `install`, `log`, `pay`, `version`, `update`.
+- **Automation**: `auth`, `drivemount`, `install`, `log`, `pay`, `version`, `update`, `init-gcp-project-for-public-api`, `test-public-api`.
 
 ## Release Tagging Workflow
 The package version is derived from the git tag via `hatch-vcs` (see `pyproject.toml`), so a release is just (1) a `CHANGELOG.md` entry and (2) a `vX.Y.Z` tag on the merged commit. Follow this workflow ONLY when the user explicitly requests a release (e.g. "cut a release", "tag v0.7.0"). NEVER propose or perform a release proactively.

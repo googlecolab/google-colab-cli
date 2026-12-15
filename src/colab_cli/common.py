@@ -36,6 +36,32 @@ from colab_cli.state import (
 # Headroom so a token doesn't expire mid-command.
 TOKEN_REFRESH_MARGIN = timedelta(minutes=5)
 
+PUBLIC_API_SETUP_STEPS = """
+[colab] The legacy tunnel API is being turned down. colab-cli is moving to the
+Colab Public API, which needs a GCP quota project (no billing account required).
+Details: https://github.com/googlecolab/google-colab-cli/issues/289
+
+To set it up, run one of these (needs the gcloud CLI; signs in to gcloud if needed):
+  colab init-gcp-project-for-public-api                                  creates a project
+  colab init-gcp-project-for-public-api --existing-project <PROJECT_ID>  uses one you have
+Then check access with `colab test-public-api` and opt in with
+`colab --public-api <command>` or COLAB_CLI_PUBLIC_API=1."""
+
+
+def report_public_api_access(
+    client: Client, quota_project: Optional[str], err: bool = False
+) -> None:
+    """Probes both Colab APIs and prints their status, plus setup steps if needed."""
+    pub_ok, tun_ok = client.check_api_access()
+    lines = [
+        f"Quota project (settings.json):            {quota_project or '<none>'}",
+        f"Public API (colaboratory.googleapis.com): {'OK' if pub_ok else 'FAILED'}",
+        f"Tunnel API (colab.research.google.com):   {'OK' if tun_ok else 'FAILED'}",
+    ]
+    if not (pub_ok and quota_project):
+        lines.append(PUBLIC_API_SETUP_STEPS)
+    typer.echo("\n".join(lines), err=err)
+
 
 def _apply_proxy_info(s: SessionState, info: RuntimeProxyInfo):
     s.token = info.token
@@ -50,6 +76,7 @@ class State:
         self.logtostderr = False
         self.auth_provider = AuthProvider.OAUTH2
         self.use_public_api: Optional[bool] = None
+        self.check_public_api_setup = True
         self._client = None
         self._store = None
         self._settings_store = None
@@ -96,6 +123,8 @@ class State:
                 settings_store=self.settings_store,
                 quota_project=settings.quota_project,
             )
+            if self.check_public_api_setup and not settings.quota_project:
+                report_public_api_access(self._client, None, err=True)
         return self._client
 
     def prune_session(self, name: str):
