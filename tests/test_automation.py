@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import ast
-from unittest.mock import MagicMock, create_autospec, mock_open, patch
+from unittest.mock import MagicMock, mock_open, patch
 import pytest
 from typer.testing import CliRunner
 from colab_cli.cli import app
@@ -22,7 +22,7 @@ from colab_cli.commands.automation import (
     drive_propagation_failure_message,
 )
 from colab_cli.commands.automation import show_drive_auth_url
-from colab_cli.state import SessionState, StateStore
+from colab_cli.state import SessionState
 
 runner = CliRunner()
 
@@ -46,12 +46,11 @@ def mock_session():
 
 
 @pytest.fixture
-def mock_state(mocker, tmp_path):
-    state = mocker.patch("colab_cli.common.state")
-    state.store = create_autospec(StateStore, instance=True)
-    state.store.is_attached_endpoint.return_value = False
-    state.settings_store.path = str(tmp_path / "settings.json")
-    return state
+def mock_state(mock_common_state, tmp_path):
+    mock_common_state.get_session.side_effect = None
+    mock_common_state.store.is_attached_endpoint.return_value = False
+    mock_common_state.settings_store.path = str(tmp_path / "settings.json")
+    return mock_common_state
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
@@ -328,9 +327,8 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     ],
 )
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_run_automation_exits_nonzero_on_kernel_error(
-    mock_state, mock_runtime_class, mock_session, argv
+    mock_runtime_class, mock_state, mock_session, argv
 ):
     """Kernel error outputs in automation commands must exit non-zero after cleanup."""
     mock_state.get_session.return_value = mock_session
@@ -364,9 +362,8 @@ def test_run_automation_exits_nonzero_on_kernel_error(
     ],
 )
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_run_automation_preserves_systemexit_code(
-    mock_state, mock_runtime_class, mock_session, evalue, expected_exit
+    mock_runtime_class, mock_state, mock_session, evalue, expected_exit
 ):
     """SystemExit from kernel code follows CPython exit status semantics."""
     mock_state.get_session.return_value = mock_session
@@ -396,9 +393,8 @@ def test_run_automation_preserves_systemexit_code(
 )
 @patch("colab_cli.commands.automation.get_credentials")
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_drivefs_hook_reports_unsuccessful_200_propagation(
-    mock_state, mock_runtime_class, mock_creds, mock_session, capsys, final_body
+    mock_runtime_class, mock_creds, mock_state, mock_session, capsys, final_body
 ):
     """HTTP 200 without success=true on dryrun=false must report failure, not success."""
     hook = _invoke_drivemount_and_get_hook(mock_state, mock_runtime_class, mock_session)
@@ -427,9 +423,8 @@ def test_drivefs_hook_reports_unsuccessful_200_propagation(
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
-@patch("colab_cli.common.state")
 def test_automation_commands_safely_quote_kernel_literals(
-    mock_state, mock_runtime_class, mock_session
+    mock_runtime_class, mock_state, mock_session
 ):
     """Quoted PEP 508 markers and mount paths must produce valid Python source."""
     mock_state.get_session.return_value = mock_session

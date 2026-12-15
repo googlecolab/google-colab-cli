@@ -382,6 +382,38 @@ def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
     mock_store.remove.assert_not_called()
 
 
+def test_stop_session_stops_non_attached_cli_session(
+    mock_client, mock_store, mock_common_state, capsys
+):
+    mock_store.get.return_value = SessionState(
+        name="s1", token="tok", url="https://u", endpoint="e1", kernel_id="k1"
+    )
+
+    session_cmd.stop_session("s1")
+
+    session_cmd.ColabRuntime.assert_called_once_with("https://u", "tok", kernel_id="k1")
+    session_cmd.ColabRuntime.return_value.stop.assert_called_once_with(
+        shutdown_kernel=True
+    )
+    mock_client.unassign.assert_called_once_with("e1")
+    mock_store.remove.assert_called_once_with("s1")
+    assert "[colab] Session terminated." in capsys.readouterr().out
+
+
+def test_stop_session_missing_exits_nonzero(mock_client, mock_store, mock_common_state):
+    mock_store.get.return_value = None
+
+    with pytest.raises(typer.Exit) as exc_info:
+        session_cmd.stop_session("missing")
+
+    assert exc_info.value.exit_code == 1
+    mock_common_state.get_session.assert_called_once_with(
+        "missing", ignore_missing_session=False
+    )
+    mock_client.unassign.assert_not_called()
+    mock_store.remove.assert_not_called()
+
+
 def test_cli_stop_pruned_session_exits_nonzero(tmp_path, mocker):
     from colab_cli.common import State
     from colab_cli.state import SessionState, StateStore

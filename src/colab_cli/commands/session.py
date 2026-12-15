@@ -436,6 +436,9 @@ def stop_session(name: str) -> None:
 
     Args:
       name: Session name in the local store.
+
+    Raises:
+      typer.Exit: When ``name`` is not found in the local store.
     """
     _stop_by_name(name, ignore_missing=False)
 

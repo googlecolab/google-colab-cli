@@ -198,11 +198,17 @@ def test_setup_logging_uses_settings_store_directory(tmp_path, monkeypatch):
     monkeypatch.setattr("colab_cli.common.state", local_state)
     root_logger = logging.getLogger()
     monkeypatch.setattr(root_logger, "handlers", [])
+    orig_levels = {
+        name: logging.getLogger(name).level
+        for name in (None, "urllib3", "jupyter_kernel_client")
+    }
     try:
         setup_logging(False)
         logging.getLogger("colab_cli.test").info("hello-from-settings-dir")
     finally:
         for handler in root_logger.handlers:
             handler.close()
+        for name, level in orig_levels.items():
+            logging.getLogger(name).setLevel(level)
 
     assert "hello-from-settings-dir" in (settings_dir / "colab.log").read_text()
