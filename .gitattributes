@@ -1,0 +1,2 @@
+windows/**/*.sh text eol=lf
+windows/**/*.cmd text eol=crlf
