@@ -154,8 +154,10 @@ def edit(
 
     _, ext = os.path.splitext(remote_path)
 
-    with tempfile.NamedTemporaryFile(suffix=ext) as tf:
+    with tempfile.NamedTemporaryFile(suffix=ext, delete_on_close=False) as tf:
         local_path = tf.name
+        # Close, but don't delete, the file so that it's not locked (on windows)
+        tf.close()
 
         try:
             contents.download(remote_path, local_path)

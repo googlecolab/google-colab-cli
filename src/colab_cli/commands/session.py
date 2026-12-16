@@ -13,14 +13,17 @@
 # limitations under the License.
 
 import uuid
-from typing import Optional
+from typing import Optional, Union
+
+import requests
 import typer
 from typing_extensions import Annotated
 
 from colab_cli.client import (
     Accelerator,
+    Assignment,
     ColabRequestError,
-    HIGH_MEM_ONLY_ACCELERATORS,
+    HIGH_MEM_MACHINES,
     PostAssignmentResponse,
     Shape,
     TooManyAssignmentsError,
@@ -97,8 +100,8 @@ def resolve_runtime_options(
     tpu: Optional[str] = None,
     *,
     high_mem: bool = False,
-) -> tuple[Variant, Accelerator, Optional[Shape]]:
-    """Map CLI flags to backend variant, accelerator, and optional shape."""
+) -> tuple[Variant, Accelerator, Shape]:
+    """Map CLI flags to backend variant, accelerator, and machine shape."""
     if tpu:
         variant = Variant.TPU
         accelerator = _parse_accelerator(tpu, TPU_ACCELERATORS, "--tpu")
@@ -111,6 +114,64 @@ def resolve_runtime_options(
 
     shape = resolve_assign_shape(accelerator, high_mem=high_mem)
     return variant, accelerator, shape
+
+
+def assign_runtime(
+    client,
+    *,
+    variant: Variant,
+    accelerator: Accelerator,
+    shape: Optional[Shape],
+) -> Union[PostAssignmentResponse, Assignment]:
+    """Allocate a runtime via ``client.assign`` with actionable error handling."""
+    try:
+        return client.assign(
+            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
+        )
+    except TooManyAssignmentsError:
+        typer.echo(
+            "[colab] Allocation refused (precondition failed). This can mean "
+            "too many active sessions, or a temporary usage or capacity "
+            "limit for the requested runtime. Run `colab stop` to free up a "
+            "session, wait and retry, or try a different accelerator.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    except requests.exceptions.ReadTimeout:
+        hardware = _hardware_label(accelerator.value)
+        typer.echo(
+            f"[colab] Allocation request for {hardware} timed out. "
+            "Run `colab sessions` to check if an assignment succeeded on the "
+            "server, or set COLAB_CLI_REQUEST_TIMEOUT to allow a longer wait.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+    except ColabRequestError as e:
+        status = get_status_code(e)
+        if status == 400 and accelerator != Accelerator.NONE:
+            typer.echo(
+                f"[colab] Backend rejected accelerator '{accelerator.value}'. "
+                "You may not have quota or entitlement for this accelerator on "
+                "your account. Try a different one (e.g. --gpu T4) or omit "
+                "--gpu/--tpu for a CPU runtime.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        if status in (502, 503, 504):
+            hardware = _hardware_label(accelerator.value)
+            shape_hint = " or omit --high-mem" if shape == Shape.HIGH_RAM else ""
+            typer.echo(
+                f"[colab] Backend returned HTTP {status} while allocating "
+                f"{hardware}. If this is a newly entitled or first-time Colab "
+                "account, open https://colab.research.google.com/ once in a "
+                "browser to accept the Colab Terms of Service. Otherwise, "
+                "capacity for this runtime may be temporarily unavailable; "
+                f"wait and retry, try another accelerator{shape_hint}, or "
+                "check `colab sessions`.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        raise
 
 
 def new(
@@ -144,7 +205,8 @@ def new(
             help=(
                 "Request a high-RAM machine shape (CPU, T4, A100, etc.). "
                 "Requires Colab Pro or Pro+ entitlement. Ignored for "
-                "accelerators that only offer a single shape (L4, v5e1, v6e1)."
+                "accelerators that only offer a single shape "
+                "(G4, L4, H100, v5e1, v6e1)."
             ),
         ),
     ] = False,
@@ -155,7 +217,7 @@ def new(
     name = session or uuid.uuid4().hex[:6]
     variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
 
-    if high_mem and accelerator in HIGH_MEM_ONLY_ACCELERATORS:
+    if high_mem and accelerator not in HIGH_MEM_MACHINES:
         typer.echo(
             "[colab] --high-mem ignored: this accelerator only offers one "
             "machine shape.",
@@ -163,39 +225,9 @@ def new(
         )
 
     typer.echo(f"[colab] Creating session '{name}'...")
-    try:
-        res = state.client.assign(
-            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
-        )
-    except TooManyAssignmentsError:
-        # The Colab backend returns 412 when it refuses the assignment. This
-        # usually means too many active sessions, or a temporary usage or
-        # capacity limit for the requested runtime. Translate that to a
-        # friendly, actionable message instead of a raw traceback.
-        typer.echo(
-            "[colab] Allocation refused (precondition failed). This can mean "
-            "too many active sessions, or a temporary usage or capacity "
-            "limit for the requested runtime. Run `colab stop` to free up a "
-            "session, wait and retry, or try a different accelerator.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-    except ColabRequestError as e:
-        # The Colab backend returns 400 when the caller is not entitled to the
-        # requested accelerator (e.g. no A100 quota). Translate that to a
-        # friendly, actionable message instead of a raw traceback. We only
-        # interpret it this way when an accelerator was actually requested;
-        # otherwise we re-raise so the user sees the real cause.
-        if get_status_code(e) == 400 and accelerator != Accelerator.NONE:
-            typer.echo(
-                f"[colab] Backend rejected accelerator '{accelerator.value}'. "
-                "You may not have quota or entitlement for this accelerator on "
-                "your account. Try a different one (e.g. --gpu T4) or omit "
-                "--gpu/--tpu for a CPU runtime.",
-                err=True,
-            )
-            raise typer.Exit(code=1)
-        raise
+    res = assign_runtime(
+        state.client, variant=variant, accelerator=accelerator, shape=shape
+    )
 
     if isinstance(res, PostAssignmentResponse):
         token = res.runtime_proxy_info.token
@@ -224,9 +256,7 @@ def new(
         ),
         variant=variant.value,
         accelerator=accelerator.value,
-        machine_shape=(
-            Shape.HIGH_RAM.name if shape == Shape.HIGH_RAM else Shape.STANDARD.name
-        ),
+        machine_shape=shape.name,
     )
 
     state.store.add(s)
@@ -337,7 +367,8 @@ def status(
         if s:
             _print_status_for(s)
         else:
-            typer.echo(f"[colab] Session '{session}' not found.")
+            typer.echo(f"[colab] Session '{session}' not found.", err=True)
+            raise typer.Exit(1)
         return
 
     if not local_sessions:
@@ -363,7 +394,8 @@ def _stopOne(name: str, s: SessionState) -> None:
 
 def stop(
     session: Annotated[
-        Optional[str], typer.Option("-s", "--session", help="Session name")
+        Optional[str],
+        typer.Option("-s", "--session", help="Session name or endpoint"),
     ] = None,
     allSessions: Annotated[
         bool, typer.Option("--all", help="Stop all active sessions")
@@ -371,6 +403,10 @@ def stop(
 ):
     """Stop a session, or all sessions with --all"""
     from colab_cli.common import state
+
+    if allSessions and session is not None:
+        typer.echo("[colab] Cannot use --all with -s/--session.", err=True)
+        raise typer.Exit(code=2)
 
     if allSessions:
         sessions, _ = state.sync_sessions()
@@ -384,17 +420,31 @@ def stop(
 
     name = state.resolve_session(session)
     s = state.get_session(name, ignore_missing_session=True)
-    if not s:
-        typer.echo(f"[colab] Session '{name}' not found.")
+    if s is not None:
+        _stopOne(name, s)
+        typer.echo("[colab] Session terminated.")
         return
-    _stopOne(name, s)
+
+    match = next(
+        (a for a in state.client.list_assignments() if a.endpoint == name), None
+    )
+    if match is None:
+        typer.echo(f"[colab] Session '{name}' not found.", err=True)
+        raise typer.Exit(1)
+
+    typer.echo(f"[colab] Stopping session '{name}'...")
+    state.client.unassign(match.endpoint)
+    for local_name, local_s in state.store.list().items():
+        if local_s.endpoint == match.endpoint:
+            state.store.remove(local_name)
+    state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
     typer.echo("[colab] Session terminated.")
 
 
 def register(app: typer.Typer):
     app.command()(new)
+    app.command(name="start", hidden=True)(new)
     app.command(name="sessions")(sessions_command)
     app.command(name="restart-kernel")(restart_kernel)
     app.command()(status)
     app.command()(stop)
-

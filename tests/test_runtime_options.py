@@ -15,7 +15,7 @@
 import pytest
 import typer
 
-from colab_cli.client import Accelerator, Variant
+from colab_cli.client import Accelerator, Shape, Variant
 from colab_cli.commands.session import resolve_runtime_options
 
 
@@ -31,10 +31,11 @@ from colab_cli.commands.session import resolve_runtime_options
     ],
 )
 def test_resolve_gpu_is_case_insensitive(value, expected):
-    variant, accelerator, _ = resolve_runtime_options(gpu=value)
+    variant, accelerator, shape = resolve_runtime_options(gpu=value)
 
     assert variant == Variant.GPU
     assert accelerator == expected
+    assert shape == Shape.STANDARD
 
 
 @pytest.mark.parametrize(
@@ -46,10 +47,11 @@ def test_resolve_gpu_is_case_insensitive(value, expected):
     ],
 )
 def test_resolve_tpu(value, expected):
-    variant, accelerator, _ = resolve_runtime_options(tpu=value)
+    variant, accelerator, shape = resolve_runtime_options(tpu=value)
 
     assert variant == Variant.TPU
     assert accelerator == expected
+    assert shape == Shape.STANDARD
 
 
 @pytest.mark.parametrize("value", ["A10O", "foo", "V100", "t4x", " "])
@@ -73,7 +75,8 @@ def test_unknown_tpu_is_rejected(value):
 
 
 def test_no_accelerator_flags_requests_cpu():
-    variant, accelerator, _ = resolve_runtime_options()
+    variant, accelerator, shape = resolve_runtime_options()
 
     assert variant == Variant.DEFAULT
     assert accelerator == Accelerator.NONE
+    assert shape == Shape.STANDARD

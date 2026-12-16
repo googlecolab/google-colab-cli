@@ -1,5 +1,9 @@
 ---
 log:
+2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
+2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
+2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
+2026-11-19: Added `colab logout` to clear stored OAuth2 credentials across all chained OS keyring backends (disambiguating missing entries from real keychain/KWallet failures and warning on `NoKeyringError`) and legacy `~/.config/colab-cli/token.json` without revoking Google Cloud SDK's shared OAuth client grant. Under `--auth=adc`, prints `gcloud auth application-default revoke`. Also invalidates cached runtime proxy tokens in `sessions.json` (warning if local sessions remain), resets cached API capability flags in `settings.json`, and suppresses the daily auto-update banner.
 2026-11-13: `_get_adc_credentials` in `auth.py` now catches `DefaultCredentialsError` from `google.auth.default()` so missing local ADC prints the 4-scope `gcloud auth application-default login` command and exits 1 instead of surfacing `google-auth`'s stock unscoped setup message. Updated scope documentation to clarify that both `colaboratory` and `userinfo.email` are required by `colab.research.google.com`.
 2026-11-07: Optimized `_get_adc_credentials` in `auth.py` to stub `google.auth._cloud_sdk.get_project_id` around `google.auth.default()`. When ADC user credentials lack a `quota_project_id`, `google-auth` otherwise spawns `gcloud config get-value project` on every CLI invocation to resolve a `project_id` that `_get_adc_credentials` immediately discards (`_`).
 2026-11-04: `colab drivemount` now opens the Drive consent URL in the system browser (`utils.open_url_in_browser`, also used by `colab pay`/`colab url --open`) instead of only printing it. The URL is still printed first, and a missing browser opener (SSH, containers, CI) is treated as normal: the flow keeps waiting for the user exactly as before. The prompt moved into `commands/automation.py::show_drive_auth_url` so it can be unit-tested.
@@ -120,9 +124,8 @@ How each provider supplies the scopes:
 
 ### 2. Package Installation (`colab install`)
 
--   **Action**: Execute `pip` on the VM.
--   **Code**: `python import sys, subprocess
-    subprocess.check_call([sys.executable, "-m", "pip", "install", "..."])`
+-   **Action**: Execute `uv pip install --system` (falling back to `pip`) on the VM.
+-   **Code**: Embeds package arguments safely via `repr()` so PEP 508 environment markers containing quotes execute cleanly, and exits non-zero when remote installation raises an exception.
 -   **Requirements File**: Upload `requirements.txt` if provided with `-r` and
     then run `pip install -r`.
 
@@ -131,14 +134,15 @@ How each provider supplies the scopes:
 -   **Action**: Execute `drive.mount()` and transparently proxy Colab's
     proprietary credential propagation flow.
 -   **Code**: `python from google.colab import drive
-    drive.mount('/content/drive')`
+    drive.mount('/content/drive')` (mount path embedded via `repr()`).
 -   **Handling**: Because `drivefs` enforces the ephemeral side-channel
     propagation (`colab_request` over websocket), the CLI intercepts these
     messages using `ColabRuntime.colab_request_hook`. When intercepted, the CLI
     automatically interacts with the Colab backend
     (`/tun/m/credentials-propagation/`), prompts the user with the Google OAuth
-    consent URL if needed, and dispatches the required `colab_reply` message to
-    the `stdin` channel to unlock the kernel thread. The consent URL is also
+    consent URL if needed, verifies both HTTP 200 and `"success": true` on the
+    final propagation response, and dispatches the required `colab_reply` message
+    to the `stdin` channel to unlock the kernel thread. The consent URL is also
     passed to `webbrowser.open` (see `utils.open_url_in_browser`); when no
     browser opener is available (SSH, containers, CI) the URL stays on screen
     and the flow continues to wait for the user, unchanged.
@@ -153,10 +157,11 @@ How each provider supplies the scopes:
     account reported by `colab whoami`; approving with another account fails
     with HTTP 400 even though the consent itself succeeded. A private window
     only helps if it is already signed in to that account.
--   **Failure reporting**: errors from the propagation endpoint never echo the
-    raw response body (often HTML). The CLI prints the status, points at
-    `colab whoami`, logs the body to the history file, and answers the waiting
-    kernel request so `drivemount` exits instead of hanging until its timeout.
+-   **Failure reporting**: errors from the propagation endpoint (including HTTP
+    200 payloads where `"success"` is not true) never echo the raw response body
+    (often HTML). The CLI prints the status, points at `colab whoami`, logs the
+    body to the history file, and answers the waiting kernel request so
+    `drivemount` exits non-zero instead of hanging until its timeout.
 
 ### 4. Logging and Notebook Capture (`colab log`)
 
@@ -194,48 +199,70 @@ How each provider supplies the scopes:
         Git commit hash using `git rev-parse --short HEAD`.
     -   Dynamic versioning is supported in the build system via `hatch-vcs`.
 
-### 8. Auto-Update (`colab update`)
+### 8. Auto-Update & Standalone Notices (`colab update`)
 
--   **Action**: Check if a new version of the Colab CLI is available.
--   **Auto-check**: The CLI automatically checks for updates once every 24 hours
-    during the execution of any command. Independently, the cached
-    `latest_version` (see below) is consulted on **every** invocation so the
-    upgrade banner remains visible between fetches without requiring a network
+-   **Action**: Check if a new version of the Colab CLI or any standalone
+    version-gated advisory notice is available.
+-   **Auto-check**: The CLI automatically fetches PyPI and the standalone
+    notices feed once every 24 hours during the execution of any non-suppressed
+    command. Independently, the cached `latest_version` and `update_notices`
+    are consulted on **every** invocation so upgrade and standalone notice
+    banners remain visible between fetches without requiring a network
     round-trip.
 -   **Suppressed subcommands**: To keep machine-parseable output clean, the
-    daily fetch and the cached banner are suppressed for `update` (which
-    runs its own check), `version`, `log`, `pay`, `url`, `help`, and
-    `whoami`. The list lives as `_AUTO_UPDATE_SUPPRESSED` in the global
-    Typer callback in `cli.py`.
--   **Manual-check**: `colab update` forces a check and prints the status.
+    daily fetch and the cached banners are suppressed for subcommands listed in
+    `_AUTO_UPDATE_SUPPRESSED` (and non-TTY `ssh`) in the global Typer callback
+    in `cli.py`.
+-   **Manual-check**: `colab update` forces a check and prints the status plus
+    any matching standalone notices.
 -   **Implementation**:
     -   Fetches a PyPI-style JSON document from a configurable `update_url`
-        (default: `https://pypi.org/pypi/google-colab-cli/json`) and reads
-        `info.version`.
-    -   Compares the fetched version with the current CLI version using
-        PEP 440 / semantic versioning, falling back to string equality when a
-        version is unparseable.
+        (default: `https://pypi.org/pypi/google-colab-cli/json`).
+    -   Selects latest stable public releases (`_parse_stable_version`) from
+        `releases` with fallback to `info`.
+    -   Compares the candidate with the current CLI version.
+    -   Independently fetches standalone notices from `notices_url` (default:
+        `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`;
+        managed via `tools/notices.py`, see [07_update_notices.md](07_update_notices.md)).
+    -   Notice payload schema: a JSON array `[{"affects": "<1.0.0", "message": "..."}]`
+        (or `{"notices": [...]}`). Each entry's `affects` is evaluated against
+        the installed version with `packaging.specifiers.SpecifierSet(..., prereleases=True)`.
+        ANSI escape codes and control characters are stripped, messages are
+        truncated to 500 characters, and at most 3 deduplicated notices are
+        printed.
     -   Persists the following fields in `~/.config/colab-cli/settings.json`:
-        -   `update_url`: source configuration.
+        -   `update_url`: PyPI JSON source configuration.
+        -   `notices_url`: standalone notices JSON source configuration.
         -   `last_check`: timestamp of the last fetch (drives the daily
             throttle).
         -   `enable_update_check`: master switch for both the daily fetch and
-            the cached banner.
-        -   `latest_version`: highest version observed during the most
-            recent successful check. Updated whenever a strictly-newer
-            version is observed (never downgraded), and preserved verbatim
-            across failed checks so transient network issues do not erase
-            the cache.
--   **Notification**: If a new version is found, a non-intrusive message is
-    printed to the console with a `Run 'pip install --upgrade google-colab-cli' to
-    update.` hint. On Linux and macOS platforms where `--install` self-update is supported,
-    an additional hint `You can run 'colab update --install' to upgrade in place.`
-    is displayed above the pip/uv install command. The cached banner shown between
-    fetches uses the generic `Run 'colab update' to update.` hint.
+            cached upgrade/notice banners.
+        -   `latest_version`: highest stable version observed during the most
+            recent successful check. Updated whenever a strictly-newer stable
+            version is observed (never downgraded), preserved across failed
+            checks when valid, and self-healed (cleared or replaced) if a stale
+            prerelease or invalid string is present.
+        -   `update_notices`: list of `{affects, message}` entries from the
+            most recent successful notices fetch. Overwritten on HTTP 200 or
+            cleared to `[]` on HTTP 404 (absent/deleted `notices` tag, with no
+            warning printed), and preserved across transient network failures.
+            `affects` is re-evaluated on every invocation so cached notices
+            stop appearing immediately once the user upgrades past the range.
+-   **Notification**:
+    -   If a new stable version is found, a non-intrusive banner is printed with a
+        `Run 'pip install --upgrade google-colab-cli' to update.` (or `uv tool
+        install -U`) hint, plus `You can run 'colab update --install' to upgrade
+        in place.` on Linux and macOS. Cached banners between fetches use the
+        generic `Run 'colab update' to update.` hint.
+    -   Any matching standalone notices are printed via `announce_notices` as
+        `[colab] Notice: <message>`, **even when the CLI is already on the
+        latest PyPI version**. When both an upgrade banner and notices are
+        shown unsolicited, the `"enable_update_check": false` silence hint is
+        printed only once at the bottom.
 -   **Self-install (`--install`)**: An opt-in `--install` flag (default
     `False`) makes `colab update` upgrade the CLI in place (**Linux and macOS**).
     It detects how the CLI was installed:
-    - If `sys.executable` contains `/uv/tools` (indicating it was installed via
+    - If `sys.executable` contains `/uv/tools/` (indicating it was installed via
       `uv tool install`), it runs `uv tool install -U google-colab-cli`.
     - Otherwise, runs `pip install -U google-colab-cli` using `sys.executable`
       to ensure the upgrade lands in the same interpreter.
@@ -308,6 +335,15 @@ How each provider supplies the scopes:
     -   Persists `public_api_supported` and `tunnel_api_supported` booleans in `~/.config/colab-cli/settings.json` and prints `OK` or `FAILED` for each backend.
     -   When `Client._issue_request` receives HTTP 401/403, it updates the failed backend's cached flag and appends a targeted remediation hint (`--no-public-api` or `--public-api`) if the alternate backend is cached as supported.
 
+### 12. Sign Out (`colab logout`)
+
+-   **Action**: Clear locally cached OAuth2 credentials and cached runtime proxy tokens so the user can sign out or switch accounts on the next command.
+-   **Implementation**:
+    -   Under `--auth=oauth2` (default), deletes `(google-colab-cli, oauth_token)` across all chained keyring backends (disambiguating missing entries from real keychain/KWallet errors and warning on stderr on `NoKeyringError`) and removes any leftover `~/.config/colab-cli/token.json`, attempting both stores even if one errors. Does not call Google's `/revoke` endpoint because the bundled OAuth client is shared with Google Cloud SDK.
+    -   Under `--auth=adc`, leaves local ADC untouched and directs the user to `gcloud auth application-default revoke`.
+    -   Blanks cached `token` and `token_expires_at` on local `sessions.json` entries (so `-s NAME` cannot bypass re-auth with stale proxy tokens), resets cached `public_api_supported`/`tunnel_api_supported` flags in `settings.json`, and warns on stderr if local sessions exist.
+    -   Suppressed from the daily auto-update banner (`_AUTO_UPDATE_SUPPRESSED`).
+
 ## Implementation Details
 
 -   **Code Injection**: Use a standard `run_code(session, code)` helper via
@@ -360,3 +396,8 @@ TDD is mandatory for all automation features.
 -   **Test Case**: Verify `colab AGENT` prints the same content.
 -   **Test Case**: Verify fallback to local `README.md` file when metadata is not available.
 -   **Test Case**: Verify error exit when both metadata and local file are unavailable.
+
+### 5. `logout` Account Sign-Out
+
+-   **Test Case**: Verify `clear_oauth_token()` removes both keyring entries (including across `ChainerBackend` backends) and `LEGACY_TOKEN_PATH`, handles concurrent `FileNotFoundError` and macOS `NotFound` cleanly, and re-raises locked/denied/cancelled `PasswordDeleteError` and `OSError` without skipping the remaining store.
+-   **Test Case**: Verify `colab logout` invalidates cached runtime tokens in `sessions.json`, resets cached capability flags in `settings.json`, suppresses auto-update checks, emits warnings/errors to stderr, and prints the `gcloud` hint under `--auth=adc`.

@@ -31,6 +31,7 @@ See docs/05_run_command.md for the full design.
 """
 
 import datetime
+import logging
 import os
 import uuid
 from typing import List, Optional
@@ -39,22 +40,26 @@ import typer
 from typing_extensions import Annotated
 
 from colab_cli.client import (
-    Accelerator,
-    ColabRequestError,
-    HIGH_MEM_ONLY_ACCELERATORS,
+    HIGH_MEM_MACHINES,
     PostAssignmentResponse,
-    Shape,
-    TooManyAssignmentsError,
 )
-from colab_cli.commands.execution import _build_env_prelude, _parse_env_vars
+from colab_cli.commands.execution import (
+    _build_env_prelude,
+    _exit_code_from_outputs,
+    _make_script_output_hook,
+    _parse_env_vars,
+)
 from colab_cli.commands.session import (
     GPU_ACCELERATORS,
     TPU_ACCELERATORS,
+    assign_runtime,
     resolve_runtime_options,
 )
 from colab_cli.runtime import ColabRuntime, ConnectionLostError
 from colab_cli.state import SessionState
-from colab_cli.utils import get_status_code, is_terminal_error
+from colab_cli.utils import is_terminal_error
+
+logger = logging.getLogger(__name__)
 
 
 def _build_script_payload(
@@ -134,71 +139,6 @@ def _strip_shebang(body: str) -> str:
     return body
 
 
-def _is_systemexit(out) -> bool:
-    """True iff this output is a `raise SystemExit(...)` (a.k.a. `sys.exit`)."""
-    return out.get("output_type") == "error" and out.get("ename") == "SystemExit"
-
-
-def _systemexit_code(out) -> int:
-    """Map a SystemExit kernel output back to a CPython-style integer exit code.
-
-    CPython conventions (mirrored):
-      - `sys.exit()` / `sys.exit(None)` / `sys.exit(0)` -> 0
-      - `sys.exit(<int>)`                                -> <int>
-      - `sys.exit('msg')` (any non-int)                  -> 1
-    """
-    evalue = (out.get("evalue") or "").strip()
-    if evalue in ("", "None", "0"):
-        return 0
-    try:
-        return int(evalue)
-    except ValueError:
-        return 1
-
-
-def _exit_code_from_outputs(outputs) -> int:
-    """Derive the CLI's exit code from the kernel's outputs for a single cell.
-
-    A `SystemExit` is treated like CPython would treat the same call from a
-    plain `python script.py` invocation. Any *other* error (uncaught
-    exception, NameError, etc.) is exit 1.
-    """
-    code = 0
-    for o in outputs:
-        if o.get("output_type") != "error":
-            continue
-        if _is_systemexit(o):
-            ec = _systemexit_code(o)
-            # Last SystemExit wins, matching the runtime — and any non-zero
-            # eclipses any prior zero.
-            code = ec if ec != 0 else code
-        else:
-            return 1
-    return code
-
-
-def _make_run_output_hook(output_image=None):
-    """Build an `output_hook` for `runtime.execute_code` that:
-      - Routes normal output to `display_output` (stream/image/error).
-      - Suppresses the `SystemExit` traceback so `sys.exit(0)` is silent (it
-        wouldn't print anything under `python script.py` either) and
-        `sys.exit(N)` doesn't dump a noisy IPython-styled traceback when the
-        intent is "shell exit code N".
-
-    The kernel still RETURNS the SystemExit output to us (so we can derive the
-    exit code in `_exit_code_from_outputs`); we just don't render it.
-    """
-    # Imported here to avoid a circular import via execution.py at module load.
-    from colab_cli.commands.execution import display_output
-
-    def hook(out):
-        if _is_systemexit(out):
-            return
-        display_output(out, output_image)
-
-    return hook
-
-
 def run_command(
     ctx: typer.Context,
     script: Annotated[
@@ -252,7 +192,8 @@ def run_command(
             "--high-mem",
             help=(
                 "Request a high-RAM machine shape. Requires Colab Pro or Pro+ "
-                "entitlement. Ignored for L4 and TPU accelerators."
+                "entitlement. Ignored for single-shape accelerators "
+                "(G4, L4, H100, v5e1, v6e1)."
             ),
         ),
     ] = False,
@@ -308,7 +249,7 @@ def run_command(
     name = session or f"run-{uuid.uuid4().hex[:6]}"
     variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
 
-    if high_mem and accelerator in HIGH_MEM_ONLY_ACCELERATORS:
+    if high_mem and accelerator not in HIGH_MEM_MACHINES:
         typer.echo(
             "[colab] --high-mem ignored: this accelerator only offers one "
             "machine shape.",
@@ -316,32 +257,9 @@ def run_command(
         )
 
     typer.echo(f"[colab] Creating session '{name}'...", err=True)
-    try:
-        res = state.client.assign(
-            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
-        )
-    except TooManyAssignmentsError:
-        # Mirror `colab new`'s friendly precondition-failed message.
-        typer.echo(
-            "[colab] Allocation refused (precondition failed). This can mean "
-            "too many active sessions, or a temporary usage or capacity "
-            "limit for the requested runtime. Run `colab stop` to free up a "
-            "session, wait and retry, or try a different accelerator.",
-            err=True,
-        )
-        raise typer.Exit(code=1)
-    except ColabRequestError as e:
-        # Mirror `colab new`'s friendly accelerator-quota message.
-        if get_status_code(e) == 400 and accelerator != Accelerator.NONE:
-            typer.echo(
-                f"[colab] Backend rejected accelerator '{accelerator.value}'. "
-                "You may not have quota or entitlement for this accelerator on "
-                "your account. Try a different one (e.g. --gpu T4) or omit "
-                "--gpu/--tpu for a CPU runtime.",
-                err=True,
-            )
-            raise typer.Exit(code=1)
-        raise
+    res = assign_runtime(
+        state.client, variant=variant, accelerator=accelerator, shape=shape
+    )
 
     if isinstance(res, PostAssignmentResponse):
         token = res.runtime_proxy_info.token
@@ -368,9 +286,7 @@ def run_command(
         ),
         variant=variant.value,
         accelerator=accelerator.value,
-        machine_shape=(
-            Shape.HIGH_RAM.name if shape == Shape.HIGH_RAM else Shape.STANDARD.name
-        ),
+        machine_shape=shape.name,
     )
 
     state.store.add(s)
@@ -436,7 +352,7 @@ def run_command(
 
         try:
             outputs = runtime.execute_code(
-                payload, output_hook=_make_run_output_hook(), timeout=timeout
+                payload, output_hook=_make_script_output_hook(), timeout=timeout
             )
         except ConnectionLostError as e:
             typer.echo(
@@ -479,9 +395,9 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
     """Best-effort full session teardown: ask the remote kernel to shut down,
     unassign the VM, and remove local state.
 
-    Mirrors `commands.session.stop` but with a richer history event reason and
-    swallowing all errors (we don't want a teardown failure to mask the user's
-    exit code).
+    Errors are logged rather than raised so a teardown failure never masks the
+    script's exit code. Local state is only removed after `unassign` succeeds
+    so the session remains addressable via `colab stop`.
     """
     from colab_cli.common import state
 
@@ -497,8 +413,14 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
 
     try:
         state.client.unassign(s.endpoint)
-    except Exception:
-        pass
+    except Exception as e:
+        logger.warning("Failed to unassign session '%s' (%s): %s", name, s.endpoint, e)
+        typer.echo(
+            f"[colab] Failed to stop session '{name}' ({e}). "
+            f"Run `colab stop -s {name}` to retry.",
+            err=True,
+        )
+        return
 
     try:
         state.store.remove(name)

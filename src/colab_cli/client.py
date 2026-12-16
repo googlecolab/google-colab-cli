@@ -92,28 +92,24 @@ class Shape(int, Enum):
     HIGH_RAM = 1
 
 
-# Accelerators that only exist in a single (high-memory) shape; the assign
-# endpoint ignores shape=hm for these (colab-vscode forces STANDARD).
-HIGH_MEM_ONLY_ACCELERATORS = frozenset(
-    {Accelerator.L4, Accelerator.V5E1, Accelerator.V6E1}
-)
+# Accelerators that offer a distinct high-RAM shape (shape=hm) on /tun/m/assign;
+# all other accelerators only have a single shape and reject shape=hm with HTTP 400.
+HIGH_MEM_MACHINES = frozenset({Accelerator.NONE, Accelerator.T4, Accelerator.A100})
 
 
 def resolve_assign_shape(
     accelerator: Optional[Accelerator],
     *,
     high_mem: bool = False,
-) -> Optional[Shape]:
-    """Map CLI intent to the shape query param for /tun/m/assign.
+) -> Shape:
+    """Map CLI intent to the machine shape for /tun/m/assign.
 
     Returns ``Shape.HIGH_RAM`` when high memory was requested and the
-    accelerator supports a choice; otherwise ``None`` (omit the URL param).
+    accelerator supports a choice; otherwise ``Shape.STANDARD``.
     """
-    if not high_mem:
-        return None
-    if accelerator in HIGH_MEM_ONLY_ACCELERATORS:
-        return None
-    return Shape.HIGH_RAM
+    if high_mem and (accelerator is None or accelerator in HIGH_MEM_MACHINES):
+        return Shape.HIGH_RAM
+    return Shape.STANDARD
 
 
 def shape_display_label(shape: Union[Shape, str, int, None]) -> str:
@@ -302,6 +298,13 @@ class Client:
             timeout = os.getenv("COLAB_CLI_REQUEST_TIMEOUT")
             if timeout:
                 kwargs["timeout"] = float(timeout)
+
+        # Some Google frontend edges reject body-less POSTs with 411 Length
+        # Required even when requests emits Content-Length: 0.
+        if method.upper() == "POST" and not any(
+            kwargs.get(k) is not None for k in ("data", "json", "files")
+        ):
+            kwargs["data"] = b"{}"
 
         self.logger.debug(f"Request: {method} {endpoint}")
         self.logger.debug(f"Params: {params}")

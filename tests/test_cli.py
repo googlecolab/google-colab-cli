@@ -17,11 +17,15 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock, call, patch
 
 import click
+from keyring.errors import KeyringError
 import pytest
+import requests
 import typer
 from typer.testing import CliRunner
 
+from colab_cli.auth import AuthProvider
 from colab_cli.cli import app
+from colab_cli.state import SessionState, Settings
 from colab_cli.client import (
     Assignment,
     ColabRequestError,
@@ -223,8 +227,9 @@ def test_cli_status(mock_store, mock_common_state):
     # Test with missing session
     mock_store.get.return_value = None
     result = runner.invoke(app, ["status", "-s", "missing"])
-    assert result.exit_code == 0
-    assert "Session 'missing' not found" in result.output
+    assert result.exit_code == 1
+    assert "Session 'missing' not found" in result.stderr
+    assert result.stdout == ""
 
     # Test list all sessions: same unified format
     mock_store.get.return_value = mock_session_state
@@ -345,6 +350,97 @@ def test_cli_stop(mock_client, mock_store, mock_common_state):
     mock_store.remove.assert_called_with("s1")
 
 
+def test_cli_stop_missing_session(mock_client, mock_store, mock_common_state):
+    mock_store.get.return_value = None
+    mock_common_state.resolve_session.return_value = "no-such-session"
+
+    result = runner.invoke(app, ["stop", "-s", "no-such-session"])
+
+    assert result.exit_code == 1
+    assert "[colab] Session 'no-such-session' not found." in result.stderr
+    assert result.stdout == ""
+    mock_client.unassign.assert_not_called()
+    mock_store.remove.assert_not_called()
+
+
+def test_cli_stop_pruned_session_exits_nonzero(tmp_path, mocker):
+    from colab_cli.common import State
+    from colab_cli.state import SessionState, StateStore
+
+    config_file = str(tmp_path / "sessions.json")
+    real_state = State()
+    real_state._client = MagicMock()
+    real_state._client.list_assignments.return_value = []
+    real_state._history = MagicMock()
+    StateStore(config_file).add(
+        SessionState(name="stale", token="tok", url="https://url", endpoint="ep1")
+    )
+    mocker.patch("colab_cli.common.state", real_state)
+    mocker.patch("colab_cli.cli.state", real_state)
+    mocker.patch("colab_cli.auto_update.run_background_check")
+
+    result = runner.invoke(app, ["--config", config_file, "stop", "-s", "stale"])
+
+    assert result.exit_code == 1
+    assert "[colab] Session 'stale' not found." in result.stderr
+    assert result.stdout == ""
+    assert StateStore(config_file).get("stale") is None
+    real_state.client.unassign.assert_not_called()
+
+
+def test_cli_stop_orphaned_session_by_endpoint(
+    mock_client, mock_store, mock_common_state
+):
+    mock_store.get.return_value = None
+    mock_common_state.resolve_session.return_value = "m-s-orphan123"
+    mock_client.list_assignments.return_value = [MagicMock(endpoint="m-s-orphan123")]
+
+    result = runner.invoke(app, ["stop", "-s", "m-s-orphan123"])
+
+    assert result.exit_code == 0, result.output
+    assert "Session terminated." in result.output
+    mock_client.unassign.assert_called_once_with("m-s-orphan123")
+    mock_store.remove.assert_not_called()
+
+
+def test_cli_stop_by_endpoint_removes_matching_local_record(tmp_path, mocker):
+    from colab_cli.common import State
+    from colab_cli.state import SessionState, StateStore
+
+    config_file = str(tmp_path / "sessions.json")
+    real_state = State()
+    real_state._client = MagicMock()
+    real_state._client.list_assignments.return_value = [MagicMock(endpoint="ep-123")]
+    real_state._history = MagicMock()
+    StateStore(config_file).add(
+        SessionState(name="demo", token="tok", url="https://url", endpoint="ep-123")
+    )
+    mocker.patch("colab_cli.common.state", real_state)
+    mocker.patch("colab_cli.cli.state", real_state)
+    mocker.patch("colab_cli.auto_update.run_background_check")
+
+    result = runner.invoke(app, ["--config", config_file, "stop", "-s", "ep-123"])
+
+    assert result.exit_code == 0, result.output
+    real_state.client.unassign.assert_called_once_with("ep-123")
+    assert StateStore(config_file).get("demo") is None
+
+
+def test_cli_stop_unknown_endpoint_exits_nonzero(
+    mock_client, mock_store, mock_common_state
+):
+    mock_store.get.return_value = None
+    mock_common_state.resolve_session.return_value = "m-s-other"
+    mock_client.list_assignments.return_value = [MagicMock(endpoint="m-s-orphan123")]
+
+    result = runner.invoke(app, ["stop", "-s", "m-s-other"])
+
+    assert result.exit_code == 1
+    assert "[colab] Session 'm-s-other' not found." in result.stderr
+    assert result.stdout == ""
+    mock_client.unassign.assert_not_called()
+
+
 def test_cli_stop_all(mock_client, mock_store, mock_common_state):
     sessions = {"s1": MagicMock(endpoint="e1"), "s2": MagicMock(endpoint="e2")}
     mock_common_state.sync_sessions.return_value = (sessions, [])
@@ -362,6 +458,27 @@ def test_cli_stop_all_no_sessions(mock_common_state):
     result = runner.invoke(app, ["stop", "--all"])
     assert result.exit_code == 0
     assert "No active sessions" in result.output
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["stop", "-s", "s1", "--all"],
+        ["stop", "--session", "s1", "--all"],
+        ["stop", "-s", "", "--all"],
+    ],
+)
+def test_cli_stop_rejects_session_with_all(
+    mock_client, mock_store, mock_common_state, args
+):
+    result = runner.invoke(app, args)
+
+    assert result.exit_code == 2
+    assert "Cannot use --all with -s/--session." in result.stderr
+    assert result.stdout == ""
+    mock_common_state.sync_sessions.assert_not_called()
+    mock_client.unassign.assert_not_called()
+    mock_store.remove.assert_not_called()
 
 
 def test_cli_sessions_prune(mock_common_state):
@@ -707,14 +824,68 @@ def test_cli_new_412_without_accelerator_shows_friendly_error(mock_client, mock_
     mock_store.add.assert_not_called()
 
 
+@pytest.mark.parametrize("status", [502, 503, 504])
+def test_cli_new_transient_http_error_shows_friendly_error(
+    mock_client, mock_store, status
+):
+    response = MagicMock()
+    response.status_code = status
+    response.reason = "Service Unavailable"
+    mock_client.assign.side_effect = ColabRequestError(
+        "unavailable", request=MagicMock(), response=response
+    )
+
+    result = runner.invoke(app, ["new", "--gpu", "G4"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert f"HTTP {status}" in result.output
+    assert "G4" in result.output
+    assert "https://colab.research.google.com/" in result.output
+    assert "terms of service" in result.output.lower()
+    assert "colab sessions" in result.output
+    mock_store.add.assert_not_called()
+
+
+def test_cli_new_503_high_mem_mentions_high_mem_fallback(mock_client, mock_store):
+    response = MagicMock()
+    response.status_code = 503
+    response.reason = "Service Unavailable"
+    mock_client.assign.side_effect = ColabRequestError(
+        "unavailable", request=MagicMock(), response=response
+    )
+
+    result = runner.invoke(app, ["new", "--gpu", "A100", "--high-mem"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "--high-mem" in result.output
+    mock_store.add.assert_not_called()
+
+
+def test_cli_new_read_timeout_shows_friendly_error(mock_client, mock_store):
+    mock_client.assign.side_effect = requests.exceptions.ReadTimeout("timed out")
+
+    result = runner.invoke(app, ["new", "--gpu", "A100"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "timed out" in result.output.lower()
+    assert "A100" in result.output
+    assert "colab sessions" in result.output
+    assert "COLAB_CLI_REQUEST_TIMEOUT" in result.output
+    mock_store.add.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "args,env,expected",
     [
-        (["sessions"], {}, False),
+        (["sessions"], {}, None),
         (["--public-api", "sessions"], {}, True),
         (["--no-public-api", "sessions"], {}, False),
         (["sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, True),
         (["sessions"], {"COLAB_CLI_PUBLIC_API": "0"}, False),
+        (["--no-public-api", "sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, False),
     ],
 )
 def test_cli_public_api_flag_and_env(args, env, expected):
@@ -723,6 +894,39 @@ def test_cli_public_api_flag_and_env(args, env, expected):
     result = runner.invoke(app, args, env=env)
     assert result.exit_code == 0
     assert cli.state.use_public_api is expected
+
+
+@pytest.mark.parametrize(
+    "setting_val,args,env,expected",
+    [
+        (True, ["sessions"], {}, True),
+        (True, ["--no-public-api", "sessions"], {}, False),
+        (True, ["sessions"], {"COLAB_CLI_PUBLIC_API": "0"}, False),
+        (False, ["sessions"], {}, False),
+        (False, ["--public-api", "sessions"], {}, True),
+        (False, ["sessions"], {"COLAB_CLI_PUBLIC_API": "1"}, True),
+    ],
+)
+def test_cli_public_api_respects_settings_json(
+    tmp_path, mocker, setting_val, args, env, expected
+):
+    from colab_cli.common import State
+    from colab_cli.state import SettingsStore
+
+    real_state = State()
+    real_state._settings_store = SettingsStore(str(tmp_path / "settings.json"))
+    real_state._settings_store.save(Settings(use_public_api=setting_val))
+    mocker.patch("colab_cli.common.state", real_state)
+    mocker.patch("colab_cli.cli.state", real_state)
+    mocker.patch("colab_cli.common.get_credentials", return_value=MagicMock())
+    mocker.patch("colab_cli.client.Client.list_assignments", return_value=[])
+    mocker.patch("colab_cli.auto_update.run_background_check")
+
+    config_file = str(tmp_path / "sessions.json")
+    result = runner.invoke(app, ["--config", config_file, *args], env=env)
+
+    assert result.exit_code == 0, result.output
+    assert real_state.client.use_public_api is expected
 
 
 def test_cli_test_public_api_hidden_and_reports_status(mock_common_state):
@@ -737,3 +941,108 @@ def test_cli_test_public_api_hidden_and_reports_status(mock_common_state):
     assert res.exit_code == 0
     assert "Public API" in res.output
     assert "Tunnel API" in res.output
+
+
+def test_cli_logout_removes_token(mock_common_state, mock_store, mocker):
+    mock_store.list.return_value = {}
+    mock_common_state.settings_store.load.return_value = Settings()
+    m_clear = mocker.patch("colab_cli.auth.clear_oauth_token", return_value=True)
+    m_creds = mocker.patch("colab_cli.auth.get_credentials")
+    m_update = mocker.patch("colab_cli.auto_update.run_background_check")
+
+    res = runner.invoke(app, ["logout"])
+
+    assert res.exit_code == 0
+    m_clear.assert_called_once_with()
+    m_creds.assert_not_called()
+    m_update.assert_not_called()
+    assert "Logged out." in res.stdout
+
+
+def test_cli_logout_already_logged_out(mock_common_state, mock_store, mocker):
+    mock_store.list.return_value = {}
+    mock_common_state.settings_store.load.return_value = Settings()
+    m_clear = mocker.patch("colab_cli.auth.clear_oauth_token", return_value=False)
+
+    res = runner.invoke(app, ["logout"])
+
+    assert res.exit_code == 0
+    m_clear.assert_called_once_with()
+    assert "Already logged out." in res.stdout
+
+
+def test_cli_logout_invalidates_session_tokens_and_warns(
+    mock_common_state, mock_store, mocker
+):
+    sess = SessionState(
+        name="s1",
+        token="live-proxy-token",
+        url="https://u",
+        endpoint="e1",
+        token_expires_at=datetime.now(timezone.utc) + timedelta(minutes=50),
+    )
+    mock_store.list.return_value = {"s1": sess}
+    mock_common_state.settings_store.load.return_value = Settings()
+    mocker.patch("colab_cli.auth.clear_oauth_token", return_value=True)
+
+    res = runner.invoke(app, ["logout"])
+
+    assert res.exit_code == 0
+    assert sess.token == ""
+    assert sess.token_expires_at is None
+    mock_store.add.assert_called_once_with(sess)
+    assert "Logged out." in res.stdout
+    assert "1 local session(s)" in res.stderr
+    assert "previous account" in res.stderr
+
+
+def test_cli_logout_resets_cached_api_capabilities(
+    mock_common_state, mock_store, mocker
+):
+    mock_store.list.return_value = {}
+    settings = Settings(public_api_supported=True, tunnel_api_supported=False)
+    mock_common_state.settings_store.load.return_value = settings
+    mocker.patch("colab_cli.auth.clear_oauth_token", return_value=True)
+
+    res = runner.invoke(app, ["logout"])
+
+    assert res.exit_code == 0
+    assert settings.public_api_supported is None
+    assert settings.tunnel_api_supported is None
+    mock_common_state.settings_store.save.assert_called_once_with(settings)
+
+
+def test_cli_logout_store_error_warns_without_crashing(
+    mock_common_state, mock_store, mocker
+):
+    mock_store.list.side_effect = TimeoutError("lock timeout")
+    mock_common_state.settings_store.load.return_value = Settings()
+    mocker.patch("colab_cli.auth.clear_oauth_token", return_value=True)
+
+    res = runner.invoke(app, ["logout"])
+
+    assert res.exit_code == 0
+    assert "Logged out." in res.stdout
+    assert "Warning:" in res.stderr
+
+
+def test_cli_logout_keyring_error_exits_nonzero(mock_common_state, mock_store, mocker):
+    mock_store.list.return_value = {}
+    mocker.patch("colab_cli.auth.clear_oauth_token", side_effect=KeyringError("denied"))
+
+    res = runner.invoke(app, ["logout"])
+
+    assert res.exit_code == 1
+    assert "Failed to clear OAuth token" in res.stderr
+
+
+def test_cli_logout_adc_prints_gcloud_hint(mock_common_state, mocker):
+    mocker.patch("colab_cli.cli.state", mock_common_state)
+    m_clear = mocker.patch("colab_cli.auth.clear_oauth_token")
+
+    res = runner.invoke(app, ["--auth", "adc", "logout"])
+
+    assert res.exit_code == 0
+    assert mock_common_state.auth_provider == AuthProvider.ADC
+    m_clear.assert_not_called()
+    assert "gcloud auth application-default revoke" in res.output

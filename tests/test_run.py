@@ -20,11 +20,13 @@ from datetime import datetime, timezone
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 from typer.testing import CliRunner
 
 from colab_cli.cli import app
 from colab_cli.client import (
     Accelerator,
+    ColabRequestError,
     PostAssignmentResponse,
     RuntimeProxyInfo,
     TooManyAssignmentsError,
@@ -159,6 +161,47 @@ def test_run_412_shows_friendly_error_and_exits(
 
     assert result.exit_code != 0
     assert "precondition" in result.output.lower()
+    mock_client.unassign.assert_not_called()
+    mock_store.add.assert_not_called()
+
+
+def test_run_503_shows_friendly_error_and_exits(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    script_path,
+):
+    response = MagicMock()
+    response.status_code = 503
+    response.reason = "Service Unavailable"
+    mock_client.assign.side_effect = ColabRequestError(
+        "unavailable", request=MagicMock(), response=response
+    )
+
+    result = runner.invoke(app, ["run", "--gpu", "G4", str(script_path)])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "HTTP 503" in result.output
+    assert "terms of service" in result.output.lower()
+    mock_client.unassign.assert_not_called()
+    mock_store.add.assert_not_called()
+
+
+def test_run_read_timeout_shows_friendly_error_and_exits(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    script_path,
+):
+    mock_client.assign.side_effect = requests.exceptions.ReadTimeout("timed out")
+
+    result = runner.invoke(app, ["run", "--gpu", "A100", str(script_path)])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "timed out" in result.output.lower()
+    assert "colab sessions" in result.output
     mock_client.unassign.assert_not_called()
     mock_store.add.assert_not_called()
 
@@ -439,6 +482,63 @@ def test_run_unassign_called_on_exception_during_execute(
     mock_client.unassign.assert_called_once_with("ep-123")
 
 
+def test_run_teardown_keeps_local_session_when_unassign_fails(
+    mock_common_state,
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+    mock_client.unassign.side_effect = RuntimeError("network down")
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+
+    assert result.exit_code == 0, result.output
+    mock_client.unassign.assert_called_once_with("ep-123")
+    mock_store.remove.assert_not_called()
+    terminated_events = [
+        c
+        for c in mock_common_state.history.log_event.call_args_list
+        if len(c.args) >= 2 and c.args[1] == "session_terminated"
+    ]
+    assert not terminated_events
+    assert "Failed to stop session 'demo'" in result.stderr
+    assert "colab stop -s demo" in result.stderr
+    assert "Session terminated." not in result.stderr
+
+
+def test_run_teardown_keeps_local_session_when_execute_and_unassign_fail(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    assign_response,
+    script_path,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.side_effect = RuntimeError(
+        "websocket closed"
+    )
+    mock_client.unassign.side_effect = RuntimeError("network down")
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    result = runner.invoke(app, ["run", "-s", "demo", str(script_path)])
+
+    assert result.exit_code != 0
+    mock_client.unassign.assert_called_once_with("ep-123")
+    mock_store.remove.assert_not_called()
+    assert "colab stop -s demo" in result.stderr
+
+
 # ---------------------------------------------------------------------------
 # Accelerator passthrough
 # ---------------------------------------------------------------------------
@@ -663,6 +763,8 @@ def test_run_systemexit_string_message_exits_one(
 
     result = runner.invoke(app, ["run", str(script_path)])
     assert result.exit_code == 1
+    assert "boom\n" in result.stderr
+    assert "An exception has occurred" not in result.output + result.stderr
     mock_client.unassign.assert_called_once_with("ep-123")
 
 

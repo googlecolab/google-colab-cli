@@ -12,24 +12,31 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import os
+from unittest.mock import MagicMock
+
 import keyring
 import keyring.backends.null
 import pytest
 import typer
-from unittest.mock import MagicMock
 
 from colab_cli.auth import AuthProvider
 
 
-@pytest.fixture(autouse=True)
-def isolate_keyring():
-    """Never touch the host OS keyring during unit tests."""
-    prev = keyring.get_keyring()
+def pytest_configure():
+    """Permanently disable the host OS keyring for the pytest process."""
+    os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.null.Keyring"
     keyring.set_keyring(keyring.backends.null.Keyring())
-    try:
-        yield
-    finally:
-        keyring.set_keyring(prev)
+
+
+@pytest.fixture(autouse=True)
+def block_real_browser(monkeypatch):
+    """Never launch the host browser during unit tests.
+
+    On Linux CI `webbrowser.open` silently fails, but on Windows/macOS it opens
+    real tabs for any test that reaches a browser-opening path unmocked.
+    """
+    monkeypatch.setattr("webbrowser.open", lambda *a, **k: False)
 
 
 @pytest.fixture(autouse=True)

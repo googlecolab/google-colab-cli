@@ -12,14 +12,17 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import io
 import json
+import urllib.error
 from datetime import datetime, timedelta, timezone
 
 import pytest
 from typer.testing import CliRunner
 
+from colab_cli import auto_update
 from colab_cli.cli import app
-from colab_cli.state import Settings
+from colab_cli.state import Settings, UpdateNotice
 
 runner = CliRunner()
 
@@ -41,7 +44,8 @@ def fake_settings(mocker):
 
     def _build(**overrides):
         kwargs = {
-            "update_url": "http://test.url",
+            "update_url": "https://test.url",
+            "notices_url": "https://notices.url",
             "last_check": None,
             **overrides,
         }
@@ -203,6 +207,26 @@ def test_pypi_upgrade_uses_pip_hint_windows(
         "You can run 'colab update --install' to upgrade in place." not in result.output
     )
     assert "Run 'pip install --upgrade google-colab-cli' to update." in result.output
+
+
+def test_pypi_upgrade_uses_uv_hint_windows(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\user\AppData\Roaming\uv\tools\google-colab-cli\Scripts\python.exe",
+    )
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Windows")
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert (
+        "You can run 'colab update --install' to upgrade in place." not in result.output
+    )
+    assert "Run 'uv tool install -U google-colab-cli' to update." in result.output
 
 
 def test_explicit_update_omits_disable_hint(app_version, fake_settings, mock_pypi):
@@ -513,6 +537,20 @@ def test_install_flag_runs_uv_tool_install(
     assert cmd == ["uv", "tool", "install", "-U", "google-colab-cli"]
 
 
+def test_self_install_runs_uv_tool_install_windows_separators(mocker):
+    mocker.patch(
+        "sys.executable",
+        r"C:\Users\user\AppData\Roaming\UV\Tools\google-colab-cli\Scripts\python.exe",
+    )
+    run = mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        return_value=mocker.Mock(returncode=0),
+    )
+
+    auto_update.self_install()
+    run.assert_called_once_with(["uv", "tool", "install", "-U", "google-colab-cli"])
+
+
 def test_install_flag_errors_on_unsupported_platform(
     mocker, app_version, fake_settings, mock_pypi
 ):
@@ -581,3 +619,607 @@ def test_install_flag_propagates_pip_failure(
 
     result = runner.invoke(app, ["update", "--install"])
     assert result.exit_code == 2
+
+
+@pytest.mark.parametrize(
+    "prerelease",
+    [
+        "1.1.0rc1",
+        "1.1.0c1",
+        "1.1.0-rc.1",
+        "1.1.0a1",
+        "1.1.0b2",
+        "1.1.0pre1",
+        "1.1.0preview1",
+        "1.1.0.dev1",
+        "1.1.0a1.dev0",
+        "1.1.0+local",
+        "1.1.0-rc1-custom",
+        "1.1.0\x1b[31mFAKE",
+    ],
+)
+def test_prerelease_and_invalid_versions_never_proposed(
+    app_version, fake_settings, mock_pypi, prerelease
+):
+    """Prereleases, RCs, dev, local, and invalid versions must never be proposed or cached."""
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": prerelease}})
+    settings = fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "A new version" not in result.output
+    assert "up to date (version: 1.0.0)" in result.output
+    assert settings.latest_version is None
+
+
+@pytest.mark.parametrize(
+    "current, candidate, should_announce",
+    [
+        ("1.1.0rc1", "1.1.0rc2", False),
+        ("1.1.0.dev1", "1.1.0rc1", False),
+        ("1.1.0rc1", "1.1.0", True),
+        ("1.1.0.dev1", "1.1.0", True),
+        ("1.1.1.dev3+gabcdef", "1.1.0", False),
+        ("1.0.0", "1.0.0.post1", True),
+        ("unknown", "1.1.0", False),
+        ("abc1234", "1.1.0", False),
+    ],
+)
+def test_version_comparison_hardening(
+    app_version, fake_settings, mock_pypi, current, candidate, should_announce
+):
+    """Upgrades target stable releases only and never trigger on unparseable local versions."""
+    app_version(current)
+    mock_pypi({"info": {"version": candidate}})
+    fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    if should_announce:
+        assert f"available: {candidate} (current: {current})" in result.output
+    else:
+        assert "A new version" not in result.output
+
+
+def test_releases_selects_latest_stable_over_rc(app_version, fake_settings, mock_pypi):
+    """When PyPI exposes a newer RC alongside stable releases, select the latest stable."""
+    app_version("1.0.0")
+    mock_pypi(
+        {
+            "info": {"version": "1.2.0rc1"},
+            "releases": {
+                "1.0.0": [{"yanked": False}],
+                "1.1.0": [{"yanked": False}],
+                "1.2.0rc1": [{"yanked": False}],
+                "1.3.0.dev1": [{"yanked": False}],
+            },
+        }
+    )
+    settings = fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "available: 1.1.0 (current: 1.0.0)" in result.output
+    assert "1.2.0rc1" not in result.output
+    assert settings.latest_version == "1.1.0"
+
+
+def test_releases_skips_yanked(app_version, fake_settings, mock_pypi):
+    """Skip fully-yanked and fileless releases in PyPI metadata."""
+    app_version("1.0.0")
+    mock_pypi(
+        {
+            "info": {"version": "1.4.0"},
+            "releases": {
+                "1.1.0": [{"yanked": False}],
+                "1.2.0": [{"yanked": True}],
+                "1.3.0": [],
+            },
+        }
+    )
+    settings = fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "available: 1.1.0 (current: 1.0.0)" in result.output
+    assert settings.latest_version == "1.1.0"
+
+
+def test_releases_accepts_partially_yanked_release(
+    app_version, fake_settings, mock_pypi
+):
+    """A release with at least one non-yanked file remains eligible."""
+    app_version("1.0.0")
+    mock_pypi(
+        {
+            "info": {"version": "1.2.0"},
+            "releases": {
+                "1.2.0": [{"yanked": True}, {"yanked": False}],
+            },
+        }
+    )
+    fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "available: 1.2.0 (current: 1.0.0)" in result.output
+
+
+def test_releases_only_prereleases_proposes_nothing(
+    app_version, fake_settings, mock_pypi
+):
+    """If releases only contains prereleases, do not fall back to info.version."""
+    app_version("1.0.0")
+    mock_pypi(
+        {
+            "info": {"version": "1.2.0"},
+            "releases": {
+                "1.2.0rc1": [{"yanked": False}],
+            },
+        }
+    )
+    settings = fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "A new version" not in result.output
+    assert settings.latest_version is None
+
+
+def test_info_yanked_skipped(app_version, fake_settings, mock_pypi):
+    """Without a releases dict, respect info.yanked and info.requires_python."""
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.2.0", "yanked": True}})
+    settings = fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "A new version" not in result.output
+    assert settings.latest_version is None
+
+
+@pytest.mark.parametrize("cached", ["1.2.0rc1", "1.2.0a1", "1.2.0.dev0", "garbage"])
+def test_cached_banner_suppresses_prerelease_or_invalid(
+    mocker, app_version, fake_settings, cached
+):
+    """A pre-existing prerelease or malformed cached version must never trigger the banner."""
+    app_version("1.0.0")
+    fake_settings(
+        last_check=datetime.now(timezone.utc) - timedelta(hours=1),
+        latest_version=cached,
+    )
+    mocker.patch("colab_cli.auto_update.check_for_updates")
+
+    result = runner.invoke(app, ["sessions"])
+    assert result.exit_code == 0
+    assert "A new version" not in result.output
+
+
+def test_check_heals_poisoned_prerelease_cache(app_version, fake_settings, mock_pypi):
+    """A cached prerelease must be replaced by a fetched stable release or cleared on error."""
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    settings = fake_settings(latest_version="1.2.0rc1")
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "available: 1.1.0 (current: 1.0.0)" in result.output
+    assert settings.latest_version == "1.1.0"
+
+    mock_pypi(error=OSError("offline"))
+    settings2 = fake_settings(latest_version="1.2.0rc1")
+    result2 = runner.invoke(app, ["update"])
+    assert result2.exit_code == 0
+    assert settings2.latest_version is None
+
+
+def test_version_string_is_canonicalized(app_version, fake_settings, mock_pypi):
+    """Whitespace and leading 'v' are stripped via PEP 440 canonicalization."""
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": " v1.2.0\n"}})
+    settings = fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "available: 1.2.0 (current: 1.0.0)" in result.output
+    assert settings.latest_version == "1.2.0"
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        ["1.1.0"],
+        "1.1.0",
+        {"info": None},
+        {"info": {"version": 123}},
+        {"releases": {"1.1.0": "not-a-list"}},
+        {"releases": {"1.1.0": ["not-a-dict"]}},
+    ],
+)
+def test_malformed_payload_handled_gracefully(
+    app_version, fake_settings, mock_pypi, payload
+):
+    """Unexpected JSON shapes must not crash update checks."""
+    app_version("1.0.0")
+    mock_pypi(payload)
+    settings = fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "A new version" not in result.output
+    assert settings.latest_version is None
+
+
+def test_install_flag_skips_on_fetch_failure_or_prerelease_only(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    """`colab update --install` must not run pip/uv when no newer stable version was fetched."""
+    app_version("1.0.0")
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Linux")
+    run = mocker.patch("colab_cli.auto_update.subprocess.run")
+
+    fake_settings()
+    mock_pypi(error=OSError("network down"))
+    assert runner.invoke(app, ["update", "--install"]).exit_code == 0
+    assert run.call_count == 0
+
+    fake_settings(latest_version="2.0.0")
+    mock_pypi(error=OSError("network down"))
+    assert runner.invoke(app, ["update", "--install"]).exit_code == 0
+    assert run.call_count == 0
+
+    fake_settings()
+    mock_pypi({"info": {"version": "1.1.0rc1"}})
+    assert runner.invoke(app, ["update", "--install"]).exit_code == 0
+    assert run.call_count == 0
+
+
+def test_install_flag_skips_for_unknown_current_version(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    """Do not self-install over an uninstalled or unknown version."""
+    app_version("abc1234")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Linux")
+    run = mocker.patch("colab_cli.auto_update.subprocess.run")
+
+    result = runner.invoke(app, ["update", "--install"])
+    assert result.exit_code == 0
+    assert run.call_count == 0
+
+
+@pytest.mark.parametrize(
+    "candidate, current, expected",
+    [
+        ("1.1.0", "1.0.0", True),
+        ("1.1.0", "1.1.0rc1", True),
+        ("1.1.0rc1", "1.0.0", False),
+        ("1.1.0rc2", "1.1.0rc1", False),
+        ("1.1.0a1", "1.0.0", False),
+        ("1.1.0b1", "1.0.0", False),
+        ("1.1.0.dev0", "1.0.0", False),
+        ("1.1.0+local", "1.0.0", False),
+        ("not-a-version", "1.0.0", False),
+        ("1.1.0", "unknown", False),
+        ("1.1.0", "abc1234", False),
+        (None, "1.0.0", False),
+    ],
+)
+def test_is_newer_rejects_prereleases_and_invalid(candidate, current, expected):
+    """`_is_newer` enforces stable PEP 440 candidates and valid current versions directly."""
+    from colab_cli.auto_update import _is_newer
+
+    assert _is_newer(candidate, current) is expected
+
+
+def test_update_install_succeeds_when_settings_save_fails(
+    mocker, app_version, fake_settings, mock_pypi
+):
+    """A read-only settings store on save must not prevent `colab update --install`."""
+    app_version("1.0.0")
+    mock_pypi({"info": {"version": "1.1.0"}})
+    fake_settings()
+    mocker.patch(
+        "colab_cli.state.SettingsStore.save", side_effect=PermissionError("read-only")
+    )
+    mocker.patch("colab_cli.auto_update.platform.system", return_value="Linux")
+    mocker.patch("sys.executable", "/usr/bin/python")
+    run = mocker.patch(
+        "colab_cli.auto_update.subprocess.run",
+        return_value=mocker.Mock(returncode=0),
+    )
+
+    result = runner.invoke(app, ["update", "--install"])
+    assert result.exit_code == 0
+    assert "Failed to check for updates" not in result.output
+    assert run.call_count == 1
+
+
+@pytest.fixture
+def mock_update_sources(mocker):
+    """Stub ``urllib.request.urlopen`` separately for PyPI and notices URLs."""
+
+    def _http_404(url):
+        return urllib.error.HTTPError(url, 404, "Not Found", {}, io.BytesIO(b""))
+
+    def _mock(*, pypi=None, notices="404"):
+        def _urlopen(req, timeout=5):
+            url = req.full_url if hasattr(req, "full_url") else req
+            target = notices if "notices" in url else pypi
+            if target == "404":
+                raise _http_404(url)
+            if isinstance(target, BaseException):
+                raise target
+            cm = mocker.MagicMock()
+            cm.__enter__.return_value.read.return_value = json.dumps(target).encode(
+                "utf-8"
+            )
+            return cm
+
+        return mocker.patch("urllib.request.urlopen", side_effect=_urlopen)
+
+    return _mock
+
+
+def test_standalone_notice_shown_when_up_to_date_on_explicit_update(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("1.0.0")
+    mock_update_sources(
+        pypi={"info": {"version": "1.0.0"}},
+        notices=[
+            {
+                "affects": "<=1.0.0",
+                "message": "Tunnel backend retires soon; enable --public-api.",
+            }
+        ],
+    )
+    fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "up to date (version: 1.0.0, latest: 1.0.0)" in result.output
+    assert (
+        "[colab] Notice: Tunnel backend retires soon; enable --public-api."
+        in result.output
+    )
+    assert "To silence this check" not in result.output
+
+
+def test_standalone_notice_shown_when_up_to_date_in_background_check(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("1.0.0")
+    mock_update_sources(
+        pypi={"info": {"version": "1.0.0"}},
+        notices=[{"affects": "<1.1.0", "message": "Advisory for 1.0 users."}],
+    )
+    fake_settings(last_check=datetime.now(timezone.utc) - timedelta(days=2))
+
+    result = runner.invoke(app, ["sessions"])
+    assert result.exit_code == 0
+    assert "A new version" not in result.output
+    assert "[colab] Notice: Advisory for 1.0 users." in result.output
+    assert result.output.count("To silence this check") == 1
+
+
+def test_standalone_notice_shown_from_cache_when_throttled_and_up_to_date(
+    mocker, app_version, fake_settings
+):
+    app_version("1.0.0")
+    fake_settings(
+        last_check=datetime.now(timezone.utc) - timedelta(hours=1),
+        latest_version="1.0.0",
+        update_notices=[
+            UpdateNotice(affects="<=1.0.0", message="Cached standalone advisory.")
+        ],
+    )
+    mock_check = mocker.patch("colab_cli.auto_update.check_for_updates")
+
+    result = runner.invoke(app, ["sessions"])
+    assert result.exit_code == 0
+    assert mock_check.call_count == 0
+    assert "A new version" not in result.output
+    assert "[colab] Notice: Cached standalone advisory." in result.output
+    assert result.output.count("To silence this check") == 1
+
+
+def test_upgrade_and_notice_shown_together_without_duplicate_disable_hint(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("0.8.0")
+    mock_update_sources(
+        pypi={"info": {"version": "1.0.0"}},
+        notices=[
+            {
+                "affects": "<1.0.0",
+                "message": "colab console was removed; use colab ssh instead.",
+            }
+        ],
+    )
+    fake_settings(last_check=datetime.now(timezone.utc) - timedelta(days=2))
+
+    result = runner.invoke(app, ["sessions"])
+    assert result.exit_code == 0
+    assert "available: 1.0.0 (current: 0.8.0)" in result.output
+    assert (
+        "[colab] Notice: colab console was removed; use colab ssh instead."
+        in result.output
+    )
+    assert result.output.count("To silence this check") == 1
+
+
+@pytest.mark.parametrize(
+    "installed,expected_present,expected_absent",
+    [
+        ("0.7.5", ["Security fix in 0.8.0", "Breaking in 1.0.0"], ["Only 2.x"]),
+        ("0.8.0", ["Breaking in 1.0.0"], ["Security fix in 0.8.0", "Only 2.x"]),
+        (
+            "1.0.0",
+            [],
+            ["Security fix in 0.8.0", "Breaking in 1.0.0", "Only 2.x"],
+        ),
+    ],
+)
+def test_notice_specifier_filtering_across_skipped_versions(
+    app_version,
+    fake_settings,
+    mock_update_sources,
+    installed,
+    expected_present,
+    expected_absent,
+):
+    app_version(installed)
+    mock_update_sources(
+        pypi={"info": {"version": "1.0.0"}},
+        notices={
+            "notices": [
+                {
+                    "affects": "<0.8.0",
+                    "message": "Security fix in 0.8.0",
+                    "extra_field": "ignored",
+                },
+                {"affects": "<1.0.0", "message": "Breaking in 1.0.0"},
+                {"affects": ">=2.0.0", "message": "Only 2.x"},
+                {"affects": "", "message": "Empty specifier ignored"},
+                {"affects": "not-a-specifier", "message": "Invalid specifier ignored"},
+            ]
+        },
+    )
+    fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    for msg in expected_present:
+        assert f"[colab] Notice: {msg}" in result.output
+    for msg in expected_absent:
+        assert msg not in result.output
+    assert "Empty specifier ignored" not in result.output
+    assert "Invalid specifier ignored" not in result.output
+
+
+def test_cached_notice_stops_showing_immediately_after_upgrade(
+    mocker, app_version, fake_settings
+):
+    app_version("1.0.0")
+    fake_settings(
+        last_check=datetime.now(timezone.utc) - timedelta(hours=1),
+        latest_version="1.0.0",
+        update_notices=[UpdateNotice(affects="<1.0.0", message="Old notice")],
+    )
+    mocker.patch("colab_cli.auto_update.check_for_updates")
+
+    result = runner.invoke(app, ["sessions"])
+    assert result.exit_code == 0
+    assert "Old notice" not in result.output
+
+
+def test_notices_404_is_silent_and_clears_cached_notices(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("1.0.0")
+    mock_update_sources(pypi={"info": {"version": "1.0.0"}}, notices="404")
+    settings = fake_settings(
+        update_notices=[UpdateNotice(affects="<=1.0.0", message="Retracted notice")]
+    )
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "Warning" not in result.output
+    assert "Retracted notice" not in result.output
+    assert settings.update_notices == []
+
+
+def test_notices_fetch_failure_preserves_cached_notices(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("1.0.0")
+    mock_update_sources(
+        pypi={"info": {"version": "1.0.0"}},
+        notices=OSError("github cdn unreachable"),
+    )
+    settings = fake_settings(
+        update_notices=[UpdateNotice(affects="<=1.0.0", message="Cached notice")]
+    )
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert len(settings.update_notices) == 1
+    assert "[colab] Notice: Cached notice" in result.output
+
+
+def test_notice_still_works_when_pypi_fails(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("1.0.0")
+    mock_update_sources(
+        pypi=OSError("pypi unreachable"),
+        notices=[{"affects": "<=1.0.0", "message": "Standalone GitHub notice"}],
+    )
+    fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "[colab] Notice: Standalone GitHub notice" in result.output
+
+
+def test_notice_sanitizes_ansi_and_caps_count_and_length(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("1.0.0")
+    long_msg = "x" * 700
+    mock_update_sources(
+        pypi={"info": {"version": "1.0.0"}},
+        notices=[
+            {
+                "affects": "<=1.0.0",
+                "message": "\x1b[31mRed\x1b[0m\rOverwrite\x07\nLine2",
+            },
+            {"affects": "<=1.0.0", "message": long_msg},
+            {"affects": "<=1.0.0", "message": "Third notice"},
+            {"affects": "<=1.0.0", "message": "Fourth notice dropped"},
+        ],
+    )
+    fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "\x1b" not in result.output
+    assert "\x07" not in result.output
+    assert "[colab] Notice: Red Overwrite Line2" in result.output
+    assert "[colab] Notice: " + ("x" * 500) in result.output
+    assert "x" * 501 not in result.output
+    assert "[colab] Notice: Third notice" in result.output
+    assert "Fourth notice dropped" not in result.output
+
+
+def test_standalone_notice_suppressed_for_dev_git_sha_version(
+    app_version, fake_settings, mock_update_sources
+):
+    app_version("0abf82d")
+    mock_update_sources(
+        pypi={"info": {"version": "1.0.0"}},
+        notices=[{"affects": "<2.0.0", "message": "Should not crash dev version"}],
+    )
+    fake_settings()
+
+    result = runner.invoke(app, ["update"])
+    assert result.exit_code == 0
+    assert "Should not crash dev version" not in result.output
+
+
+def test_standalone_notice_suppressed_when_update_check_disabled(
+    mocker, app_version, fake_settings
+):
+    app_version("1.0.0")
+    fake_settings(
+        enable_update_check=False,
+        update_notices=[UpdateNotice(affects="<=1.0.0", message="Silenced notice")],
+    )
+    mocker.patch("colab_cli.auto_update.check_for_updates")
+
+    result = runner.invoke(app, ["sessions"])
+    assert result.exit_code == 0
+    assert "Silenced notice" not in result.output

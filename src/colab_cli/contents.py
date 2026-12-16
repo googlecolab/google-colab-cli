@@ -21,6 +21,11 @@ import requests
 from colab_cli.state import SessionState
 from colab_cli.utils import get_status_code
 
+# (connect, read) seconds. The read timeout bounds the wait between bytes, not
+# the whole transfer, so large uploads/downloads still finish; a dropped
+# connection fails instead of hanging forever.
+REQUEST_TIMEOUT = (30, 300)
+
 
 class ContentsClient:
     def __init__(self, session_state: SessionState):
@@ -38,12 +43,33 @@ class ContentsClient:
         if params:
             req_params.update(params)
 
-        response = requests.request(method, url, params=req_params, json=json_data)
+        try:
+            response = requests.request(
+                method, url, params=req_params, json=json_data, timeout=REQUEST_TIMEOUT
+            )
+        except requests.RequestException as e:
+            msg = f"Request failed ({type(e).__name__}) for {method} {path}"
+            try:
+                raise type(e)(msg, request=e.request, response=e.response) from None
+            except TypeError:
+                raise requests.RequestException(
+                    msg, request=e.request, response=e.response
+                ) from None
 
         if get_status_code(response) == 404:
             raise FileNotFoundError(f"File or directory not found: {path}")
 
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+        except requests.HTTPError as e:
+            status = get_status_code(response)
+            reason = getattr(response, "reason", None)
+            detail = f" {reason}" if isinstance(reason, str) and reason else ""
+            raise requests.HTTPError(
+                f"HTTP {status}{detail} for {method} {path}",
+                request=e.request,
+                response=e.response,
+            ) from None
 
         # DELETE doesn't return JSON
         if method == "DELETE":

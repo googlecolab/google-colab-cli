@@ -24,6 +24,9 @@ from typing import Optional
 
 import google.auth
 import keyring
+from keyring.backends import chainer
+from keyring.backends.null import Keyring as _NullKeyring
+from keyring.errors import NoKeyringError, PasswordDeleteError
 import typer
 from google.auth.transport import requests
 from google.auth.transport.requests import Request
@@ -63,7 +66,12 @@ KEYRING_TIMEOUT_SECONDS = 30.0
 LEGACY_TOKEN_PATH = os.path.expanduser("~/.config/colab-cli/token.json")
 
 
-def _run_with_timeout(func, *args, timeout: float):
+def _run_with_timeout(
+    func,
+    *args,
+    timeout: float,
+    cancel_event: Optional[threading.Event] = None,
+):
     """Run a blocking callable in a daemon thread and raise TimeoutError if it hangs."""
     result = None
     error: Optional[BaseException] = None
@@ -79,6 +87,8 @@ def _run_with_timeout(func, *args, timeout: float):
     thread.start()
     thread.join(timeout=timeout)
     if thread.is_alive():
+        if cancel_event is not None:
+            cancel_event.set()
         # Python's threading.Thread has no API to terminate a thread blocked in
         # an OS/D-Bus call; daemon=True ensures it won't block interpreter exit
         # and is reaped by the OS when the CLI process finishes.
@@ -89,7 +99,9 @@ def _run_with_timeout(func, *args, timeout: float):
     return result
 
 
-def _check_linux_keyring_locked() -> None:
+def _check_linux_keyring_locked(
+    cancel_event: Optional[threading.Event] = None,
+) -> None:
     """Warn if the active Linux SecretService keyring collection is locked."""
     if sys.platform != "linux":
         return
@@ -107,6 +119,8 @@ def _check_linux_keyring_locked() -> None:
             return
 
         with closing(secretstorage.dbus_init()) as bus:
+            if cancel_event is not None and cancel_event.is_set():
+                return
             collection_path = getattr(primary, "preferred_collection", None)
             collection = (
                 secretstorage.Collection(bus, collection_path)
@@ -114,6 +128,8 @@ def _check_linux_keyring_locked() -> None:
                 else secretstorage.Collection(bus)
             )
             if collection.is_locked():
+                if cancel_event is not None and cancel_event.is_set():
+                    return
                 label = collection.get_label() or collection.collection_path
                 msg = (
                     f"Keyring '{label}' is locked; waiting on unlock prompt for "
@@ -126,19 +142,106 @@ def _check_linux_keyring_locked() -> None:
 
 
 def _get_token_from_keyring() -> Optional[str]:
+    cancelled = threading.Event()
+
     def get_password() -> Optional[str]:
-        _check_linux_keyring_locked()
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return None
         return keyring.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
 
-    return _run_with_timeout(get_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    return _run_with_timeout(
+        get_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+    )
 
 
 def _save_token_to_keyring(token_json: str) -> None:
+    cancelled = threading.Event()
+
     def set_password() -> None:
-        _check_linux_keyring_locked()
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return
         keyring.set_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME, token_json)
 
-    _run_with_timeout(set_password, timeout=KEYRING_TIMEOUT_SECONDS)
+    _run_with_timeout(
+        set_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+    )
+
+
+def _is_not_found_delete_error(backend, exc: PasswordDeleteError) -> bool:
+    cause = exc.__cause__
+    if cause is not None:
+        if type(cause).__name__ == "NotFound":
+            return True
+        if type(cause).__module__.startswith("keyring.backends.macOS"):
+            return False
+    return backend.get_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME) is None
+
+
+def _delete_token_from_keyring() -> bool:
+    cancelled = threading.Event()
+
+    def delete_password() -> bool:
+        _check_linux_keyring_locked(cancelled)
+        if cancelled.is_set():
+            return False
+        kr = keyring.get_keyring()
+        backends = list(kr.backends) if isinstance(kr, chainer.ChainerBackend) else [kr]
+        removed = False
+        errors: list[Exception] = []
+        no_keyring_warned = False
+        for backend in backends:
+            if cancelled.is_set():
+                return removed
+            if isinstance(backend, _NullKeyring):
+                continue
+            try:
+                backend.delete_password(KEYRING_SERVICE_NAME, KEYRING_USERNAME)
+                removed = True
+            except NotImplementedError:
+                continue
+            except NoKeyringError:
+                if not no_keyring_warned:
+                    typer.echo(
+                        "[colab] Warning: No OS keyring available; could not "
+                        "check or clear keyring credentials.",
+                        err=True,
+                    )
+                    no_keyring_warned = True
+            except PasswordDeleteError as exc:
+                try:
+                    if not _is_not_found_delete_error(backend, exc):
+                        errors.append(exc)
+                except Exception as check_exc:
+                    errors.append(check_exc)
+            except Exception as exc:
+                errors.append(exc)
+        if errors:
+            raise errors[0]
+        return removed
+
+    return _run_with_timeout(
+        delete_password, timeout=KEYRING_TIMEOUT_SECONDS, cancel_event=cancelled
+    )
+
+
+def clear_oauth_token() -> bool:
+    """Remove any stored OAuth2 token from legacy disk storage and the OS keyring."""
+    errors: list[Exception] = []
+    removed_legacy = False
+    removed_keyring = False
+    try:
+        removed_legacy = _remove_legacy_token(raise_on_error=True)
+    except Exception as exc:
+        errors.append(exc)
+    try:
+        removed_keyring = _delete_token_from_keyring()
+    except Exception as exc:
+        errors.append(exc)
+    if errors:
+        raise errors[0]
+    return removed_legacy or removed_keyring
 
 
 # Remote copy-paste OAuth flow.
@@ -266,14 +369,20 @@ def _get_google_auth_credentials(config_path: str) -> Credentials:
     return creds
 
 
-def _remove_legacy_token() -> None:
-    """Removes the legacy token file if it exists."""
+def _remove_legacy_token(raise_on_error: bool = False) -> bool:
+    """Removes the legacy token file if it exists and reports whether it was removed."""
     if not os.path.exists(LEGACY_TOKEN_PATH):
-        return
+        return False
     try:
         os.remove(LEGACY_TOKEN_PATH)
+        return True
+    except FileNotFoundError:
+        return False
     except OSError as e:
+        if raise_on_error:
+            raise
         logger.warning(f"Failed to remove legacy token {LEGACY_TOKEN_PATH}: {e}")
+        return False
 
 
 def _get_adc_credentials() -> Credentials:

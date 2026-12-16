@@ -175,11 +175,7 @@ class LoopbackWSServer:
 
     def _response(self, req: Optional[CapturedRequest]) -> bytes:
         if self.mode == "handshake":
-            key = (
-                req.headers_lower.get("sec-websocket-key", ("", ""))[1]
-                if req
-                else ""
-            )
+            key = req.headers_lower.get("sec-websocket-key", ("", ""))[1] if req else ""
             accept = base64.b64encode(
                 hashlib.sha1((key + _WS_GUID).encode()).digest()
             ).decode()
@@ -263,9 +259,7 @@ def _assert_wire_contract(
         f"pubkey header absent; headers sent: {sorted(req.headers)!r}"
     )
     sent_name, sent_value = req.headers_lower["x-colab-ssh-pubkey"]
-    assert sent_name == "X-Colab-Ssh-Pubkey", (
-        f"header name on wire: {sent_name!r}"
-    )
+    assert sent_name == "X-Colab-Ssh-Pubkey", f"header name on wire: {sent_name!r}"
     assert sent_value == pubkey, f"pubkey not verbatim: {sent_value!r}"
     assert req.target == (
         f"/colab/ssh?colab-runtime-proxy-token={token}"
@@ -274,6 +268,10 @@ def _assert_wire_contract(
     ), f"wrong upgrade target: {req.target!r}"
     agent = req.headers_lower.get("x-colab-client-agent")
     assert agent == ("X-Colab-Client-Agent", "colab-cli"), f"agent header: {agent!r}"
+    assert "origin" not in req.headers_lower, (
+        "the upgrade must not carry an Origin header: the runtime rejects it "
+        f"with 403. Headers sent: {sorted(req.headers)!r}"
+    )
 
 
 # --- the real-wire contract, success path ------------------------------------
@@ -420,9 +418,7 @@ def test_real_status_mapping_via_loopback(
     Content-Length body into resp_body), which the mocked suite only reaches by
     hand-constructing the exception with a mocked resp_body.
     """
-    server = ws_server_factory(
-        mode="status", status=status, reason=reason, body=body
-    )
+    server = ws_server_factory(mode="status", status=status, reason=reason, body=body)
     session = _session_for(server.port)
 
     with pytest.raises(typer.Exit) as exc_info:
