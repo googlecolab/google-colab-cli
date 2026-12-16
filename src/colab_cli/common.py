@@ -23,7 +23,7 @@ from typing import Optional
 import typer
 
 from colab_cli.auth import AuthProvider, get_credentials
-from colab_cli.client import Client, Prod, RuntimeProxyInfo
+from colab_cli.client import Client, Prod
 from colab_cli.history import HistoryLogger
 from colab_cli.state import (
     SessionState,
@@ -37,10 +37,13 @@ from colab_cli.state import (
 TOKEN_REFRESH_MARGIN = timedelta(minutes=5)
 
 
-def _apply_proxy_info(s: SessionState, info: RuntimeProxyInfo):
-    s.token = info.token
-    s.url = info.url
-    s.token_expires_at = info.expires_at()
+def _apply_server_state(s: SessionState, assignment) -> None:
+    s.token = assignment.runtime_proxy_info.token
+    s.url = assignment.runtime_proxy_info.url
+    s.token_expires_at = assignment.runtime_proxy_info.expires_at()
+    s.machine_shape = assignment.machine_shape.name
+    s.accelerator = assignment.accelerator.value
+    s.variant = assignment.variant.name
 
 
 class State:
@@ -119,7 +122,7 @@ class State:
         ):
             by_endpoint = {a.endpoint: a for a in self.client.list_assignments()}
             if s.endpoint in by_endpoint:
-                _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
+                _apply_server_state(s, by_endpoint[s.endpoint])
                 self.store.add(s)
             else:
                 self.prune_session(name)
@@ -158,7 +161,7 @@ class State:
                 self.prune_session(name)
                 pruned += 1
             else:
-                _apply_proxy_info(s, by_endpoint[s.endpoint].runtime_proxy_info)
+                _apply_server_state(s, by_endpoint[s.endpoint])
                 self.store.add(s)
 
         if pruned > 0:

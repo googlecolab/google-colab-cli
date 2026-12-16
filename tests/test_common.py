@@ -18,7 +18,7 @@ from unittest.mock import MagicMock
 import pytest
 import typer
 
-from colab_cli.client import ListedAssignment
+from colab_cli.client import ListedAssignment, Shape
 from colab_cli.common import State
 from colab_cli.state import SessionState, StateStore
 
@@ -123,6 +123,30 @@ def test_sync_sessions_updates_tokens(real_state):
     assert sessions["s1"].token == "new-token"
     assert real_state.store.get("s1").token == "new-token"
     assert real_state.store.get("s1").token_expires_at is not None
+
+
+def test_sync_sessions_updates_machine_shape(real_state):
+    real_state.store.add(_session(None))
+    assignment = _assignment("ep1", "new-token")
+    assignment.machine_shape = Shape.HIGH_RAM
+    real_state.client.list_assignments.return_value = [assignment]
+
+    sessions, _ = real_state.sync_sessions()
+
+    assert sessions["s1"].machine_shape == "HIGH_RAM"
+    assert real_state.store.get("s1").machine_shape == "HIGH_RAM"
+
+
+def test_get_session_refreshes_machine_shape(real_state):
+    real_state.store.add(_session(None))
+    assignment = _assignment("ep1", "new-token")
+    assignment.machine_shape = Shape.HIGH_RAM
+    real_state.client.list_assignments.return_value = [assignment]
+
+    s = real_state.get_session("s1")
+
+    assert s.machine_shape == "HIGH_RAM"
+    assert real_state.store.get("s1").machine_shape == "HIGH_RAM"
 
 
 @pytest.mark.parametrize(
