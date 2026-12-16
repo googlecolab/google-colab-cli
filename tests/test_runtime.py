@@ -243,3 +243,108 @@ def test_colab_runtime_stdin_logging():
     mock_history.log_event.assert_any_call(
         "test-s", "input_reply", {"value": "user input"}
     )
+
+
+def test_colab_runtime_waits_for_slow_cold_ws_handshake(monkeypatch):
+    """If start() returns before the cold WebSocket upgrade completes,
+    kernel_client waits for connection_ready instead of failing immediately."""
+    import threading
+
+    target_attr = (
+        "ColabKernelClient"
+        if hasattr(jupyter_kernel_client, "ColabKernelClient")
+        else (
+            "KernelClient"
+            if hasattr(jupyter_kernel_client, "KernelClient")
+            else "JupyterKernelClient"
+        )
+    )
+    ready_event = threading.Event()
+
+    def delayed_wait(timeout=None):
+        ready_event.set()
+        return True
+
+    with patch.object(jupyter_kernel_client, target_attr) as mock_kc_cls:
+        mock_kc = mock_kc_cls.return_value
+        mock_kc._manager.client.connection_ready = MagicMock()
+        mock_kc._manager.client.connection_ready.is_set.side_effect = ready_event.is_set
+        mock_kc._manager.client.connection_ready.wait.side_effect = delayed_wait
+
+        monkeypatch.setenv("COLAB_CLI_KERNEL_CONNECT_TIMEOUT", "45")
+        runtime = ColabRuntime("http://url", "token123")
+        kc = runtime.kernel_client
+
+        assert kc == mock_kc
+        mock_kc._manager.client.connection_ready.wait.assert_called_once_with(
+            timeout=45.0
+        )
+
+
+def test_colab_runtime_ws_handshake_timeout_retries_and_cleans_up(monkeypatch):
+    """When the kernel WebSocket never becomes ready, runtime stops the client,
+    retries, and raises a retryable ConnectTimeout instead of 'Connection was lost.'"""
+    import requests
+
+    target_attr = (
+        "ColabKernelClient"
+        if hasattr(jupyter_kernel_client, "ColabKernelClient")
+        else (
+            "KernelClient"
+            if hasattr(jupyter_kernel_client, "KernelClient")
+            else "JupyterKernelClient"
+        )
+    )
+
+    with (
+        patch.object(jupyter_kernel_client, target_attr) as mock_kc_cls,
+        patch("colab_cli.runtime.time.sleep") as mock_sleep,
+    ):
+        mock_kc = mock_kc_cls.return_value
+        mock_kc._manager.client.connection_ready = MagicMock()
+        mock_kc._manager.client.connection_ready.is_set.return_value = False
+        mock_kc._manager.client.connection_ready.wait.return_value = False
+
+        monkeypatch.setenv("COLAB_CLI_KERNEL_CONNECT_TIMEOUT", "12")
+        runtime = ColabRuntime("http://url", "token123")
+
+        with pytest.raises(
+            requests.exceptions.ConnectTimeout,
+            match=r"Timed out after 12s waiting for kernel WebSocket handshake",
+        ):
+            _ = runtime.kernel_client
+
+        assert mock_kc_cls.call_count == 3
+        assert mock_kc._manager.client.stop_channels.call_count == 3
+        assert runtime._kernel_client is None
+        assert mock_sleep.call_count == 2
+
+
+def test_exec_stops_runtime_when_prelude_fails():
+    """If the /content prelude fails in exec_command, runtime.stop() must still
+    be called so background WebSocket threads do not hang the process on exit."""
+    import requests
+    from typer.testing import CliRunner
+
+    from colab_cli.cli import app
+
+    runner = CliRunner()
+    mock_session = MagicMock()
+    mock_session.url = "http://url"
+    mock_session.token = "tok"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+
+    with (
+        patch("colab_cli.common.state.resolve_session", return_value="llm"),
+        patch("colab_cli.common.state.get_session", return_value=mock_session),
+        patch("colab_cli.commands.execution.ColabRuntime") as mock_rt_cls,
+    ):
+        mock_rt = mock_rt_cls.return_value
+        mock_rt.execute_code.side_effect = requests.exceptions.ConnectTimeout(
+            "Timed out waiting for kernel WebSocket handshake"
+        )
+
+        result = runner.invoke(app, ["exec", "-s", "llm"], input="print(1)\n")
+        assert result.exit_code != 0
+        mock_rt.stop.assert_called_once()
