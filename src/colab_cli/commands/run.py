@@ -62,38 +62,26 @@ from colab_cli.utils import is_terminal_error
 logger = logging.getLogger(__name__)
 
 
-def _build_script_payload(
+def _build_run_prelude(
     script_path: str, script_args: List[str], env_vars: Optional[dict[str, str]] = None
 ) -> str:
-    """Wrap the script body so it executes with native-`python`-like semantics.
+    """Build the kernel setup prelude executed before the script body.
 
-    Specifically:
-      - `sys.argv = [<basename>, *script_args]` so `argparse` etc. work.
-      - `__name__ = '__main__'` so `if __name__ == "__main__":` guards fire.
-      - Requested `--env KEY=VALUE` pairs are written into `os.environ`.
-      - Suppress the IPython UserWarning "To exit: use 'exit', 'quit', or
-        Ctrl-D." which fires whenever the script calls `sys.exit(...)`. This
-        warning is meaningful in an interactive REPL, but for `colab run` it
-        is pure noise that doesn't appear when running `python script.py`.
-
-    The script body is appended verbatim; the prelude is short so any
-    traceback line numbers from user code remain close to the original.
+    Runs in a separate `execute_code` call so user source stays untouched
+    (preserving `from __future__` imports and traceback line numbers) and
+    `--env` values are not written into execution history.
     """
     basename = os.path.basename(script_path)
-    with open(script_path, "r", encoding="utf-8") as f:
-        body = f.read()
-
-    # `repr()` produces a safe, round-trippable Python literal for arbitrary
-    # strings (handles quotes, backslashes, non-ASCII).
     argv_literal = f"[{', '.join(repr(x) for x in [basename] + script_args)}]"
 
     return (
-        "import sys, warnings\n"
+        "import os, sys, warnings\n"
+        "os.makedirs('/content', exist_ok=True)\n"
+        "os.chdir('/content')\n"
         f"sys.argv = {argv_literal}\n"
         "__name__ = '__main__'\n"
         "warnings.filterwarnings('ignore', message=\"To exit: use\")\n"
         + _build_env_prelude(env_vars or {})
-        + _strip_shebang(body)
     )
 
 
@@ -325,12 +313,8 @@ def run_command(
     )
 
     try:
-        # Same /content prelude as `colab exec` for consistency.
         try:
-            runtime.execute_code(
-                "import os; os.makedirs('/content', exist_ok=True); "
-                "os.chdir('/content')"
-            )
+            runtime.execute_code(_build_run_prelude(script, script_args, env_vars))
         except Exception as e:
             if is_terminal_error(e):
                 typer.echo(
@@ -341,7 +325,8 @@ def run_command(
                 raise typer.Exit(1)
             raise
 
-        payload = _build_script_payload(script, script_args, env_vars)
+        with open(script, "r", encoding="utf-8") as f:
+            payload = _strip_shebang(f.read())
         s.running = f"run({os.path.basename(script)})"
         s.last_execution = (
             script,
