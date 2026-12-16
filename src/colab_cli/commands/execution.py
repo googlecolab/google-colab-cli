@@ -289,12 +289,15 @@ def exec_command(
         on_kernel_started=on_started,
         on_session_started=on_sess_started,
     )
+    setup = (
+        "import os, warnings; "
+        "warnings.filterwarnings('ignore', message='To exit: use'); "
+        "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
+    )
+    if env_vars:
+        setup = f"{setup}\n{_build_env_prelude(env_vars)}"
     try:
-        runtime.execute_code(
-            "import os, warnings; "
-            "warnings.filterwarnings('ignore', message='To exit: use'); "
-            "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
-        )
+        runtime.execute_code(setup)
     except Exception as e:
         if is_terminal_error(e):
             typer.echo(
@@ -310,7 +313,7 @@ def exec_command(
         state.store.add(s)
 
         for i, block in enumerate(code_blocks):
-            code = _build_env_prelude(env_vars) + block["code"]
+            code = block["code"]
             identifier = None
             if is_nb:
                 title_match = TITLE_REGEX.search(code)

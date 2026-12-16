@@ -285,17 +285,13 @@ def test_run_passes_argv(
     )
 
     assert result.exit_code == 0, result.output
-    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
-    # The execute_code call that contains the script body must also set
-    # sys.argv to mirror native python invocation.
-    body_calls = [c for c in code_calls if "hello from script" in c]
-    assert body_calls, f"Body never executed. Calls: {code_calls}"
-    body = body_calls[0]
-    assert "sys.argv" in body
-    assert "'script.py'" in body
-    assert "'alpha'" in body
-    assert "'beta'" in body
-    assert "'--flag-for-script'" in body
+    setup, body = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    assert "sys.argv" in setup
+    assert "'script.py'" in setup
+    assert "'alpha'" in setup
+    assert "'beta'" in setup
+    assert "'--flag-for-script'" in setup
+    assert "hello from script" in body
 
 
 def test_run_env_flag_after_script_sets_env_and_preserves_argv(
@@ -320,16 +316,12 @@ def test_run_env_flag_after_script_sets_env_and_preserves_argv(
     )
 
     assert result.exit_code == 0, result.output
-    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
-    body = next(c for c in code_calls if "hello from script" in c)
-    assert "import os\n" in body
-    assert "os.environ['HF_TOKEN'] = 'abc'" in body
-    assert body.index("os.environ['HF_TOKEN'] = 'abc'") < body.index(
-        "print('hello from script')"
-    )
-    assert "'alpha'" in body
-    assert "'--env'" not in body
-    assert "'HF_TOKEN=abc'" not in body
+    setup, body = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    assert "os.environ['HF_TOKEN'] = 'abc'" in setup
+    assert "'alpha'" in setup
+    assert "'--env'" not in setup
+    assert "'HF_TOKEN=abc'" not in setup
+    assert body == "print('hello from script')\n"
 
 
 def test_run_env_flags_accumulate_and_split_on_first_equals(
@@ -362,10 +354,10 @@ def test_run_env_flags_accumulate_and_split_on_first_equals(
     )
 
     assert result.exit_code == 0, result.output
-    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
-    body = next(c for c in code_calls if "hello from script" in c)
-    assert "os.environ['HF_TOKEN'] = 'abc'" in body
-    assert "os.environ['B64'] = 'a=b=c'" in body
+    setup, body = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    assert "os.environ['HF_TOKEN'] = 'abc'" in setup
+    assert "os.environ['B64'] = 'a=b=c'" in setup
+    assert body == "print('hello from script')\n"
 
 
 def test_run_env_flag_escapes_tricky_literals(
@@ -389,9 +381,8 @@ def test_run_env_flag_escapes_tricky_literals(
     result = runner.invoke(app, ["run", "--env", f"TRICKY={value}", str(script_path)])
 
     assert result.exit_code == 0, result.output
-    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
-    body = next(c for c in code_calls if "hello from script" in c)
-    assert f"os.environ['TRICKY'] = {value!r}" in body
+    setup, _ = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    assert f"os.environ['TRICKY'] = {value!r}" in setup
 
 
 def test_run_sets_dunder_main(
@@ -412,9 +403,54 @@ def test_run_sets_dunder_main(
 
     result = runner.invoke(app, ["run", str(script_path)])
     assert result.exit_code == 0, result.output
-    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
-    body = next(c for c in code_calls if "hello from script" in c)
-    assert "__name__" in body and "'__main__'" in body
+    setup, _ = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    assert "__name__" in setup and "'__main__'" in setup
+
+
+def test_run_preserves_future_imports_and_omits_env_from_history(
+    mock_client,
+    mock_store,
+    mock_common_state,
+    mock_runtime_class,
+    assign_response,
+    tmp_path,
+):
+    """User script source runs untouched so `from __future__` imports compile
+    and `--env` secrets are not recorded in execution history."""
+    mock_client.assign.return_value = assign_response
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    source = (
+        "#!/usr/bin/env -S colab run\n"
+        '"""Module doc."""\n'
+        "from __future__ import annotations\n"
+        "import os, sys\n"
+        "print(sys.argv, os.environ['HF_TOKEN'])\n"
+    )
+    script = tmp_path / "future_script.py"
+    script.write_text(source, encoding="utf-8")
+
+    result = runner.invoke(app, ["run", "--env", "HF_TOKEN=secret", str(script), "a"])
+    assert result.exit_code == 0, result.output
+    setup, body = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    compile(setup, "<setup>", "exec")
+    compile(body, str(script), "exec")
+    assert "os.environ['HF_TOKEN'] = 'secret'" in setup
+    assert body.startswith('"""Module doc."""\nfrom __future__ import annotations\n')
+
+    exec_events = [
+        c.args[2]
+        for c in mock_common_state.history.log_event.call_args_list
+        if c.args[1] == "execution"
+    ]
+    assert len(exec_events) == 1
+    assert exec_events[0]["code"] == body
+    assert "secret" not in exec_events[0]["code"]
 
 
 # ---------------------------------------------------------------------------
@@ -789,12 +825,9 @@ def test_run_prelude_suppresses_ipython_exit_warning(
     result = runner.invoke(app, ["run", str(script_path)])
     assert result.exit_code == 0, result.output
 
-    # Find the body-bearing execute_code call.
-    code_calls = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
-    body = next(c for c in code_calls if "hello from script" in c)
-    # Look for the warnings filter targeting IPython's exit-warning text.
-    assert "warnings.filterwarnings" in body
-    assert "To exit: use" in body
+    setup, _ = [c.args[0] for c in mock_runtime.execute_code.call_args_list]
+    assert "warnings.filterwarnings" in setup
+    assert "To exit: use" in setup
 
 
 def test_run_with_timeout_flag(
