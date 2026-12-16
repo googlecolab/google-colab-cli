@@ -26,6 +26,7 @@ from colab_cli.auth import AuthProvider, get_credentials
 from colab_cli.client import Client, Prod, RuntimeProxyInfo
 from colab_cli.history import HistoryLogger
 from colab_cli.state import (
+    CacheStore,
     SessionState,
     StateStore,
     SettingsStore,
@@ -53,6 +54,7 @@ class State:
         self._client = None
         self._store = None
         self._settings_store = None
+        self._cache_store = None
         self._history = None
         self._sessions = None
 
@@ -65,10 +67,14 @@ class State:
     @property
     def settings_store(self):
         if self._settings_store is None:
-            # We don't currently allow overriding settings path via CLI,
-            # but we could if needed. For now, use default.
             self._settings_store = SettingsStore()
         return self._settings_store
+
+    @property
+    def cache_store(self):
+        if self._cache_store is None:
+            self._cache_store = CacheStore()
+        return self._cache_store
 
     @property
     def history(self):

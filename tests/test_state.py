@@ -22,6 +22,8 @@ from datetime import datetime, timezone
 import filelock
 
 from colab_cli.state import (
+    Cache,
+    CacheStore,
     SessionState,
     Settings,
     SettingsStore,
@@ -139,12 +141,10 @@ def test_settings_store_defaults(temp_config):
     store = SettingsStore(temp_config)
     settings = store.load()
     assert settings.enable_update_check is True
-    assert settings.last_check is None
     assert (
         settings.notices_url
         == "https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json"
     )
-    assert settings.update_notices == []
     assert settings.use_public_api is False
     assert settings.public_api_supported is None
     assert settings.tunnel_api_supported is None
@@ -154,9 +154,7 @@ def test_settings_store_save_load(temp_config):
     store = SettingsStore(temp_config)
     settings = Settings(
         enable_update_check=False,
-        last_check=datetime(2026, 1, 1),
         notices_url="https://example.com/notices.json",
-        update_notices=[UpdateNotice(affects="<1.0.0", message="Upgrade soon")],
         use_public_api=True,
         public_api_supported=True,
         tunnel_api_supported=False,
@@ -165,14 +163,46 @@ def test_settings_store_save_load(temp_config):
 
     loaded = SettingsStore(temp_config).load()
     assert loaded.enable_update_check is False
-    assert loaded.last_check == datetime(2026, 1, 1)
     assert loaded.notices_url == "https://example.com/notices.json"
-    assert loaded.update_notices == [
-        UpdateNotice(affects="<1.0.0", message="Upgrade soon")
-    ]
     assert loaded.use_public_api is True
     assert loaded.public_api_supported is True
     assert loaded.tunnel_api_supported is False
+
+
+def test_settings_store_ignores_legacy_cached_fields(temp_config):
+    with open(temp_config, "w") as f:
+        f.write(
+            '{"enable_update_check": false, "last_check": "2026-01-01T00:00:00Z", '
+            '"latest_version": "0.8.0", "update_notices": [{"affects": "<1.0", "message": "m"}]}'
+        )
+
+    loaded = SettingsStore(temp_config).load()
+    assert loaded.enable_update_check is False
+    assert not hasattr(loaded, "last_check")
+    assert not hasattr(loaded, "latest_version")
+    assert not hasattr(loaded, "update_notices")
+
+
+def test_cache_store_defaults_and_save_load(temp_config):
+    store = CacheStore(temp_config)
+    defaults = store.load()
+    assert defaults.last_check is None
+    assert defaults.latest_version is None
+    assert defaults.update_notices == []
+
+    cache = Cache(
+        last_check=datetime(2026, 1, 1),
+        latest_version="1.2.0",
+        update_notices=[UpdateNotice(affects="<1.2.0", message="Upgrade soon")],
+    )
+    store.save(cache)
+
+    loaded = CacheStore(temp_config).load()
+    assert loaded.last_check == datetime(2026, 1, 1)
+    assert loaded.latest_version == "1.2.0"
+    assert loaded.update_notices == [
+        UpdateNotice(affects="<1.2.0", message="Upgrade soon")
+    ]
 
 
 # --- Cross-platform locking (filelock ReadWriteLock) behavior ---------------

@@ -26,7 +26,14 @@ from colab_cli.client import Client, Prod
 from colab_cli.commands.ssh import _build_ws_url
 from colab_cli.common import setup_logging
 from colab_cli.history import HistoryLogger
-from colab_cli.state import SessionState, Settings, SettingsStore, StateStore
+from colab_cli.state import (
+    Cache,
+    CacheStore,
+    SessionState,
+    Settings,
+    SettingsStore,
+    StateStore,
+)
 
 LOGGER_NAMES = (None, "urllib3", "jupyter_kernel_client")
 LOG_FILE = ".config/colab-cli/colab.log"
@@ -58,10 +65,15 @@ def _save_settings(home):
     SettingsStore(f"{home}/settings.json").save(Settings())
 
 
+def _save_cache(home):
+    CacheStore(f"{home}/cache.json").save(Cache())
+
+
 _PRIVATE_FILES = {
     LOG_FILE: lambda home: setup_logging(False),
     "sessions.json": _add_session,
     "settings.json": _save_settings,
+    "cache.json": _save_cache,
     "s.jsonl": lambda home: HistoryLogger(str(home)).log_event("s", "x", {}),
 }
 

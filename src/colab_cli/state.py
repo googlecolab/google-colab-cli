@@ -44,16 +44,19 @@ class UpdateNotice(BaseModel):
     message: str
 
 
+class Cache(BaseModel):
+    last_check: Optional[datetime] = None
+    latest_version: Optional[str] = None
+    update_notices: list[UpdateNotice] = Field(default_factory=list)
+
+
 class Settings(BaseModel):
     update_url: str = "https://pypi.org/pypi/google-colab-cli/json"
     notices_url: str = (
         "https://raw.githubusercontent.com/googlecolab/google-colab-cli/"
         "refs/tags/notices/notices.json"
     )
-    last_check: Optional[datetime] = None
     enable_update_check: bool = True
-    latest_version: Optional[str] = None
-    update_notices: list[UpdateNotice] = Field(default_factory=list)
     use_public_api: bool = False
     public_api_supported: Optional[bool] = None
     tunnel_api_supported: Optional[bool] = None
@@ -117,28 +120,38 @@ class _LockedFileStore:
                 yield f
 
 
-class SettingsStore(_LockedFileStore):
-    def __init__(self, path: Optional[str] = None):
-        if not path:
-            path = os.path.expanduser("~/.config/colab-cli/settings.json")
-        super().__init__(path)
+class _ModelStore(_LockedFileStore):
+    _default_path: str
+    _model_cls: type[BaseModel]
 
-    def load(self) -> Settings:
+    def __init__(self, path: Optional[str] = None):
+        super().__init__(path or os.path.expanduser(self._default_path))
+
+    def load(self):
         with self._lock_shared() as f:
             if f is None:
-                return Settings()
+                return self._model_cls()
             try:
                 content = f.read()
                 if not content or content.isspace():
-                    return Settings()
-                data = json.loads(content)
-                return Settings.model_validate(data)
+                    return self._model_cls()
+                return self._model_cls.model_validate(json.loads(content))
             except Exception:
-                return Settings()
+                return self._model_cls()
 
-    def save(self, settings: Settings):
+    def save(self, model: BaseModel):
         with self._lock_exclusive() as f:
-            self._write_data(f, settings.model_dump_json(indent=2))
+            self._write_data(f, model.model_dump_json(indent=2))
+
+
+class SettingsStore(_ModelStore):
+    _default_path = "~/.config/colab-cli/settings.json"
+    _model_cls = Settings
+
+
+class CacheStore(_ModelStore):
+    _default_path = "~/.config/colab-cli/cache.json"
+    _model_cls = Cache
 
 
 class StateStore(_LockedFileStore):

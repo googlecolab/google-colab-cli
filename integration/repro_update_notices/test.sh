@@ -30,6 +30,7 @@ trap cleanup EXIT
 TEST_HOME="$TMP_DIR/home"
 SERVE_DIR="$TMP_DIR/www"
 SETTINGS="$TEST_HOME/.config/colab-cli/settings.json"
+CACHE="$TEST_HOME/.config/colab-cli/cache.json"
 OUT="$TMP_DIR/out.log"
 mkdir -p "$TEST_HOME/.config/colab-cli" "$SERVE_DIR"
 
@@ -49,8 +50,9 @@ echo "[*] Scenario 1: live PyPI + live GitHub default notices_url (404 when tag 
 HOME="$TEST_HOME" PYTHON_KEYRING_BACKEND=keyring.backends.null.Keyring \
     uv run colab update > "$OUT" 2>&1
 check "no warning on missing notices tag" '! grep -q "Warning:" "$OUT"'
-check "settings.json persisted empty update_notices" \
-    'python3 -c "import json, sys; assert json.load(open(sys.argv[1]))[\"update_notices\"] == []" "$SETTINGS"'
+check "cache.json persisted empty update_notices" \
+    'python3 -c "import json, sys; assert json.load(open(sys.argv[1]))[\"update_notices\"] == []" "$CACHE"'
+check "settings.json not created by update check" '[ ! -e "$SETTINGS" ]'
 
 PORT=$(python3 -c "import socket; s=socket.socket(); s.bind(('127.0.0.1', 0)); print(s.getsockname()[1]); s.close()")
 python3 -m http.server "$PORT" --bind 127.0.0.1 --directory "$SERVE_DIR" >/dev/null 2>&1 &

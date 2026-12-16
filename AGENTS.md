@@ -12,7 +12,8 @@
 - **Runtime**: `ColabRuntime` wraps `jupyter-kernel-client` for execution.
 - **State**:
   - `StateStore` persists session metadata in `~/.config/colab-cli/sessions.json`.
-  - Persistent settings are in `~/.config/colab-cli/settings.json`.
+  - `SettingsStore` reads persistent user settings in `~/.config/colab-cli/settings.json`.
+  - `CacheStore` persists cached update-check metadata (`last_check`, `latest_version`, `update_notices`) in `~/.config/colab-cli/cache.json`.
 - **History**: `HistoryLogger` records structured events in `~/.config/colab-cli/history/*.jsonl`.
 
 ## Core Mandates
