@@ -27,10 +27,14 @@ from colab_cli.auth import AuthProvider
 from colab_cli.cli import app
 from colab_cli.state import SessionState, Settings
 from colab_cli.client import (
+    Accelerator,
     Assignment,
+    AssignmentVariant,
     ColabRequestError,
+    ListedAssignment,
     PostAssignmentResponse,
     RuntimeProxyInfo,
+    Shape,
     TooManyAssignmentsError,
 )
 from colab_cli.consumption import ConsumptionUserInfo
@@ -533,6 +537,283 @@ def test_cli_new_default_is_cpu(mock_client, mock_store):
     added_state = mock_store.add.call_args[0][0]
     assert added_state.variant == "DEFAULT"
     assert added_state.accelerator == "NONE"
+
+
+def _make_post_response(
+    endpoint="e1",
+    variant=AssignmentVariant.DEFAULT,
+    accelerator=Accelerator.NONE,
+    machine_shape=Shape.STANDARD,
+):
+    payload = {
+        "endpoint": endpoint,
+        "variant": variant,
+        "accelerator": accelerator,
+        "runtimeProxyInfo": {
+            "token": "t1",
+            "tokenExpiresInSeconds": 3600,
+            "url": "https://u1",
+        },
+    }
+    if machine_shape is not None:
+        payload["machineShape"] = machine_shape
+    return PostAssignmentResponse.model_validate(payload)
+
+
+def _make_listed_assignment(
+    endpoint="e1",
+    variant=AssignmentVariant.DEFAULT,
+    accelerator=Accelerator.NONE,
+    machine_shape=Shape.STANDARD,
+):
+    return ListedAssignment(
+        endpoint=endpoint,
+        variant=variant,
+        accelerator=accelerator,
+        machineShape=machine_shape,
+        runtimeProxyInfo=RuntimeProxyInfo(
+            token="t1", tokenExpiresInSeconds=3600, url="https://u1"
+        ),
+    )
+
+
+@pytest.mark.parametrize(
+    "flags,variant,accelerator,machine_shape",
+    [
+        (["-v"], AssignmentVariant.DEFAULT, Accelerator.NONE, Shape.STANDARD),
+        (
+            ["--verify", "--high-mem"],
+            AssignmentVariant.DEFAULT,
+            Accelerator.NONE,
+            Shape.HIGH_RAM,
+        ),
+        (
+            ["-v", "--gpu", "A100", "--high-mem"],
+            AssignmentVariant.GPU,
+            Accelerator.A100,
+            Shape.HIGH_RAM,
+        ),
+        (
+            ["--verify", "--gpu", "L4", "--high-mem"],
+            AssignmentVariant.GPU,
+            Accelerator.L4,
+            Shape.STANDARD,
+        ),
+        (
+            ["-v", "--tpu", "v5e1"],
+            AssignmentVariant.TPU,
+            Accelerator.V5E1,
+            Shape.STANDARD,
+        ),
+    ],
+)
+def test_cli_new_verify_succeeds_on_matching_response(
+    mock_client, mock_store, flags, variant, accelerator, machine_shape
+):
+    mock_client.assign.return_value = _make_post_response(
+        variant=variant, accelerator=accelerator, machine_shape=machine_shape
+    )
+
+    result = runner.invoke(app, ["new", "-s", "verified-sess", *flags])
+
+    assert result.exit_code == 0, result.output
+    assert "Verified session 'verified-sess'" in result.output
+    assert "Session READY." in result.output
+    mock_client.list_assignments.assert_not_called()
+    mock_client.unassign.assert_not_called()
+    mock_store.remove.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "flags,actual_variant,actual_acc,actual_shape",
+    [
+        (
+            ["-v", "--gpu", "A100"],
+            AssignmentVariant.GPU,
+            Accelerator.T4,
+            Shape.STANDARD,
+        ),
+        (
+            ["--verify", "--gpu", "T4"],
+            AssignmentVariant.DEFAULT,
+            Accelerator.NONE,
+            Shape.STANDARD,
+        ),
+        (
+            ["-v", "--gpu", "A100", "--high-mem"],
+            AssignmentVariant.GPU,
+            Accelerator.A100,
+            Shape.STANDARD,
+        ),
+        (
+            ["--verify"],
+            AssignmentVariant.GPU,
+            Accelerator.T4,
+            Shape.STANDARD,
+        ),
+        (
+            ["-v", "--tpu", "v5e1"],
+            AssignmentVariant.TPU,
+            Accelerator.V6E1,
+            Shape.STANDARD,
+        ),
+    ],
+)
+def test_cli_new_verify_mismatch_stops_session_and_exits_1(
+    mock_client,
+    mock_store,
+    mock_history,
+    flags,
+    actual_variant,
+    actual_acc,
+    actual_shape,
+):
+    mock_client.assign.return_value = _make_post_response(
+        endpoint="ep-bad",
+        variant=actual_variant,
+        accelerator=actual_acc,
+        machine_shape=actual_shape,
+    )
+
+    result = runner.invoke(app, ["new", "-s", "bad-sess", *flags])
+
+    assert result.exit_code == 1
+    assert "verification failed" in result.output.lower()
+    assert "Session READY." not in result.output
+    mock_client.unassign.assert_called_once_with("ep-bad")
+    mock_store.remove.assert_called_once_with("bad-sess")
+    mock_history.log_event.assert_any_call(
+        "bad-sess", "session_terminated", {"reason": "verification_failed"}
+    )
+
+
+def test_cli_new_verify_falls_back_to_list_assignments_when_shape_missing(
+    mock_client, mock_store
+):
+    mock_client.assign.return_value = _make_post_response(
+        endpoint="ep1",
+        variant=AssignmentVariant.GPU,
+        accelerator=Accelerator.A100,
+        machine_shape=None,
+    )
+    mock_client.list_assignments.return_value = [
+        _make_listed_assignment(
+            endpoint="ep1",
+            variant=AssignmentVariant.GPU,
+            accelerator=Accelerator.A100,
+            machine_shape=Shape.STANDARD,
+        )
+    ]
+
+    result = runner.invoke(
+        app, ["new", "-s", "hm-sess", "--gpu", "A100", "--high-mem", "-v"]
+    )
+
+    assert result.exit_code == 1
+    mock_client.list_assignments.assert_called_once_with()
+    mock_client.unassign.assert_called_once_with("ep1")
+    mock_store.remove.assert_called_once_with("hm-sess")
+
+
+def test_cli_new_verify_accelerator_mismatch_without_shape_skips_list_assignments(
+    mock_client, mock_store
+):
+    mock_client.assign.return_value = _make_post_response(
+        endpoint="ep-nos",
+        variant=AssignmentVariant.GPU,
+        accelerator=Accelerator.T4,
+        machine_shape=None,
+    )
+
+    result = runner.invoke(app, ["new", "-s", "acc-sess", "--gpu", "A100", "-v"])
+
+    assert result.exit_code == 1
+    assert "Shape: Unknown" in result.output
+    mock_client.list_assignments.assert_not_called()
+    mock_client.unassign.assert_called_once_with("ep-nos")
+    mock_store.remove.assert_called_once_with("acc-sess")
+
+
+def test_cli_new_verify_falls_back_to_list_assignments_for_recovered_assignment(
+    mock_client, mock_store
+):
+    mock_client.assign.return_value = Assignment(
+        endpoint="ep-rec",
+        runtimeProxyInfo=RuntimeProxyInfo(
+            token="t1", tokenExpiresInSeconds=3600, url="https://u1"
+        ),
+    )
+    mock_client.list_assignments.return_value = [
+        _make_listed_assignment(
+            endpoint="ep-rec",
+            variant=AssignmentVariant.GPU,
+            accelerator=Accelerator.T4,
+            machine_shape=Shape.STANDARD,
+        )
+    ]
+
+    result = runner.invoke(app, ["new", "-s", "rec-sess", "--gpu", "T4", "--verify"])
+
+    assert result.exit_code == 0, result.output
+    mock_client.list_assignments.assert_called_once_with()
+    mock_client.unassign.assert_not_called()
+
+
+def test_cli_new_verify_missing_in_list_assignments_stops_and_exits_1(
+    mock_client, mock_store
+):
+    mock_client.assign.return_value = Assignment(
+        endpoint="ep-ghost",
+        runtimeProxyInfo=RuntimeProxyInfo(
+            token="t1", tokenExpiresInSeconds=3600, url="https://u1"
+        ),
+    )
+    mock_client.list_assignments.return_value = []
+
+    result = runner.invoke(app, ["new", "-s", "ghost-sess", "-v"])
+
+    assert result.exit_code == 1
+    assert "ep-ghost" in result.output
+    mock_client.unassign.assert_called_once_with("ep-ghost")
+    mock_store.remove.assert_called_once_with("ghost-sess")
+
+
+def test_cli_new_verify_list_assignments_error_stops_and_exits_1(
+    mock_client, mock_store
+):
+    mock_client.assign.return_value = Assignment(
+        endpoint="ep-err",
+        runtimeProxyInfo=RuntimeProxyInfo(
+            token="t1", tokenExpiresInSeconds=3600, url="https://u1"
+        ),
+    )
+    mock_client.list_assignments.side_effect = RuntimeError("network error")
+
+    result = runner.invoke(app, ["new", "-s", "err-sess", "-v"])
+
+    assert result.exit_code == 1
+    assert "network error" in result.output
+    mock_client.unassign.assert_called_once_with("ep-err")
+    mock_store.remove.assert_called_once_with("err-sess")
+
+
+def test_cli_new_verify_unassign_failure_still_exits_1_and_keeps_local_state(
+    mock_client, mock_store
+):
+    mock_client.assign.return_value = _make_post_response(
+        endpoint="ep-stuck",
+        variant=AssignmentVariant.DEFAULT,
+        accelerator=Accelerator.NONE,
+        machine_shape=Shape.STANDARD,
+    )
+    mock_client.unassign.side_effect = RuntimeError("unassign failed")
+
+    result = runner.invoke(app, ["new", "-s", "stuck-sess", "--gpu", "T4", "-v"])
+
+    assert result.exit_code == 1
+    assert "Failed to stop session 'stuck-sess'" in result.output
+    mock_client.unassign.assert_called_once_with("ep-stuck")
+    mock_store.remove.assert_not_called()
 
 
 def test_cli_help():

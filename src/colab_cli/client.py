@@ -199,6 +199,7 @@ class PostAssignmentResponse(BaseModel):
     endpoint: str
     runtime_proxy_info: RuntimeProxyInfo = Field(..., alias="runtimeProxyInfo")
     variant: AssignmentVariant
+    machine_shape: Optional[Shape] = Field(default=None, alias="machineShape")
 
 
 class GetAssignmentResponse(BaseModel):

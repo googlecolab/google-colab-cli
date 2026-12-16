@@ -476,6 +476,32 @@ def test_client_assign_url_omits_shape_for_standard(client, mock_session, shape)
 
 
 @pytest.mark.parametrize(
+    "raw_shape,expected_shape",
+    [
+        (0, Shape.STANDARD),
+        (1, Shape.HIGH_RAM),
+        (None, None),
+    ],
+)
+def test_post_assignment_response_parses_machine_shape(raw_shape, expected_shape):
+    payload = {
+        "accelerator": "A100",
+        "endpoint": "ep1",
+        "variant": 1,
+        "runtimeProxyInfo": {
+            "token": "t1",
+            "tokenExpiresInSeconds": 3600,
+            "url": "https://backend",
+        },
+    }
+    if raw_shape is not None:
+        payload["machineShape"] = raw_shape
+
+    res = PostAssignmentResponse.model_validate(payload)
+    assert res.machine_shape == expected_shape
+
+
+@pytest.mark.parametrize(
     "accelerator,high_mem,expected",
     [
         (Accelerator.T4, True, Shape.HIGH_RAM),
