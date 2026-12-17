@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-16: `colab drivemount` now accepts `--timeout` (seconds, default 120) and `--force-remount` flags. The timeout is forwarded as `timeout_ms=` to the kernel-side `drive.mount()` call, and the CLI-side `execute_code` timeout is set to `max(2 * timeout + 60, 600)` so it always exceeds the kernel deadline (which uses `timeout_ms` twice internally — once for auth, once for the DriveFS spawn). Previously the kernel-side 120s default was not configurable, causing timeouts for CLI users who need longer for the manual browser OAuth flow.
 2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
@@ -134,7 +135,12 @@ How each provider supplies the scopes:
 -   **Action**: Execute `drive.mount()` and transparently proxy Colab's
     proprietary credential propagation flow.
 -   **Code**: `python from google.colab import drive
-    drive.mount('/content/drive')` (mount path embedded via `repr()`).
+    drive.mount('/content/drive', timeout_ms=120000, force_remount=False)`
+    (mount path, timeout, and remount flag embedded via `repr()`).
+-   **Flags**: `--timeout SECONDS` (default 120) controls how long the
+    kernel-side `drive.mount()` waits before raising `ValueError: mount failed`.
+    `--force-remount` re-mounts even if Drive is already mounted at the target
+    path.
 -   **Handling**: Because `drivefs` enforces the ephemeral side-channel
     propagation (`colab_request` over websocket), the CLI intercepts these
     messages using `ColabRuntime.colab_request_hook`. When intercepted, the CLI

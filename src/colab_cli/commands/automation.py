@@ -305,12 +305,29 @@ def drivemount(
         Optional[str], typer.Option("-s", "--session", help="Session name")
     ] = None,
     path: Annotated[str, typer.Argument(help="Mount path")] = "/content/drive",
+    timeout: Annotated[
+        int,
+        typer.Option(
+            "--timeout",
+            help="Seconds the VM waits for Drive authorization and mount.",
+        ),
+    ] = 120,
+    force_remount: Annotated[
+        bool,
+        typer.Option("--force-remount", help="Remount even if already mounted."),
+    ] = False,
 ):
     """Mount Google Drive at path"""
     from colab_cli.common import state
 
     name = state.resolve_session(session)
-    code = f"from google.colab import drive\ndrive.mount({path!r})"
+    if timeout < 1:
+        typer.echo("[colab] --timeout must be at least 1 second.")
+        raise typer.Exit(1)
+    code = (
+        f"from google.colab import drive\n"
+        f"drive.mount({path!r}, timeout_ms={timeout * 1000}, force_remount={force_remount})"
+    )
     typer.echo(f"[colab] Mounting Google Drive to '{path}' on {name}...")
     run_automation(
         name,
@@ -318,7 +335,7 @@ def drivemount(
         code,
         allow_stdin=True,
         path=path,
-        timeout=INTERACTIVE_AUTOMATION_TIMEOUT_SEC,
+        timeout=max(2 * timeout + 60, INTERACTIVE_AUTOMATION_TIMEOUT_SEC),
     )
 
 
