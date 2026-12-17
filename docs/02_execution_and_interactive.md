@@ -1,5 +1,7 @@
 ---
 log:
+2026-12-16: Added one-shot execution in a running notebook via `--endpoint`.
+
 2026-11-27: Fixed `colab exec` exiting 1 after `sys.exit()` / `sys.exit(None)` / `sys.exit(0)`. A leftover `any(output_type == "error")` check after `_exit_code_from_outputs` re-flagged the `SystemExit` error output as a failure, overriding the CPython mapping; `_exit_code_from_outputs` already returns 1 for every non-`SystemExit` error, so the check was removed. `test_cli_exec_systemexit_zero_exits_zero_silently` now passes.
 
 2026-11-23: Shared `colab run`'s CPython `SystemExit` handling (`_exit_code_from_outputs`, `_make_script_output_hook`) with `colab exec` and muted IPython's `"To exit: use ..."` warning during `exec` setup. Because a persistent IPython kernel catches `SystemExit` and emits it as `output_type == "error"` to avoid killing the kernel process, treating every kernel error output as exit 1 wrongly failed scripts that call `sys.exit(0)` (e.g. `argparse --help`, `unittest.main()`) and collapsed `sys.exit(N)` codes into 1.
@@ -34,6 +36,17 @@ Execution involves sending Python code (or shell commands) to the Jupyter kernel
 - **Piping Support**: Detect `sys.stdin.isatty()`. If not a TTY, read all input and send as a single execution request.
 
 ### 2. Execution (`colab exec`)
+
+With `--endpoint ID`, look up one exact assignment for the signed-in account and get
+`/api/kernels` from its runtime proxy. Require one idle kernel and open its existing
+channels directly. A missing kernel must never trigger kernel creation. The idle
+check is a snapshot and cannot exclude a concurrent browser request.
+
+Skip the usual working-directory setup and local session bookkeeping. Execute with
+`store_history=False` and `stop_on_error=False` to avoid adding to notebook history
+or cancelling queued work on error. Reuse the normal output and exit-code handling.
+Close only this client's channels, including on timeout. Never replay a request.
+
 - **File Handling**:
     - If file path is local: Read content, send as code.
     - If file path is remote: Execute `!python <path>`.
