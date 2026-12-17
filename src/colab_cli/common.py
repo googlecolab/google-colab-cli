@@ -18,7 +18,8 @@ import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
-from typing import Optional
+from typing import Annotated, Optional
+from urllib.parse import urlsplit
 
 import typer
 
@@ -200,6 +201,45 @@ class State:
 
 
 state = State()
+
+
+EndpointOption = Annotated[
+    Optional[str],
+    typer.Option(
+        "--endpoint",
+        help="Exact endpoint from 'colab sessions' (no local registration)",
+    ),
+]
+
+
+def resolve_target(
+    session: Optional[str], endpoint: Optional[str]
+) -> tuple[Optional[str], SessionState]:
+    """Return a local name and session, or an unnamed, invocation-only assignment."""
+    if endpoint is None:
+        name = state.resolve_session(session)
+        return name, state.get_session(name)
+    if session is not None:
+        raise typer.BadParameter("--session and --endpoint are mutually exclusive")
+    matches = [a for a in state.client.list_assignments() if a.endpoint == endpoint]
+    if not endpoint or len(matches) != 1:
+        raise typer.BadParameter("Specify one exact endpoint from 'colab sessions'.")
+    info = matches[0].runtime_proxy_info
+    url = urlsplit(info.url)
+    if (
+        not info.token
+        or url.scheme != "https"
+        or not url.hostname
+        or url.username is not None
+        or url.query
+        or url.fragment
+    ):
+        typer.echo("[colab] No usable runtime proxy for this assignment.", err=True)
+        raise typer.Exit(1)
+    return None, SessionState(
+        name=endpoint, endpoint=endpoint, url=info.url, token=info.token
+    )
+
 
 _SECRET_FIELD_PATTERN = r"(?:[\w-]*token|code|code_verifier|client_secret)"
 # Each alternative has exactly one capturing group, the prefix to keep:

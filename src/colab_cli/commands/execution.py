@@ -24,6 +24,7 @@ from rich.console import Console
 from typing import List, Optional
 from typing_extensions import Annotated
 
+from colab_cli.common import EndpointOption, resolve_target
 from colab_cli.runtime import ColabRuntime
 from colab_cli.utils import handle_image, is_terminal_error, render_display_data
 
@@ -238,13 +239,13 @@ def exec_command(
             ),
         ),
     ] = None,
+    endpoint: EndpointOption = None,
 ):
     """Execute code in a session"""
     from colab_cli.common import state
 
     env_vars = _parse_env_vars(env)
-    name = state.resolve_session(session)
-    s = state.get_session(name)
+    name, s = resolve_target(session, endpoint)
 
     code_blocks = []
     if file:
@@ -289,25 +290,33 @@ def exec_command(
         on_kernel_started=on_started,
         on_session_started=on_sess_started,
     )
-    try:
-        runtime.execute_code(
-            "import os, warnings; "
-            "warnings.filterwarnings('ignore', message='To exit: use'); "
-            "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
-        )
-    except Exception as e:
-        if is_terminal_error(e):
-            typer.echo(
-                f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
+    if name is None:
+        try:
+            runtime.connect_existing()
+        except ConnectionError as exc:
+            typer.echo(f"[colab] {exc}", err=True)
+            raise typer.Exit(1) from None
+    else:
+        try:
+            runtime.execute_code(
+                "import os, warnings; "
+                "warnings.filterwarnings('ignore', message='To exit: use'); "
+                "os.makedirs('/content', exist_ok=True); os.chdir('/content')"
             )
-            state.prune_session(name)
-            raise typer.Exit(1)
-        raise e
+        except Exception as e:
+            if is_terminal_error(e):
+                typer.echo(
+                    f"[colab] Session '{name}' appears to be lost (404/401). Cleaning up."
+                )
+                state.prune_session(name)
+                raise typer.Exit(1)
+            raise e
 
     try:
         is_nb = file and file.endswith(".ipynb")
-        s.running = f"exec({file or 'stdin'})"
-        state.store.add(s)
+        if name is not None:
+            s.running = f"exec({file or 'stdin'})"
+            state.store.add(s)
 
         for i, block in enumerate(code_blocks):
             code = _build_env_prelude(env_vars) + block["code"]
@@ -326,12 +335,13 @@ def exec_command(
                     f"[colab] Executing cell {i + 1}/{len(code_blocks)}{identifier_str}..."
                 )
 
-            s.last_execution = (
-                file or "stdin",
-                identifier,
-                datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            )
-            state.store.add(s)
+            if name is not None:
+                s.last_execution = (
+                    file or "stdin",
+                    identifier,
+                    datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                )
+                state.store.add(s)
 
             outputs = runtime.execute_code(
                 code,
@@ -340,22 +350,32 @@ def exec_command(
             )
             if "cell" in block:
                 save_output(outputs, block["cell"])
-            state.history.log_event(
-                name,
-                "execution",
-                {
-                    "code": code,
-                    "outputs": outputs,
-                    "cell_index": i if len(code_blocks) > 1 else None,
-                    "cell_id": block.get("id"),
-                },
-            )
+            if name is not None:
+                state.history.log_event(
+                    name,
+                    "execution",
+                    {
+                        "code": code,
+                        "outputs": outputs,
+                        "cell_index": i if len(code_blocks) > 1 else None,
+                        "cell_id": block.get("id"),
+                    },
+                )
             cell_exit_code = _exit_code_from_outputs(outputs)
             if cell_exit_code != 0:
                 raise typer.Exit(cell_exit_code)
+    except (RuntimeError, OSError) as exc:
+        if name is not None:
+            raise
+        typer.echo(
+            f"[colab] {type(exc).__name__} during execution. Check the notebook before retrying.",
+            err=True,
+        )
+        raise typer.Exit(1) from None
     finally:
-        s.running = None
-        state.store.add(s)
+        if name is not None:
+            s.running = None
+            state.store.add(s)
         runtime.stop()
         if file and file.endswith(".ipynb"):
             output_file = os.path.splitext(file)[0] + "_output.ipynb"

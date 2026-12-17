@@ -87,18 +87,34 @@ Run `colab <command> --help` to view specific options, defaults, and detailed he
 | Command | Description |
 | --- | --- |
 | `colab run [--gpu GPU] [--tpu TPU] [--high-mem] [--keep] SCRIPT [ARGS...]` | Run a local script on a fresh VM, forwarding arguments, then release it |
-| `colab exec [-s NAME] [-f FILE] [--output-image PATH]` | Execute Python code from stdin, a local `.py` file, or a `.ipynb` notebook |
+| `colab exec [-s NAME \| --endpoint ID] [-f FILE] [--output-image PATH]` | Execute Python code from stdin, a local `.py` file, or a `.ipynb` notebook |
 | `colab repl [-s NAME] [--output-image PATH]` | Start an interactive Python REPL on the VM (exits cleanly on piped EOF) |
 | `colab ssh [-s NAME] [--proxy-mode] [-i KEY] [--gpu GPU] [--tpu TPU] [--high-mem] [-- CMD ...]` | Open an SSH shell to the runtime over WebSocket, run a one-shot remote command (`-- CMD`), or act as an OpenSSH `ProxyCommand` bridge for IDE remote-dev |
 
 ### File Operations
 | Command | Description |
 | --- | --- |
-| `colab ls [-s NAME] [PATH]` | List remote files on the VM |
-| `colab upload [-s NAME] LOCAL REMOTE` | Upload a local file to the VM filesystem |
-| `colab download [-s NAME] REMOTE LOCAL` | Download a remote file from the VM filesystem |
+| `colab ls [-s NAME \| --endpoint ID] [PATH]` | List remote files on the VM |
+| `colab upload [-s NAME \| --endpoint ID] LOCAL REMOTE` | Upload a local file to the VM filesystem |
+| `colab download [-s NAME \| --endpoint ID] REMOTE LOCAL` | Download a remote file from the VM filesystem |
 | `colab rm [-s NAME] PATH` | Delete a remote file on the VM filesystem |
 | `colab edit [-s NAME] PATH` | Edit a remote file in-place using your local `$EDITOR` |
+
+### Use a running notebook
+
+Find the exact endpoint in `colab sessions`. A row marked `[?]` has no local session name.
+With the notebook connected and idle, set `ENDPOINT` to that row's endpoint and run
+
+```sh
+echo 'print(6 * 7)' | colab exec --endpoint "$ENDPOINT"
+colab ls --endpoint "$ENDPOINT" /content
+```
+
+`exec` shares the notebook's variables and working directory. Only run trusted code.
+Use one client at a time. If a call times out, check the notebook before retrying.
+The CLI opens its own connection to the single idle kernel and closes that connection
+when done. It does not provision a VM or kernel, register a session, or save command
+history for endpoint calls. Existing Colab usage charges still apply.
 
 ### Automation & Utilities
 | Command | Description |

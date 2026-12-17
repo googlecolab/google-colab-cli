@@ -14,6 +14,7 @@
 
 import logging
 import queue
+import re
 import time
 from typing import Any, Callable, Dict, List, Optional
 
@@ -48,7 +49,60 @@ class ColabRuntime:
         self.on_kernel_started = on_kernel_started
         self.on_session_started = on_session_started
         self._kernel_client = None
+        self._attached = None
         self.colab_request_hook: Optional[Callable[[Dict[str, Any], Any], None]] = None
+
+    def connect_existing(self):
+        """Open only the existing kernel's channels.
+
+        A kernel manager can start a replacement if its kernel disappears
+        between discovery and connection. A direct socket has no such fallback.
+        """
+        from jupyter_kernel_client.wsclient import KernelWebSocketClient
+
+        base = self.url.rstrip("/")
+        headers = {
+            "X-Colab-Client-Agent": "colab-cli",
+            "X-Colab-Runtime-Proxy-Token": self.token,
+        }
+        try:
+            response = requests.get(
+                f"{base}/api/kernels",
+                headers=headers,
+                timeout=(10, 30),
+                allow_redirects=False,
+            )
+            if response.status_code != 200:
+                raise ConnectionError(
+                    f"Kernel lookup returned HTTP {response.status_code}."
+                )
+            kernels = response.json()
+        except (requests.RequestException, ValueError):
+            raise ConnectionError("Could not list kernels on this runtime.") from None
+        if not (
+            isinstance(kernels, list)
+            and len(kernels) == 1
+            and isinstance(kernels[0], dict)
+            and kernels[0].get("execution_state") == "idle"
+            and isinstance(kernels[0].get("id"), str)
+            and re.fullmatch(r"[A-Za-z0-9_-]+", kernels[0]["id"])
+        ):
+            raise ConnectionError(
+                "Expected exactly one idle kernel. Check the notebook."
+            )
+        ws = KernelWebSocketClient(
+            endpoint=f"wss://{base.removeprefix('https://')}/api/kernels/{kernels[0]['id']}/channels",
+            headers=headers,
+            subprotocol=jupyter_kernel_client.JupyterSubprotocol.DEFAULT,
+        )
+        try:
+            ws.start_channels(stdin=False)
+            if not ws.connection_ready.is_set():
+                raise ConnectionError("Failed to connect to the existing kernel.")
+            self._attached = ws
+        finally:
+            if self._attached is None:
+                ws.stop_channels()
 
     def _apply_ws_hook(self):
         wsclient = self._kernel_client._manager.client
@@ -295,8 +349,14 @@ class ColabRuntime:
         """
         if timeout is not None and timeout <= 0:
             timeout = None
-        client = self.kernel_client._manager.client
-        msg_id = client.execute(code, allow_stdin=False)
+        if self._attached is not None:
+            client = self._attached
+            msg_id = client.execute(
+                code, allow_stdin=False, store_history=False, stop_on_error=False
+            )
+        else:
+            client = self.kernel_client._manager.client
+            msg_id = client.execute(code, allow_stdin=False)
 
         def next_message(get_msg, waiting_for):
             deadline = (time.monotonic() + timeout) if timeout is not None else None
@@ -335,6 +395,10 @@ class ColabRuntime:
                 return next_message(client.get_shell_msg, "reply")
 
     def stop(self, shutdown_kernel: bool = False):
+        if self._attached is not None:
+            self._attached.stop_channels()
+            self._attached = None
+            return
         if self._kernel_client:
             try:
                 # We manage kernel lifecycle explicitly.

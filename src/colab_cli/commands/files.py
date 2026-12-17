@@ -20,6 +20,7 @@ import typer
 from typing import Optional
 from typing_extensions import Annotated
 
+from colab_cli.common import EndpointOption, resolve_target
 from colab_cli.contents import ContentsClient
 
 
@@ -28,16 +29,17 @@ def ls(
         Optional[str], typer.Option("-s", "--session", help="Session name")
     ] = None,
     path: Annotated[str, typer.Argument(help="Remote path to list")] = "content",
+    endpoint: EndpointOption = None,
 ):
     """List files in a session"""
     from colab_cli.common import state
 
-    name = state.resolve_session(session)
-    s = state.get_session(name)
+    name, s = resolve_target(session, endpoint)
     contents = ContentsClient(s)
     try:
         data = contents.list_dir(path)
-        state.history.log_event(name, "file_operation", {"op": "ls", "path": path})
+        if name is not None:
+            state.history.log_event(name, "file_operation", {"op": "ls", "path": path})
         if data.get("type") == "directory":
             items = data.get("content", [])
             for item in sorted(
@@ -79,23 +81,24 @@ def upload(
     ] = None,
     local_path: Annotated[str, typer.Argument(help="Local file to upload")] = ...,
     remote_path: Annotated[str, typer.Argument(help="Remote path to upload to")] = ...,
+    endpoint: EndpointOption = None,
 ):
     """Upload a file to a session"""
     from colab_cli.common import state
 
-    name = state.resolve_session(session)
-    s = state.get_session(name)
+    name, s = resolve_target(session, endpoint)
     if not os.path.isfile(local_path):
         typer.echo(f"[colab] Local file '{local_path}' not found.")
         raise typer.Exit(1)
     contents = ContentsClient(s)
     try:
         contents.upload(local_path, remote_path)
-        state.history.log_event(
-            name,
-            "file_operation",
-            {"op": "upload", "local": local_path, "remote": remote_path},
-        )
+        if name is not None:
+            state.history.log_event(
+                name,
+                "file_operation",
+                {"op": "upload", "local": local_path, "remote": remote_path},
+            )
         typer.echo(f"[colab] Uploaded '{local_path}' to '{remote_path}'")
     except Exception as e:
         typer.echo(f"[colab] Upload failed: {e}")
@@ -112,20 +115,21 @@ def download(
     local_path: Annotated[
         str, typer.Argument(help="Local path to save the file")
     ] = ...,
+    endpoint: EndpointOption = None,
 ):
     """Download a file from a session"""
     from colab_cli.common import state
 
-    name = state.resolve_session(session)
-    s = state.get_session(name)
+    name, s = resolve_target(session, endpoint)
     contents = ContentsClient(s)
     try:
         contents.download(remote_path, local_path)
-        state.history.log_event(
-            name,
-            "file_operation",
-            {"op": "download", "remote": remote_path, "local": local_path},
-        )
+        if name is not None:
+            state.history.log_event(
+                name,
+                "file_operation",
+                {"op": "download", "remote": remote_path, "local": local_path},
+            )
         typer.echo(f"[colab] Downloaded '{remote_path}' to '{local_path}'")
     except Exception as e:
         typer.echo(f"[colab] Download failed: {e}")

@@ -1,7 +1,17 @@
+---
+log:
+2026-12-16: Added direct endpoint selection for file listing and transfer.
+---
+
 # Design: File Management (`ls`, `rm`, `upload`, `download`, `edit`)
 
 ## Overview
 File management on the Colab VM will be implemented using the Jupyter Contents API.
+
+For `ls`, `upload` and `download`, `--endpoint ID` selects an exact server assignment
+for a single operation. It is mutually exclusive with `--session`. Each call fetches
+current proxy credentials and uses the Contents API without starting a kernel or
+writing a session or history record. File overwrite behavior is unchanged.
 
 ## Approach
 
