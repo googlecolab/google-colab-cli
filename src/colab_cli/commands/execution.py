@@ -77,6 +77,33 @@ def _build_env_prelude(env_vars: dict[str, str]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _build_secrets_prelude(secrets: dict[str, str]) -> str:
+    if not secrets:
+        return ""
+    lines = [
+        "def _colab_cli_patch_userdata():",
+        "    _secrets = {",
+    ]
+    for k, v in secrets.items():
+        lines.append(f"        {k!r}: {v!r},")
+    lines += [
+        "    }",
+        "    try:",
+        "        from google.colab import userdata as _ud",
+        "        _orig = _ud.get",
+        "        def _patched(key):",
+        "            if key in _secrets:",
+        "                return _secrets[key]",
+        "            return _orig(key)",
+        "        _ud.get = _patched",
+        "    except ImportError:",
+        "        pass",
+        "_colab_cli_patch_userdata()",
+        "del _colab_cli_patch_userdata",
+    ]
+    return "\n".join(lines) + "\n"
+
+
 def save_output(outputs, cell):
     if cell is None:
         return
@@ -243,6 +270,10 @@ def exec_command(
     from colab_cli.common import state
 
     env_vars = _parse_env_vars(env)
+
+    from colab_cli.secrets import SecretStore
+    storedSecrets = SecretStore().get_all()
+
     name = state.resolve_session(session)
     s = state.get_session(name)
 
@@ -309,8 +340,12 @@ def exec_command(
         s.running = f"exec({file or 'stdin'})"
         state.store.add(s)
 
+        secretsPrelude = _build_secrets_prelude(storedSecrets)
         for i, block in enumerate(code_blocks):
-            code = _build_env_prelude(env_vars) + block["code"]
+            prefix = _build_env_prelude(env_vars)
+            if i == 0:
+                prefix = secretsPrelude + prefix
+            code = prefix + block["code"]
             identifier = None
             if is_nb:
                 title_match = TITLE_REGEX.search(code)
