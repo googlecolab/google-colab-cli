@@ -110,14 +110,13 @@ def test_cli_drivemount(mock_state, mock_runtime_class, mock_session):
     mock_runtime.execute_code.assert_called_once()
     called_code = mock_runtime.execute_code.call_args[0][0]
 
-    assert "drive.mount('/foo/bar')" in called_code
+    assert (
+        "drive.mount('/foo/bar', timeout_ms=120000, force_remount=False)"
+        in called_code
+    )
     assert mock_runtime.colab_request_hook is not None
-    # Drivemount waits for the user to OAuth in their browser; the kernel
-    # goes silent during that wait and the default 10s execute() timeout
-    # would raise TimeoutError mid-flow. Insist on a generous timeout
-    # (>= 5 minutes) being forwarded to runtime.execute_code.
     _, kwargs = mock_runtime.execute_code.call_args
-    assert kwargs.get("timeout") is not None and kwargs["timeout"] >= 300
+    assert kwargs["timeout"] == 600
 
 
 @patch("colab_cli.commands.automation.ColabRuntime")
@@ -316,6 +315,74 @@ def test_show_drive_auth_url_headless_still_prints(mock_open, capsys):
     out = capsys.readouterr().out
     assert url in out
     assert "Opened the authorization page" not in out
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivemount_timeout_flag(mock_state, mock_runtime_class, mock_session):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [{"text": "Mounted"}]
+
+    result = runner.invoke(
+        app, ["drivemount", "-s", "test-session", "--timeout", "300"]
+    )
+    assert result.exit_code == 0
+
+    called_code = mock_runtime.execute_code.call_args[0][0]
+    assert "timeout_ms=300000" in called_code
+
+    _, kwargs = mock_runtime.execute_code.call_args
+    assert kwargs["timeout"] == 660
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivemount_force_remount_flag(mock_state, mock_runtime_class, mock_session):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [{"text": "Mounted"}]
+
+    result = runner.invoke(
+        app, ["drivemount", "-s", "test-session", "--force-remount"]
+    )
+    assert result.exit_code == 0
+
+    called_code = mock_runtime.execute_code.call_args[0][0]
+    assert "force_remount=True" in called_code
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_drivemount_cli_timeout_exceeds_kernel_timeout(
+    mock_state, mock_runtime_class, mock_session
+):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [{"text": "Mounted"}]
+
+    result = runner.invoke(
+        app, ["drivemount", "-s", "test-session", "--timeout", "600"]
+    )
+    assert result.exit_code == 0
+
+    _, kwargs = mock_runtime.execute_code.call_args
+    assert kwargs["timeout"] == 1260
+
+
+@patch("colab_cli.common.state")
+def test_drivemount_rejects_zero_timeout(mock_state, mock_session):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+
+    result = runner.invoke(
+        app, ["drivemount", "-s", "test-session", "--timeout", "0"]
+    )
+    assert result.exit_code == 1
+    assert "--timeout must be at least 1" in result.output
 
 
 @pytest.mark.parametrize(
