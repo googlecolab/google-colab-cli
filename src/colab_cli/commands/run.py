@@ -45,6 +45,7 @@ from colab_cli.client import (
 )
 from colab_cli.commands.execution import (
     _build_env_prelude,
+    _build_secrets_prelude,
     _exit_code_from_outputs,
     _make_script_output_hook,
     _parse_env_vars,
@@ -63,7 +64,10 @@ logger = logging.getLogger(__name__)
 
 
 def _build_script_payload(
-    script_path: str, script_args: List[str], env_vars: Optional[dict[str, str]] = None
+    script_path: str,
+    script_args: List[str],
+    env_vars: Optional[dict[str, str]] = None,
+    secrets: Optional[dict[str, str]] = None,
 ) -> str:
     """Wrap the script body so it executes with native-`python`-like semantics.
 
@@ -88,7 +92,8 @@ def _build_script_payload(
     argv_literal = f"[{', '.join(repr(x) for x in [basename] + script_args)}]"
 
     return (
-        "import sys, warnings\n"
+        _build_secrets_prelude(secrets or {})
+        + "import sys, warnings\n"
         f"sys.argv = {argv_literal}\n"
         "__name__ = '__main__'\n"
         "warnings.filterwarnings('ignore', message=\"To exit: use\")\n"
@@ -240,6 +245,9 @@ def run_command(
     script_args, inline_env = _extract_env_args_from_script_args(script_args)
     env_vars = _parse_env_vars([*(env or []), *inline_env])
 
+    from colab_cli.secrets import SecretStore
+    storedSecrets = SecretStore().get_all()
+
     # AGENTS.md item 10: validate locally BEFORE allocating a VM. A typo'd
     # script path should not cost the user real compute.
     if not os.path.isfile(script):
@@ -341,7 +349,7 @@ def run_command(
                 raise typer.Exit(1)
             raise
 
-        payload = _build_script_payload(script, script_args, env_vars)
+        payload = _build_script_payload(script, script_args, env_vars, storedSecrets)
         s.running = f"run({os.path.basename(script)})"
         s.last_execution = (
             script,

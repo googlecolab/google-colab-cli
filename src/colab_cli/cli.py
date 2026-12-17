@@ -29,6 +29,7 @@ from colab_cli.commands import (
     files,
     automation,
     run,
+    secrets,
     ssh,
     utility,
     usage,
@@ -129,6 +130,7 @@ def callback(
         "test-public-api",
         "readme",
         "README",
+        "secret",
         "skill",
         "SKILL",
     }
@@ -168,6 +170,7 @@ execution.register(app)
 files.register(app)
 automation.register(app)
 run.register(app)
+secrets.register(app)
 ssh.register(app)
 utility.register(app)
 usage.register(app)
