@@ -27,6 +27,8 @@ from colab_cli.state import (
     SettingsStore,
     StateStore,
     UpdateNotice,
+    make_private,
+    private_opener,
 )
 
 
@@ -373,3 +375,54 @@ def test_state_store_multiprocess_concurrency(temp_config):
     assert p1.exitcode == 0
     assert p2.exitcode == 0
     assert len(StateStore(temp_config).list()) == 80
+
+
+def test_make_private_windows_noop(mocker):
+    """On Windows, POSIX owner-only permissions cannot be enforced via os.chmod
+    (Windows only supports the read-only attribute), so make_private must skip
+    it rather than silently applying meaningless bits."""
+    mocker.patch("colab_cli.state.os.name", "nt")
+    chmod = mocker.patch("colab_cli.state.os.chmod")
+
+    import tempfile
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        make_private(path)
+        chmod.assert_not_called()
+    finally:
+        os.unlink(path)
+
+
+def test_make_private_posix_applies_chmod(mocker):
+    """On POSIX, make_private applies owner-only permissions."""
+    mocker.patch("colab_cli.state.os.name", "posix")
+    chmod = mocker.patch("colab_cli.state.os.chmod")
+
+    import tempfile
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        make_private(path)
+        chmod.assert_called_once_with(path, 0o600)
+    finally:
+        os.unlink(path)
+
+
+def test_private_opener_windows(mocker):
+    """private_opener must open a file descriptor on Windows."""
+    mocker.patch("colab_cli.state.os.name", "nt")
+    mocker.patch("colab_cli.state.os.open", side_effect=os.open)
+
+    import tempfile
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        result_fd = private_opener(path, os.O_RDWR)
+        assert result_fd != -1
+        os.close(result_fd)
+    finally:
+        os.unlink(path)

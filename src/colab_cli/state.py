@@ -65,13 +65,22 @@ _OWNER_ONLY_MODE = 0o600
 def private_opener(path: str, flags: int) -> int:
     """Opens `path` for `open(opener=...)` and returns its file descriptor.
 
-    New files are created readable only by the owner.
+    New files are created readable only by the owner. On Windows, POSIX-style
+    owner-only bits are not supported (Windows uses ACLs and the read-only
+    attribute instead), so the mode argument is accepted but has no effect.
     """
     return os.open(path, flags, _OWNER_ONLY_MODE)
 
 
 def make_private(path: str) -> None:
-    """Restricts an existing file to owner-only access, ignoring errors."""
+    """Restricts an existing file to owner-only access, ignoring errors.
+
+    On Windows this is a no-op: ``os.chmod(0o600)`` is a no-op there
+    (Windows ignores owner-only permission bits), so attempting it would only
+    pretend the file is private.
+    """
+    if os.name == "nt":
+        return
     with contextlib.suppress(OSError):
         os.chmod(path, _OWNER_ONLY_MODE)
 
