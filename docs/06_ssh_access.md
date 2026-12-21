@@ -212,8 +212,10 @@ skip paths across platforms. Existing POSIX shell quoting and teardown tests
 remain in the suite.
 
 These and the existing SSH tests passed on Windows, Linux, and macOS with
-Python 3.12. This covers SSH compatibility only; local file editing and
-self-update require separate platform validation.
+Python 3.12. This covers SSH compatibility only. Native Windows live validation
+confirmed that `colab update --install` cannot replace a running `colab.exe`
+with pip or uv-tool and is therefore unsupported on Windows; users upgrade
+using the manual command printed by the update banner.
 
 `uv run python integration/repro_windows_ssh/test.py` provides a native Windows
 live test using OAuth2 credentials cached in the OS keyring. It creates a CPU

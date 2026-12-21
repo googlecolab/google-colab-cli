@@ -15,6 +15,7 @@
 import contextlib
 import json
 import os
+import stat
 from datetime import datetime
 from typing import Dict, Optional, Tuple, Iterator, IO
 
@@ -65,13 +66,25 @@ _OWNER_ONLY_MODE = 0o600
 def private_opener(path: str, flags: int) -> int:
     """Opens `path` for `open(opener=...)` and returns its file descriptor.
 
-    New files are created readable only by the owner.
+    New files are created readable only by the owner. On Windows, POSIX-style
+    owner-only bits are not supported (Windows uses ACLs and the read-only
+    attribute instead), so the mode argument is accepted but has no effect.
     """
     return os.open(path, flags, _OWNER_ONLY_MODE)
 
 
 def make_private(path: str) -> None:
-    """Restricts an existing file to owner-only access, ignoring errors."""
+    """Restrict an existing file to owner-only access, ignoring errors.
+
+    On POSIX this applies owner-only permission bits (0o600). On Windows,
+    POSIX permission bits are not enforced, so this instead clears the
+    read-only attribute so the state file stays writable; it does not set
+    owner-only ACLs.
+    """
+    if os.name == "nt":
+        with contextlib.suppress(OSError):
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        return
     with contextlib.suppress(OSError):
         os.chmod(path, _OWNER_ONLY_MODE)
 
@@ -92,7 +105,7 @@ class _LockedFileStore:
         make_private(self.path)
 
     def _ensure_dir(self):
-        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
 
     def _write_data(self, f: IO, data: str):
         f.seek(0)
