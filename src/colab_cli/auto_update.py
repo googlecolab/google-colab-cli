@@ -24,7 +24,6 @@ command (`commands/utility.py`) delegates to `check_for_updates`.
 
 import json
 import logging
-import platform
 import re
 import subprocess
 import sys
@@ -58,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 def is_self_install_supported() -> bool:
     """Return True if self-install (--install) is supported on the current platform."""
-    return platform.system() in ("Linux", "Darwin")
+    return True
 
 
 def get_app_version() -> str:

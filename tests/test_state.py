@@ -15,6 +15,7 @@
 import multiprocessing
 import os
 import pytest
+import stat
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -27,6 +28,8 @@ from colab_cli.state import (
     SettingsStore,
     StateStore,
     UpdateNotice,
+    make_private,
+    private_opener,
 )
 
 
@@ -373,3 +376,87 @@ def test_state_store_multiprocess_concurrency(temp_config):
     assert p1.exitcode == 0
     assert p2.exitcode == 0
     assert len(StateStore(temp_config).list()) == 80
+
+
+def test_make_private_windows_clears_readonly(mocker):
+    """On Windows, make_private clears the read-only attribute so state files
+    stay writable; it does not enforce owner-only ACLs via os.chmod."""
+    mocker.patch("colab_cli.state.os.name", "nt")
+    chmod = mocker.patch("colab_cli.state.os.chmod")
+
+    import tempfile
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        make_private(path)
+        chmod.assert_called_once()
+    finally:
+        os.unlink(path)
+
+
+def test_state_store_writes_to_readonly_file_windows():
+    """A read-only StateStore file must stay writable after construction."""
+    if os.name != "nt":
+        pytest.skip("Windows-only read-only attribute handling")
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        os.chmod(path, stat.S_IREAD)
+        store = StateStore(path)
+        store.add(SessionState(name="s1", token="t", url="u", endpoint="e"))
+        assert store.get("s1") is not None
+    finally:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        os.unlink(path)
+
+
+def test_settings_store_writes_to_readonly_file_windows():
+    """A read-only SettingsStore file must stay writable after construction."""
+    if os.name != "nt":
+        pytest.skip("Windows-only read-only attribute handling")
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        os.chmod(path, stat.S_IREAD)
+        store = SettingsStore(path)
+        store.save(Settings(enable_update_check=False))
+        assert SettingsStore(path).load() == Settings(enable_update_check=False)
+    finally:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        os.unlink(path)
+
+
+def test_make_private_posix_applies_chmod(mocker):
+    """On POSIX, make_private applies owner-only permissions."""
+    mocker.patch("colab_cli.state.os.name", "posix")
+    chmod = mocker.patch("colab_cli.state.os.chmod")
+
+    import tempfile
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        make_private(path)
+        chmod.assert_called_once_with(path, 0o600)
+    finally:
+        os.unlink(path)
+
+
+def test_private_opener_windows(mocker):
+    """private_opener must open a file descriptor on Windows."""
+    mocker.patch("colab_cli.state.os.name", "nt")
+    mocker.patch("colab_cli.state.os.open", side_effect=os.open)
+
+    import tempfile
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        result_fd = private_opener(path, os.O_RDWR)
+        assert result_fd != -1
+        os.close(result_fd)
+    finally:
+        os.unlink(path)
