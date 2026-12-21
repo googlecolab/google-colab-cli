@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [test/windows-ci, feat/windows-support]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  test:
+    name: test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+          enable-cache: true
+      - name: Lint
+        run: uv run ruff check src tests
+      - name: Build sdist and wheel
+        run: uv build
+      - name: Test Windows-support changes
+        run: uv run pytest tests/test_state.py tests/test_update.py tests/test_windows_ssh.py -q
