@@ -390,7 +390,7 @@ def test_make_private_windows_clears_readonly(mocker):
     os.close(fd)
     try:
         make_private(path)
-        chmod.assert_called_once()
+        chmod.assert_called_once_with(path, stat.S_IREAD | stat.S_IWRITE)
     finally:
         os.unlink(path)
 
@@ -429,6 +429,13 @@ def test_settings_store_writes_to_readonly_file_windows():
         os.unlink(path)
 
 
+def test_store_accepts_relative_filename(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    store = StateStore("sessions.json")
+    store.add(SessionState(name="s1", token="t", url="u", endpoint="e"))
+    assert store.get("s1") is not None
+
+
 def test_make_private_posix_applies_chmod(mocker):
     """On POSIX, make_private applies owner-only permissions."""
     mocker.patch("colab_cli.state.os.name", "posix")
@@ -448,15 +455,11 @@ def test_make_private_posix_applies_chmod(mocker):
 def test_private_opener_windows(mocker):
     """private_opener must open a file descriptor on Windows."""
     mocker.patch("colab_cli.state.os.name", "nt")
-    mocker.patch("colab_cli.state.os.open", side_effect=os.open)
+    mock_open = mocker.patch("colab_cli.state.os.open", return_value=42)
 
-    import tempfile
+    fd = private_opener("C:\\temp\\state.json", os.O_RDWR)
 
-    fd, path = tempfile.mkstemp()
-    os.close(fd)
-    try:
-        result_fd = private_opener(path, os.O_RDWR)
-        assert result_fd != -1
-        os.close(result_fd)
-    finally:
-        os.unlink(path)
+    assert fd == 42
+    mock_open.assert_called_once_with(
+        "C:\\temp\\state.json", os.O_RDWR, 0o600
+    )

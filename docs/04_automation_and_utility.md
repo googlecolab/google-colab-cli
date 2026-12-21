@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-21: Live Windows validation showed that `colab update --install` cannot replace a running `colab.exe` on Windows: uv-tool and pip both hit locked-executable/rollback failures. The `--install` flag is now explicitly unsupported on Windows; update banners show only manual `pip` or `uv tool` commands, and relative state paths are accepted by store construction.
 2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
@@ -252,7 +253,8 @@ How each provider supplies the scopes:
     -   If a new stable version is found, a non-intrusive banner is printed with a
         `Run 'pip install --upgrade google-colab-cli' to update.` (or `uv tool
         install -U`) hint, plus `You can run 'colab update --install' to upgrade
-        in place.` on Linux and macOS. Cached banners between fetches use the
+        in place.` on Linux and macOS. Windows users receive only the manual
+        `pip` or `uv tool` command. Cached banners between fetches use the
         generic `Run 'colab update' to update.` hint.
     -   Any matching standalone notices are printed via `announce_notices` as
         `[colab] Notice: <message>`, **even when the CLI is already on the
@@ -266,8 +268,11 @@ How each provider supplies the scopes:
       `uv tool install`), it runs `uv tool install -U google-colab-cli`.
     - Otherwise, runs `pip install -U google-colab-cli` using `sys.executable`
       to ensure the upgrade lands in the same interpreter.
-    On other platforms, the command exits non-zero with an explanatory
-    message. When the cached `latest_version` is already at or below the
+    On Windows, the command exits non-zero with an explanatory message. Live
+    Windows validation confirmed that neither `pip` nor `uv tool` can replace a
+    running `colab.exe`; `uv tool` also left a tool venv broken after a failed
+    replacement. Windows users use the manual command printed by the banner.
+    When the cached `latest_version` is already at or below the
     current install, the flag is a silent no-op so it is safe to wire into
     automation. If the upgrade command exits non-zero, `colab update --install`
     propagates the same exit code.

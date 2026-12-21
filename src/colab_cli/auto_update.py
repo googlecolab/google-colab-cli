@@ -24,6 +24,7 @@ command (`commands/utility.py`) delegates to `check_for_updates`.
 
 import json
 import logging
+import os
 import re
 import subprocess
 import sys
@@ -56,8 +57,14 @@ logger = logging.getLogger(__name__)
 
 
 def is_self_install_supported() -> bool:
-    """Return True if self-install (--install) is supported on the current platform."""
-    return True
+    """Return True if self-install (--install) is supported on the current platform.
+
+    Windows is excluded: a running colab.exe locks its own image, so both
+    pip and uv fail to replace it in place (uv additionally leaves the tool
+    venv broken). Verified against live pip and uv-tool installs on Windows;
+    users upgrade manually with the command shown in the banner instead.
+    """
+    return sys.platform != "win32"
 
 
 def get_app_version() -> str:
@@ -272,7 +279,11 @@ def announce_notices(
 
 def _is_uv_tool_install() -> bool:
     """Return True if sys.executable is inside a uv tools directory."""
-    return "/uv/tools/" in (sys.executable or "").replace("\\", "/").lower()
+    exe = (sys.executable or "").replace("\\", "/").lower()
+    tool_dir = os.environ.get("UV_TOOL_DIR", "").replace("\\", "/").lower().rstrip("/")
+    if tool_dir and exe.startswith(tool_dir + "/"):
+        return True
+    return "/uv/tools/" in exe
 
 
 def _get_install_command() -> str:
@@ -392,6 +403,10 @@ def self_install() -> None:
         cmd = [sys.executable, "-m", "pip", "install", "-U", PYPI_PACKAGE_NAME]
 
     typer.echo(f"[colab] Running: {' '.join(cmd)}")
-    result = subprocess.run(cmd)
+    try:
+        result = subprocess.run(cmd)
+    except OSError as e:
+        typer.echo(f"[colab] Failed to run '{cmd[0]}': {e}", err=True)
+        raise typer.Exit(code=1) from e
     if result.returncode != 0:
         raise typer.Exit(code=result.returncode)

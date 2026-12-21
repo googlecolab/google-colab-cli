@@ -169,9 +169,9 @@ Use `colab run` to run a local script on dedicated hardware without manual sessi
 colab run --gpu T4 train.py
 ```
 
-### Shebang Execution Support
+### Shebang Execution Support (Linux/macOS)
 
-To execute a local file directly on a remote accelerator, place the `colab run` interpreter in the shebang line:
+To execute a local file directly on a remote accelerator on Linux or macOS, place the `colab run` interpreter in the shebang line:
 
 ```python
 #!/usr/bin/env -S colab run --gpu L4 --keep

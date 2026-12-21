@@ -2,10 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [test/windows-ci, feat/windows-support]
+    branches: [main, test/windows-ci, feat/windows-support]
   pull_request:
     branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -16,10 +19,11 @@ jobs:
       matrix:
         os: [windows-latest, ubuntu-latest, macos-latest]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
-      - uses: astral-sh/setup-uv@v4
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
         with:
           python-version: "3.12"
           enable-cache: true
@@ -29,3 +33,6 @@ jobs:
         run: uv build
       - name: Test Windows-support changes
         run: uv run pytest tests/test_state.py tests/test_update.py tests/test_windows_ssh.py -q
+      - name: Test full suite on Windows
+        if: runner.os == 'Windows'
+        run: uv run pytest tests/ -q
