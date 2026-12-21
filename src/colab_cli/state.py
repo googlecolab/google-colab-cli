@@ -15,6 +15,7 @@
 import contextlib
 import json
 import os
+import stat
 from datetime import datetime
 from typing import Dict, Optional, Tuple, Iterator, IO
 
@@ -73,13 +74,16 @@ def private_opener(path: str, flags: int) -> int:
 
 
 def make_private(path: str) -> None:
-    """Restricts an existing file to owner-only access, ignoring errors.
+    """Restrict an existing file to owner-only access, ignoring errors.
 
-    On Windows this is a no-op: ``os.chmod(0o600)`` is a no-op there
-    (Windows ignores owner-only permission bits), so attempting it would only
-    pretend the file is private.
+    On POSIX this applies owner-only permission bits (0o600). On Windows,
+    POSIX permission bits are not enforced, so this instead clears the
+    read-only attribute so the state file stays writable; it does not set
+    owner-only ACLs.
     """
     if os.name == "nt":
+        with contextlib.suppress(OSError):
+            os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
         return
     with contextlib.suppress(OSError):
         os.chmod(path, _OWNER_ONLY_MODE)

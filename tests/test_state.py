@@ -15,6 +15,7 @@
 import multiprocessing
 import os
 import pytest
+import stat
 import tempfile
 import threading
 from datetime import datetime, timezone
@@ -377,10 +378,9 @@ def test_state_store_multiprocess_concurrency(temp_config):
     assert len(StateStore(temp_config).list()) == 80
 
 
-def test_make_private_windows_noop(mocker):
-    """On Windows, POSIX owner-only permissions cannot be enforced via os.chmod
-    (Windows only supports the read-only attribute), so make_private must skip
-    it rather than silently applying meaningless bits."""
+def test_make_private_windows_clears_readonly(mocker):
+    """On Windows, make_private clears the read-only attribute so state files
+    stay writable; it does not enforce owner-only ACLs via os.chmod."""
     mocker.patch("colab_cli.state.os.name", "nt")
     chmod = mocker.patch("colab_cli.state.os.chmod")
 
@@ -390,8 +390,42 @@ def test_make_private_windows_noop(mocker):
     os.close(fd)
     try:
         make_private(path)
-        chmod.assert_not_called()
+        chmod.assert_called_once()
     finally:
+        os.unlink(path)
+
+
+def test_state_store_writes_to_readonly_file_windows():
+    """A read-only StateStore file must stay writable after construction."""
+    if os.name != "nt":
+        pytest.skip("Windows-only read-only attribute handling")
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        os.chmod(path, stat.S_IREAD)
+        store = StateStore(path)
+        store.add(SessionState(name="s1", token="t", url="u", endpoint="e"))
+        assert store.get("s1") is not None
+    finally:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        os.unlink(path)
+
+
+def test_settings_store_writes_to_readonly_file_windows():
+    """A read-only SettingsStore file must stay writable after construction."""
+    if os.name != "nt":
+        pytest.skip("Windows-only read-only attribute handling")
+
+    fd, path = tempfile.mkstemp()
+    os.close(fd)
+    try:
+        os.chmod(path, stat.S_IREAD)
+        store = SettingsStore(path)
+        store.save(Settings())
+        assert SettingsStore(path).load() == Settings()
+    finally:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
         os.unlink(path)
 
 
