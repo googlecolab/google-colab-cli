@@ -47,6 +47,7 @@ import signal
 import subprocess
 import sys
 import threading
+import time
 from typing import Callable, Optional
 from urllib.parse import urlparse
 import uuid
@@ -70,6 +71,9 @@ _DEFAULT_SSH_MODE = "proxy"
 _CMD_SSH_MODE = "cmd"
 _SSH_MODES = ("interactive", _DEFAULT_SSH_MODE, _CMD_SSH_MODE)
 _MAX_SSH_SESSIONS = 5
+_BUSY_INITIAL_BACKOFF_SECONDS = 0.5
+_BUSY_MAX_BACKOFF_SECONDS = 2.0
+_FORCE_BUSY_GRACE_SECONDS = 6.0
 
 
 def _pubkey_from_identity(identity: str) -> str:
@@ -358,12 +362,17 @@ def _explain_handshake_failure(status: Optional[int], body: bytes) -> str:
     return message
 
 
-def _connect_websocket(url: str, pubkey: str) -> websocket.WebSocket:
+def _connect_websocket(
+    url: str, pubkey: str, *, wait_busy: float = 0.0
+) -> websocket.WebSocket:
     """Opens the WebSocket, mapping handshake failures to messages.
 
     Args:
       url: The ``wss://.../colab/ssh`` URL to connect to.
       pubkey: Public key to send in the ``X-Colab-Ssh-Pubkey`` header.
+      wait_busy: Seconds to keep retrying on HTTP 429 (already-active SSH
+        session / session limit reached) before giving up. ``0`` fails
+        immediately.
 
     Returns:
       A connected ``websocket.WebSocket``.
@@ -372,35 +381,50 @@ def _connect_websocket(url: str, pubkey: str) -> websocket.WebSocket:
       typer.Exit: On any handshake or connection failure (exit code 1), after
         printing an actionable message.
     """
-    ws = websocket.WebSocket()
     agent = COLAB_CLIENT_AGENT_HEADER
     header = [f"{_PUBKEY_HEADER}: {pubkey}", f"{agent['key']}: {agent['value']}"]
-    try:
-        # The runtime rejects an upgrade that carries an Origin header with 403,
-        # treating it as a cross-origin browser request. A CLI is not a browser,
-        # so the header must not be sent at all.
-        ws.connect(url, header=header, suppress_origin=True)
-        return ws
-    except websocket.WebSocketBadStatusException as e:
-        status = getattr(e, "status_code", None)
-        body = getattr(e, "resp_body", b"") or b""
-        if isinstance(body, str):
-            body = body.encode("utf-8", errors="replace")
-        msg = _explain_handshake_failure(status, body)
-        typer.echo(f"[colab] {msg}", err=True)
-        raise typer.Exit(code=1)
-    except (
-        websocket.WebSocketAddressException,
-        websocket.WebSocketTimeoutException,
-        ConnectionRefusedError,
-        OSError,
-    ) as e:
-        typer.echo(
-            f"[colab] WebSocket connection failed: {e}. Check your network "
-            "and that the runtime is healthy (`colab status`).",
-            err=True,
-        )
-        raise typer.Exit(code=1)
+    deadline = time.monotonic() + wait_busy if wait_busy > 0 else 0.0
+    delay = _BUSY_INITIAL_BACKOFF_SECONDS
+    while True:
+        ws = websocket.WebSocket()
+        try:
+            # The runtime rejects an upgrade that carries an Origin header with
+            # 403, treating it as a cross-origin browser request. A CLI is not
+            # a browser, so the header must not be sent at all.
+            ws.connect(url, header=header, suppress_origin=True)
+            return ws
+        except websocket.WebSocketBadStatusException as e:
+            status = getattr(e, "status_code", None)
+            if status == 429 and wait_busy > 0:
+                remaining = deadline - time.monotonic()
+                if remaining > 0:
+                    sleep_for = min(delay, remaining)
+                    typer.echo(
+                        f"[colab] SSH slot busy (HTTP 429); retrying in "
+                        f"{sleep_for:.1f}s...",
+                        err=True,
+                    )
+                    time.sleep(sleep_for)
+                    delay = min(delay * 2.0, _BUSY_MAX_BACKOFF_SECONDS)
+                    continue
+            body = getattr(e, "resp_body", b"") or b""
+            if isinstance(body, str):
+                body = body.encode("utf-8", errors="replace")
+            msg = _explain_handshake_failure(status, body)
+            typer.echo(f"[colab] {msg}", err=True)
+            raise typer.Exit(code=1)
+        except (
+            websocket.WebSocketAddressException,
+            websocket.WebSocketTimeoutException,
+            ConnectionRefusedError,
+            OSError,
+        ) as e:
+            typer.echo(
+                f"[colab] WebSocket connection failed: {e}. Check your network "
+                "and that the runtime is healthy (`colab status`).",
+                err=True,
+            )
+            raise typer.Exit(code=1)
 
 
 def _close_quietly(ws: websocket.WebSocket) -> None:
@@ -474,7 +498,13 @@ def _bridge_proxy_mode(ws: websocket.WebSocket) -> int:
     return 0
 
 
-def _proxy_command(session: SessionState, identity: Optional[str], mode: str) -> str:
+def _proxy_command(
+    session: SessionState,
+    identity: Optional[str],
+    mode: str,
+    *,
+    wait_busy: float = 0.0,
+) -> str:
     """Builds the OpenSSH ProxyCommand that bridges this session's WebSocket.
 
     Re-invoked by the interactive shell in ``--proxy-mode``. The session
@@ -500,6 +530,8 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
     argv += ["ssh", "--proxy-mode", "-s", session.name]
     if identity:
         argv += ["--identity", path_arg(identity)]
+    if wait_busy > 0:
+        argv += ["--wait-busy", f"{wait_busy:g}"]
     argv += ["--colab-internal-mode", mode]
     if win:
         return subprocess.list2cmdline(argv)
@@ -554,7 +586,12 @@ def _ssh_base_args(proxy_command: str, identity: Optional[str]) -> list[str]:
     return args
 
 
-def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
+def _run_interactive_ssh(
+    session: SessionState,
+    identity: Optional[str],
+    *,
+    wait_busy: float = 0.0,
+) -> int:
     """Spawns an interactive ``ssh`` that uses this CLI as its ProxyCommand.
 
     The subprocess connects to the abstract host ``colab-runtime``; its
@@ -569,12 +606,14 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
     Args:
       session: The session to connect to.
       identity: Optional private key path forwarded to ``ssh``.
+      wait_busy: Seconds to retry HTTP 429 in the ProxyCommand bridge.
 
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
     ssh_args = _ssh_base_args(
-        _proxy_command(session, identity, "interactive"), identity
+        _proxy_command(session, identity, "interactive", wait_busy=wait_busy),
+        identity,
     )
     ssh_args.append("-t")
     ssh_args.append(_SSH_HOST)
@@ -585,7 +624,11 @@ def _run_interactive_ssh(session: SessionState, identity: Optional[str]) -> int:
 
 
 def _run_remote_command(
-    session: SessionState, identity: Optional[str], cmd: list[str]
+    session: SessionState,
+    identity: Optional[str],
+    cmd: list[str],
+    *,
+    wait_busy: float = 0.0,
 ) -> int:
     """Runs CMD in ``/content`` over ``ssh`` and returns ssh's exit code.
 
@@ -596,11 +639,12 @@ def _run_remote_command(
       session: The session to connect to.
       identity: Optional private key path forwarded to ``ssh``.
       cmd: The command and its arguments.
+      wait_busy: Seconds to retry HTTP 429 in the ProxyCommand bridge.
 
     Returns:
       The exit code of the ``ssh`` subprocess.
     """
-    proxy = _proxy_command(session, identity, _CMD_SSH_MODE)
+    proxy = _proxy_command(session, identity, _CMD_SSH_MODE, wait_busy=wait_busy)
     ssh_args = _ssh_base_args(proxy, identity)
     tty = execution.is_stdin_tty() and execution.is_stdout_tty()
     ssh_args.append("-t" if tty else "-T")
@@ -707,7 +751,12 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
 
 
 def _run_proxy_bridge(
-    s: SessionState, identity: Optional[str], rm: bool, mode: str = _DEFAULT_SSH_MODE
+    s: SessionState,
+    identity: Optional[str],
+    rm: bool,
+    mode: str = _DEFAULT_SSH_MODE,
+    *,
+    wait_busy: float = 0.0,
 ) -> int:
     """Runs the ``--proxy-mode`` WebSocket-stdio bridge, honoring ``--rm``.
 
@@ -717,6 +766,7 @@ def _run_proxy_bridge(
       rm: If True, stop the session when the bridge closes or a terminating
         signal arrives.
       mode: The ssh mode to tag the WebSocket with.
+      wait_busy: Seconds to retry HTTP 429 on WebSocket handshake.
 
     Returns:
       The bridge exit code.
@@ -736,7 +786,12 @@ def _run_proxy_bridge(
         _install_rm_signal_handlers(_do_rm)
 
     pubkey = _resolve_pubkey(identity)
-    ws = _connect_websocket(_build_ws_url(s, mode), pubkey)
+    ws_url = _build_ws_url(s, mode)
+    ws = (
+        _connect_websocket(ws_url, pubkey, wait_busy=wait_busy)
+        if wait_busy > 0
+        else _connect_websocket(ws_url, pubkey)
+    )
     try:
         return _bridge_proxy_mode(ws)
     finally:
@@ -744,7 +799,12 @@ def _run_proxy_bridge(
 
 
 def _run_interactive_shell(
-    s: SessionState, identity: Optional[str], created: bool, rm: bool
+    s: SessionState,
+    identity: Optional[str],
+    created: bool,
+    rm: bool,
+    *,
+    wait_busy: float = 0.0,
 ) -> int:
     """Runs the interactive ssh shell, honoring ``--rm`` on exit.
 
@@ -753,6 +813,7 @@ def _run_interactive_shell(
       identity: Optional private key path forwarded to ssh.
       created: Whether this command auto-created the runtime.
       rm: If True, stop an auto-created runtime on exit.
+      wait_busy: Seconds to retry HTTP 429 in the ProxyCommand bridge.
 
     Returns:
       The exit code of the ssh subprocess.
@@ -764,6 +825,8 @@ def _run_interactive_shell(
             err=True,
         )
     try:
+        if wait_busy > 0:
+            return _run_interactive_ssh(s, identity, wait_busy=wait_busy)
         return _run_interactive_ssh(s, identity)
     finally:
         if created and rm:
@@ -852,6 +915,18 @@ def ssh(
             ),
         ),
     ] = False,
+    wait_busy: Annotated[
+        float,
+        typer.Option(
+            "--wait-busy",
+            min=0.0,
+            help=(
+                "Seconds to retry if the runtime returns HTTP 429 "
+                "(already-active SSH session / session limit). Defaults to 0 "
+                "(fail immediately), or 6s automatically when --force is used."
+            ),
+        ),
+    ] = 0.0,
     ssh_mode: Annotated[
         str, typer.Option("--colab-internal-mode", hidden=True)
     ] = _DEFAULT_SSH_MODE,
@@ -876,6 +951,10 @@ def ssh(
     if proxy_mode and cmd:
         typer.echo("[colab] --proxy-mode takes no command.", err=True)
         raise typer.Exit(code=2)
+    effective_wait = (
+        max(wait_busy, _FORCE_BUSY_GRACE_SECONDS) if force else wait_busy
+    )
+    wait_kw = {"wait_busy": effective_wait} if effective_wait > 0 else {}
     if cmd:
         with contextlib.redirect_stdout(sys.stderr):
             s = _resolve_session(session)
@@ -884,23 +963,29 @@ def ssh(
         _warn_accelerator_ignored(gpu, tpu, False, high_mem=high_mem)
         if rm:
             typer.echo("[colab] --rm ignored with -- CMD.", err=True)
-        raise typer.Exit(code=_run_remote_command(s, identity, cmd))
+        raise typer.Exit(code=_run_remote_command(s, identity, cmd, **wait_kw))
     if proxy_mode and ssh_mode == _CMD_SSH_MODE:
         with contextlib.redirect_stdout(sys.stderr):
             s = _resolve_session(session)
-        raise typer.Exit(code=_run_proxy_bridge(s, identity, rm, ssh_mode))
+        raise typer.Exit(
+            code=_run_proxy_bridge(s, identity, rm, ssh_mode, **wait_kw)
+        )
     if proxy_mode:
         s, created = _select_proxy_session(session, gpu, tpu, high_mem=high_mem)
         if force:
             _killStaleSshd(s)
         _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
-        raise typer.Exit(code=_run_proxy_bridge(s, identity, rm, ssh_mode))
+        raise typer.Exit(
+            code=_run_proxy_bridge(s, identity, rm, ssh_mode, **wait_kw)
+        )
 
     s, created = _select_interactive_session(session, gpu, tpu, high_mem=high_mem)
     if force:
         _killStaleSshd(s)
     _warn_accelerator_ignored(gpu, tpu, created, high_mem=high_mem)
-    raise typer.Exit(code=_run_interactive_shell(s, identity, created, rm))
+    raise typer.Exit(
+        code=_run_interactive_shell(s, identity, created, rm, **wait_kw)
+    )
 
 
 def register(app: typer.Typer):

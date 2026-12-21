@@ -712,3 +712,134 @@ def test_ssh_base_args_disables_control_multiplexing():
     pairs = list(zip(argv, argv[1:]))
     assert ("-o", "ControlMaster=no") in pairs
     assert ("-o", "ControlPath=none") in pairs
+
+
+# --- --wait-busy (HTTP 429 retry/backoff) ------------------------------------
+
+
+def _http_status_err(status: int, body: bytes = b'{"error":"already-active-session"}'):
+    return websocket.WebSocketBadStatusException(
+        f"Handshake status {status}",
+        status_code=status,
+        resp_headers={},
+        resp_body=body,
+    )
+
+
+def test_connect_websocket_default_does_not_retry_429(mocker, capsys):
+    connect = mocker.patch.object(
+        websocket.WebSocket, "connect", side_effect=_http_status_err(429)
+    )
+    sleep = mocker.patch.object(ssh_module.time, "sleep")
+    with pytest.raises(typer.Exit) as exc_info:
+        ssh_module._connect_websocket("wss://host/colab/ssh?x=1", "pk")
+    assert exc_info.value.exit_code == 1
+    assert connect.call_count == 1
+    sleep.assert_not_called()
+    assert "Already-active SSH" in capsys.readouterr().err
+
+
+def test_connect_websocket_wait_busy_retries_transient_429(mocker, capsys):
+    connect = mocker.patch.object(
+        websocket.WebSocket,
+        "connect",
+        side_effect=[_http_status_err(429), _http_status_err(429), None],
+    )
+    now = [100.0]
+
+    def fake_monotonic():
+        return now[0]
+
+    def fake_sleep(secs):
+        now[0] += secs
+
+    mocker.patch.object(ssh_module.time, "monotonic", side_effect=fake_monotonic)
+    sleep = mocker.patch.object(ssh_module.time, "sleep", side_effect=fake_sleep)
+
+    ws = ssh_module._connect_websocket(
+        "wss://host/colab/ssh?x=1", "pk", wait_busy=5.0
+    )
+    assert isinstance(ws, websocket.WebSocket)
+    assert connect.call_count == 3
+    assert [call.args[0] for call in sleep.call_args_list] == [0.5, 1.0]
+    assert "SSH slot busy (HTTP 429); retrying" in capsys.readouterr().err
+
+
+def test_connect_websocket_wait_busy_exhausts_deadline_on_persistent_429(
+    mocker, capsys
+):
+    connect = mocker.patch.object(
+        websocket.WebSocket, "connect", side_effect=_http_status_err(429)
+    )
+    now = [10.0]
+
+    def fake_monotonic():
+        return now[0]
+
+    def fake_sleep(secs):
+        now[0] += secs
+
+    mocker.patch.object(ssh_module.time, "monotonic", side_effect=fake_monotonic)
+    sleep = mocker.patch.object(ssh_module.time, "sleep", side_effect=fake_sleep)
+
+    with pytest.raises(typer.Exit) as exc_info:
+        ssh_module._connect_websocket(
+            "wss://host/colab/ssh?x=1", "pk", wait_busy=1.0
+        )
+    assert exc_info.value.exit_code == 1
+    assert connect.call_count == 3
+    assert [call.args[0] for call in sleep.call_args_list] == [0.5, 0.5]
+    assert "Already-active SSH" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("status", [401, 403, 404, 502])
+def test_connect_websocket_wait_busy_never_retries_non_429(
+    mocker, status
+):
+    connect = mocker.patch.object(
+        websocket.WebSocket, "connect", side_effect=_http_status_err(status, b"")
+    )
+    sleep = mocker.patch.object(ssh_module.time, "sleep")
+
+    with pytest.raises(typer.Exit) as exc_info:
+        ssh_module._connect_websocket(
+            "wss://host/colab/ssh?x=1", "pk", wait_busy=10.0
+        )
+    assert exc_info.value.exit_code == 1
+    assert connect.call_count == 1
+    sleep.assert_not_called()
+
+
+def test_proxy_command_forwards_wait_busy_only_when_positive(mock_common_state):
+    mock_common_state.auth_provider = AuthProvider.OAUTH2
+    mock_common_state.config_path = None
+    sess = _make_session("s1")
+
+    default_cmd = shlex.split(ssh_module._proxy_command(sess, None, "cmd"))
+    assert "--wait-busy" not in default_cmd
+
+    busy_cmd = shlex.split(
+        ssh_module._proxy_command(sess, None, "cmd", wait_busy=10.0)
+    )
+    idx = busy_cmd.index("--wait-busy")
+    assert busy_cmd[idx + 1] == "10"
+
+
+def test_force_enables_grace_wait_busy_by_default(mock_common_state, mocker):
+    sess = _make_session()
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_common_state.store.get.return_value = sess
+    mock_common_state.store.list.return_value = [sess]
+
+    mocker.patch.object(ssh_module, "_killStaleSshd")
+    run_bridge = mocker.patch.object(ssh_module, "_run_proxy_bridge", return_value=0)
+
+    res = runner.invoke(app, ["ssh", "-s", "s1", "--proxy-mode", "--force"])
+    assert res.exit_code == 0
+    assert run_bridge.call_args.kwargs["wait_busy"] == ssh_module._FORCE_BUSY_GRACE_SECONDS
+
+    res2 = runner.invoke(
+        app, ["ssh", "-s", "s1", "--proxy-mode", "--force", "--wait-busy", "15"]
+    )
+    assert res2.exit_code == 0
+    assert run_bridge.call_args.kwargs["wait_busy"] == 15.0
