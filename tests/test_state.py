@@ -422,8 +422,8 @@ def test_settings_store_writes_to_readonly_file_windows():
     try:
         os.chmod(path, stat.S_IREAD)
         store = SettingsStore(path)
-        store.save(Settings())
-        assert SettingsStore(path).load() == Settings()
+        store.save(Settings(enable_update_check=False))
+        assert SettingsStore(path).load() == Settings(enable_update_check=False)
     finally:
         os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
         os.unlink(path)
