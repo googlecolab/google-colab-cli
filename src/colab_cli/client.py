@@ -16,6 +16,7 @@ import abc
 import json
 import logging
 import os
+import random
 import time
 import uuid
 from dataclasses import dataclass
@@ -219,6 +220,10 @@ class Assignment(BaseModel):
 
 XSSI_PREFIX = ")]}'\n"
 TUN_ENDPOINT = "/tun/m"
+ASSIGN_POST_TIMEOUT_SECONDS = 120.0
+DEFAULT_ASSIGN_RETRIES = 7
+DEFAULT_ASSIGN_RETRY_BACKOFF = 10.0
+DEFAULT_ASSIGN_RETRY_MAX_BACKOFF = 60.0
 
 
 class ColabRequestError(Exception):
@@ -431,6 +436,58 @@ class Client:
             url, method="POST", headers=headers, schema=BaseModel
         )
 
+    def _find_matching_assignment(
+        self,
+        variant: Optional[Variant] = None,
+        accelerator: Optional[Accelerator] = None,
+    ) -> Optional[Assignment]:
+        """Return an active runtime matching the requested accelerator, if any."""
+        try:
+            active = self.list_assignments()
+        except Exception as err:
+            self.logger.debug("Orphan-VM check failed: %s", err)
+            return None
+
+        target_acc = accelerator or Accelerator.NONE
+        variant_map = {
+            Variant.DEFAULT: AssignmentVariant.DEFAULT,
+            Variant.GPU: AssignmentVariant.GPU,
+            Variant.TPU: AssignmentVariant.TPU,
+        }
+        target_variant = variant_map.get(variant) if variant is not None else None
+        for existing in active:
+            if existing.accelerator != target_acc:
+                continue
+            if target_variant is not None and existing.variant != target_variant:
+                continue
+            self.logger.warning(
+                "Found active %s runtime (%s) after failed assign; attaching instead of retrying.",
+                existing.accelerator.value,
+                existing.endpoint,
+            )
+            return Assignment(
+                endpoint=existing.endpoint,
+                runtimeProxyInfo=existing.runtime_proxy_info,
+            )
+        return None
+
+    def _sanitize_assign_shape(
+        self,
+        accelerator: Optional[Accelerator],
+        shape: Optional[Shape],
+    ) -> Optional[Shape]:
+        if (
+            shape == Shape.HIGH_RAM
+            and accelerator is not None
+            and accelerator not in HIGH_MEM_MACHINES
+        ):
+            self.logger.warning(
+                "Stripping shape=hm for single-shape accelerator %s",
+                accelerator.value,
+            )
+            return Shape.STANDARD
+        return shape
+
     def assign(
         self,
         notebook_hash: uuid.UUID,
@@ -438,12 +495,30 @@ class Client:
         accelerator: Optional[Accelerator] = None,
         shape: Optional[Shape] = None,
     ) -> Union[PostAssignmentResponse, Assignment]:
+        shape = self._sanitize_assign_shape(accelerator, shape)
+
         assignment = self._get_assignment(notebook_hash, variant, accelerator, shape)
         if isinstance(assignment, Assignment):
             return assignment
 
-        retries = max(0, int(os.getenv("COLAB_CLI_ASSIGN_RETRIES", "3")))
-        backoff = max(0.0, float(os.getenv("COLAB_CLI_RETRY_BACKOFF", "10")))
+        retries = max(
+            0, int(os.getenv("COLAB_CLI_ASSIGN_RETRIES", str(DEFAULT_ASSIGN_RETRIES)))
+        )
+        backoff = max(
+            0.0,
+            float(
+                os.getenv("COLAB_CLI_RETRY_BACKOFF", str(DEFAULT_ASSIGN_RETRY_BACKOFF))
+            ),
+        )
+        max_backoff = max(
+            backoff,
+            float(
+                os.getenv(
+                    "COLAB_CLI_RETRY_MAX_BACKOFF",
+                    str(DEFAULT_ASSIGN_RETRY_MAX_BACKOFF),
+                )
+            ),
+        )
         for attempt in range(retries + 1):
             try:
                 res = self._post_assignment(
@@ -459,11 +534,24 @@ class Client:
                 retryable = isinstance(
                     e, requests.exceptions.ReadTimeout
                 ) or status in (502, 503, 504)
-                if not retryable or attempt >= retries:
+                if not retryable:
                     raise
-                delay = backoff * (2**attempt)
+                recovered = self._find_matching_assignment(variant, accelerator)
+                if recovered is not None:
+                    return recovered
+                if attempt >= retries:
+                    raise
+                base_delay = min(backoff * (2**attempt), max_backoff)
+                delay = base_delay * random.uniform(0.7, 1.0)
+                error_desc = (
+                    f"HTTP {status}" if status is not None else type(e).__name__
+                )
                 self.logger.warning(
-                    "Assignment request failed; retrying in %.0fs", delay
+                    "Assignment request failed (attempt %d/%d, %s); retrying in %.1fs",
+                    attempt + 1,
+                    retries + 1,
+                    error_desc,
+                    delay,
                 )
                 time.sleep(delay)
                 # Reconcile an uncertain POST before submitting the same request again.
@@ -488,7 +576,7 @@ class Client:
             params["variant"] = variant.value
         if accelerator:
             params["accelerator"] = accelerator.value
-        if shape == Shape.HIGH_RAM:
+        if self._sanitize_assign_shape(accelerator, shape) == Shape.HIGH_RAM:
             params["shape"] = "hm"
 
         req = requests.Request("GET", url, params=params)
@@ -515,6 +603,14 @@ class Client:
     ) -> PostAssignmentResponse:
         url = self._build_assign_url(notebook_hash, variant, accelerator, shape)
         headers = {COLAB_XSRF_TOKEN_HEADER["key"]: xsrf_token}
+        timeout_override = os.getenv("COLAB_CLI_REQUEST_TIMEOUT")
+        timeout = (
+            float(timeout_override) if timeout_override else ASSIGN_POST_TIMEOUT_SECONDS
+        )
         return self._issue_request(
-            url, method="POST", headers=headers, schema=PostAssignmentResponse
+            url,
+            method="POST",
+            headers=headers,
+            schema=PostAssignmentResponse,
+            timeout=timeout,
         )

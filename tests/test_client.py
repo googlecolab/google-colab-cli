@@ -20,12 +20,15 @@ import pytest
 import requests
 
 from colab_cli.client import (
+    ASSIGN_POST_TIMEOUT_SECONDS,
     Accelerator,
     Assignment,
+    AssignmentVariant,
     Client,
     ColabRequestError,
     ConnectionInfo,
     GetAssignmentResponse,
+    ListedAssignment,
     Operation,
     PostAssignmentResponse,
     Prod,
@@ -88,6 +91,7 @@ def test_assign_recovers_before_another_post(client, mocker, monkeypatch, status
     get = mocker.patch.object(
         client, "_get_assignment", side_effect=[pending_assignment(), recovered]
     )
+    mocker.patch.object(client, "list_assignments", return_value=[])
     error = (
         requests.exceptions.ReadTimeout("allocation pending")
         if status is None
@@ -96,13 +100,14 @@ def test_assign_recovers_before_another_post(client, mocker, monkeypatch, status
         )
     )
     post = mocker.patch.object(client, "_post_assignment", side_effect=error)
+    mocker.patch("random.uniform", return_value=1.0)
     sleep = mocker.patch("time.sleep")
     notebook = uuid.uuid4()
     assert client.assign(notebook) is recovered
     assert get.call_count == 2
     assert all(call.args[0] == notebook for call in get.call_args_list)
     post.assert_called_once()
-    sleep.assert_called_once_with(10)
+    sleep.assert_called_once_with(10.0)
 
 
 def test_assign_refreshes_token_and_uses_bounded_backoff(client, mocker, monkeypatch):
@@ -113,11 +118,13 @@ def test_assign_refreshes_token_and_uses_bounded_backoff(client, mocker, monkeyp
         "_get_assignment",
         side_effect=[pending_assignment(str(i)) for i in range(4)],
     )
+    mocker.patch.object(client, "list_assignments", return_value=[])
     post = mocker.patch.object(
         client,
         "_post_assignment",
         side_effect=requests.exceptions.ReadTimeout("pending"),
     )
+    mocker.patch("random.uniform", return_value=1.0)
     sleep = mocker.patch("time.sleep")
     notebook = uuid.uuid4()
     with pytest.raises(requests.exceptions.ReadTimeout):
@@ -125,7 +132,237 @@ def test_assign_refreshes_token_and_uses_bounded_backoff(client, mocker, monkeyp
     assert [call.args[:2] for call in post.call_args_list] == [
         (notebook, str(i)) for i in range(4)
     ]
-    assert [call.args[0] for call in sleep.call_args_list] == [10, 20, 40]
+    assert [call.args[0] for call in sleep.call_args_list] == [10.0, 20.0, 40.0]
+
+
+def test_assign_retries_503_until_success_and_logs(client, mocker, monkeypatch, caplog):
+    monkeypatch.delenv("COLAB_CLI_ASSIGN_RETRIES", raising=False)
+    monkeypatch.delenv("COLAB_CLI_RETRY_BACKOFF", raising=False)
+    mocker.patch.object(
+        client,
+        "_get_assignment",
+        side_effect=[pending_assignment(f"t{i}") for i in range(3)],
+    )
+    mocker.patch.object(client, "list_assignments", return_value=[])
+    err_503 = ColabRequestError(
+        "Service Unavailable", request=None, response=MagicMock(status_code=503)
+    )
+    success = PostAssignmentResponse(
+        accelerator="L4",
+        endpoint="l4-endpoint",
+        variant=1,
+        runtimeProxyInfo={
+            "token": "proxy",
+            "tokenExpiresInSeconds": 3600,
+            "url": "http://backend",
+        },
+    )
+    post = mocker.patch.object(
+        client, "_post_assignment", side_effect=[err_503, err_503, success]
+    )
+    mocker.patch("random.uniform", return_value=0.8)
+    sleep = mocker.patch("time.sleep")
+
+    with caplog.at_level("WARNING"):
+        res = client.assign(
+            uuid.uuid4(), variant=Variant.GPU, accelerator=Accelerator.L4
+        )
+
+    assert res is success
+    assert post.call_count == 3
+    assert [call.args[0] for call in sleep.call_args_list] == [8.0, 16.0]
+    assert "attempt 1/8" in caplog.text
+    assert "HTTP 503" in caplog.text
+    assert "8.0s" in caplog.text
+    assert "attempt 2/8" in caplog.text
+    assert "16.0s" in caplog.text
+
+
+def test_assign_default_retry_count_and_cap(client, mocker, monkeypatch):
+    monkeypatch.delenv("COLAB_CLI_ASSIGN_RETRIES", raising=False)
+    monkeypatch.delenv("COLAB_CLI_RETRY_BACKOFF", raising=False)
+    monkeypatch.delenv("COLAB_CLI_RETRY_MAX_BACKOFF", raising=False)
+    mocker.patch.object(
+        client,
+        "_get_assignment",
+        side_effect=[pending_assignment(str(i)) for i in range(8)],
+    )
+    mocker.patch.object(client, "list_assignments", return_value=[])
+    post = mocker.patch.object(
+        client,
+        "_post_assignment",
+        side_effect=ColabRequestError(
+            "Service Unavailable", request=None, response=MagicMock(status_code=503)
+        ),
+    )
+    mocker.patch("random.uniform", return_value=1.0)
+    sleep = mocker.patch("time.sleep")
+
+    with pytest.raises(ColabRequestError):
+        client.assign(uuid.uuid4(), variant=Variant.GPU, accelerator=Accelerator.L4)
+
+    assert post.call_count == 8
+    assert [call.args[0] for call in sleep.call_args_list] == [
+        10.0,
+        20.0,
+        40.0,
+        60.0,
+        60.0,
+        60.0,
+        60.0,
+    ]
+
+
+def test_assign_read_timeout_recovers_orphan_vm_without_second_post(
+    client, mocker, monkeypatch, caplog
+):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "3")
+    mocker.patch.object(client, "_get_assignment", return_value=pending_assignment())
+    post = mocker.patch.object(
+        client,
+        "_post_assignment",
+        side_effect=requests.exceptions.ReadTimeout("timed out after 120s"),
+    )
+    orphan = ListedAssignment(
+        accelerator=Accelerator.L4,
+        endpoint="orphan-l4-ep",
+        variant=AssignmentVariant.GPU,
+        machineShape=Shape.STANDARD,
+        runtimeProxyInfo={
+            "token": "orphan-token",
+            "tokenExpiresInSeconds": 3600,
+            "url": "http://orphan-backend",
+        },
+    )
+    other = ListedAssignment(
+        accelerator=Accelerator.T4,
+        endpoint="other-t4-ep",
+        variant=AssignmentVariant.GPU,
+        machineShape=Shape.STANDARD,
+        runtimeProxyInfo={
+            "token": "other-token",
+            "tokenExpiresInSeconds": 3600,
+            "url": "http://other-backend",
+        },
+    )
+    list_mock = mocker.patch.object(
+        client, "list_assignments", return_value=[other, orphan]
+    )
+    sleep = mocker.patch("time.sleep")
+
+    with caplog.at_level("WARNING"):
+        res = client.assign(
+            uuid.uuid4(), variant=Variant.GPU, accelerator=Accelerator.L4
+        )
+
+    assert isinstance(res, Assignment)
+    assert res.endpoint == "orphan-l4-ep"
+    assert res.runtime_proxy_info.token == "orphan-token"
+    post.assert_called_once()
+    list_mock.assert_called_once()
+    sleep.assert_not_called()
+    assert "orphan-l4-ep" in caplog.text
+
+
+def test_post_assignment_uses_120s_default_timeout(client, mock_session, monkeypatch):
+    monkeypatch.delenv("COLAB_CLI_REQUEST_TIMEOUT", raising=False)
+    get_resp = MagicMock()
+    get_resp.ok = True
+    get_resp.text = ")]}'\n" + json.dumps(
+        {"acc": "L4", "nbh": "some_nbh", "token": "xsrf_token", "variant": "GPU"}
+    )
+    post_resp = MagicMock()
+    post_resp.ok = True
+    post_resp.text = ")]}'\n" + json.dumps(
+        {
+            "accelerator": "L4",
+            "endpoint": "l4_ep",
+            "runtimeProxyInfo": {
+                "token": "proxy_token",
+                "tokenExpiresInSeconds": 3600,
+                "url": "http://backend",
+            },
+            "variant": 1,
+        }
+    )
+    mock_session.request.side_effect = [get_resp, post_resp]
+
+    client.assign(uuid.uuid4(), variant=Variant.GPU, accelerator=Accelerator.L4)
+
+    assert "timeout" not in mock_session.request.call_args_list[0].kwargs
+    assert (
+        mock_session.request.call_args_list[1].kwargs["timeout"]
+        == ASSIGN_POST_TIMEOUT_SECONDS
+    )
+    assert ASSIGN_POST_TIMEOUT_SECONDS == 120.0
+
+
+@pytest.mark.parametrize(
+    "accelerator", [Accelerator.L4, Accelerator.G4, Accelerator.H100]
+)
+def test_assign_strips_high_mem_for_single_shape_gpus(
+    client, mock_session, caplog, accelerator
+):
+    get_resp = MagicMock()
+    get_resp.ok = True
+    get_resp.text = ")]}'\n" + json.dumps(
+        {
+            "acc": accelerator.value,
+            "nbh": "some_nbh",
+            "token": "xsrf_token",
+            "variant": "GPU",
+        }
+    )
+    post_resp = MagicMock()
+    post_resp.ok = True
+    post_resp.text = ")]}'\n" + json.dumps(
+        {
+            "accelerator": accelerator.value,
+            "endpoint": "new_ep",
+            "runtimeProxyInfo": {
+                "token": "proxy_token",
+                "tokenExpiresInSeconds": 3600,
+                "url": "http://backend",
+            },
+            "variant": 1,
+        }
+    )
+    mock_session.request.side_effect = [get_resp, post_resp]
+
+    with caplog.at_level("WARNING"):
+        client.assign(
+            uuid.uuid4(),
+            variant=Variant.GPU,
+            accelerator=accelerator,
+            shape=Shape.HIGH_RAM,
+        )
+
+    get_url = mock_session.request.call_args_list[0].args[1]
+    post_url = mock_session.request.call_args_list[1].args[1]
+    assert "shape=hm" not in get_url
+    assert "shape=hm" not in post_url
+    assert (
+        f"Stripping shape=hm for single-shape accelerator {accelerator.value}"
+        in caplog.text
+    )
+
+
+@pytest.mark.parametrize(
+    "accelerator", [Accelerator.L4, Accelerator.G4, Accelerator.H100]
+)
+def test_build_assign_url_strips_high_mem_for_single_shape_gpus(
+    client, caplog, accelerator
+):
+    with caplog.at_level("WARNING"):
+        url = client._build_assign_url(
+            uuid.uuid4(),
+            variant=Variant.GPU,
+            accelerator=accelerator,
+            shape=Shape.HIGH_RAM,
+        )
+
+    assert "shape=hm" not in url
+    assert accelerator.value in caplog.text
 
 
 @pytest.mark.parametrize("status", [400, 401, 403])

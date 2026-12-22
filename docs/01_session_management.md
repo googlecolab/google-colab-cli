@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-22: Raised default `POST /tun/m/assign` timeout to `120s`, extended default `COLAB_CLI_ASSIGN_RETRIES` to `7` (8 attempts) with `60s`-capped jittered backoff and retry logging, added an orphan-VM guard via `list_assignments()` before retrying, and stripped `shape=hm` with a warning for single-shape accelerators inside `Client`.
 2026-12-06: Inverted `HIGH_MEM_ONLY_ACCELERATORS` into the `HIGH_MEM_MACHINES` allowlist (`NONE`, `T4`, `A100`) so any other accelerator defaults to omitting `shape=hm`.
 2026-12-06: Added `G4` and `H100` to `HIGH_MEM_ONLY_ACCELERATORS` so `--high-mem` resolves to `Shape.STANDARD` (omitting `shape=hm`) and prints the ignored notice instead of triggering HTTP 400 from `/tun/m/assign`.
 2026-12-04: Changed global `--public-api/--no-public-api` CLI option in `cli.py` to `Optional[bool] = None` so `settings.json`'s `use_public_api` takes effect whenever the flag and `COLAB_CLI_PUBLIC_API` are omitted (instead of being overridden to `False`).
@@ -79,17 +80,23 @@ billable allocation.
 ### HTTP Timeout and Allocation Recovery
 
 `COLAB_CLI_REQUEST_TIMEOUT` sets the HTTP request timeout in seconds. If unset,
-the session's existing default applies (AuthorizedSession defaults to 120 seconds).
-An explicit `timeout=` passed by a caller takes precedence. This does not change
-kernel execution timeouts, Colab runtime lifetime, or benchmark job timeouts.
+`POST /tun/m/assign` defaults to `120` seconds while `GET` and other endpoints keep
+the session's existing default. An explicit `timeout=` passed by a caller takes
+precedence. This does not change kernel execution timeouts, Colab runtime lifetime,
+or benchmark job timeouts.
 
 Allocation POSTs retry `ReadTimeout` and HTTP 502/503/504 at most
-`COLAB_CLI_ASSIGN_RETRIES` times (default 3; 0 disables retries). Between attempts,
-the client waits `COLAB_CLI_RETRY_BACKOFF * 2**attempt` seconds (default 10, 20, 40).
-It then queries the same notebook hash: an existing allocation is returned directly;
-otherwise the refreshed XSRF token is used for the next POST. HTTP 412 still raises
-`TooManyAssignmentsError`; other errors are not retried. Failed initial/recovery
-GETs and exhausted POST retries propagate from `Client.assign()` to the caller.
+`COLAB_CLI_ASSIGN_RETRIES` times (default 7, i.e. 8 total attempts; 0 disables
+retries). Before sleeping or re-issuing `POST /tun/m/assign`, the client checks
+`list_assignments()` for an active runtime matching the requested accelerator and
+attaches to it if already provisioned. Otherwise it waits
+`min(COLAB_CLI_RETRY_BACKOFF * 2**attempt, COLAB_CLI_RETRY_MAX_BACKOFF)` with
+jitter (defaults: 10s base, 60s cap) and logs the attempt, status/exception, and
+delay. It then queries the same notebook hash: an existing allocation is returned
+directly; otherwise the refreshed XSRF token is used for the next POST. HTTP 412
+still raises `TooManyAssignmentsError`; other errors are not retried. Failed
+initial/recovery GETs and exhausted POST retries propagate from `Client.assign()`
+to the caller.
 At the CLI layer (`assign_runtime`, shared by `colab new` and `colab run`),
 exhausted `502`/`503`/`504` responses and `ReadTimeout` errors are translated into
 actionable stderr diagnostics (including accepting Colab Terms of Service at
