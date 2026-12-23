@@ -28,6 +28,7 @@ import venv
 from keyring.errors import KeyringError
 import pytest
 
+from colab_cli import ssh_config
 from colab_cli.auth import KEYRING_SERVICE_NAME, KEYRING_USERNAME
 from colab_cli.commands import ssh
 
@@ -193,13 +194,52 @@ def test_windows_openssh_starts_proxy(tmp_path, windows_python, monkeypatch):
     ]
 
 
+@pytest.mark.skipif(
+    sys.platform != "win32" or not shutil.which("ssh"),
+    reason="requires Windows OpenSSH",
+)
+def test_identity_file_option_reads_back_on_windows():
+    """Verifies ``ssh -G`` parses the quoted ``IdentityFile`` with ``%%`` preserved."""
+    key = r"C:\SSH keys\k%r"
+    args = ssh._ssh_base_args("proxy", key)
+
+    resolved = subprocess.run(
+        [
+            "ssh",
+            "-G",
+            "-o",
+            "BatchMode=yes",
+            "-F",
+            ssh_config.ssh_null_device(),
+            *args[1:],
+            "h",
+        ],
+        env={
+            **{k: v for k, v in os.environ.items() if k != "SSH_ASKPASS"},
+            "SSH_ASKPASS_REQUIRE": "never",
+        },
+        stdin=subprocess.DEVNULL,
+        timeout=15,
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+
+    files = [
+        line.removeprefix("identityfile ").replace("/", "\\").lower()
+        for line in resolved
+        if line.startswith("identityfile ")
+    ]
+    assert files == [r"c:\ssh keys\k%%r"]
+
+
 def test_rm_handlers_without_sighup(mocker):
     supported = SimpleNamespace(SIGTERM=15, SIGINT=2, signal=mocker.Mock())
     mocker.patch.object(ssh, "signal", supported)
     cleanup = mocker.Mock()
     exit_process = mocker.patch.object(ssh.os, "_exit")
 
-    ssh._install_rm_signal_handlers(cleanup)
+    ssh._install_close_handlers(cleanup, sigint=True)
 
     handlers = {call.args[0]: call.args[1] for call in supported.signal.call_args_list}
     assert set(handlers) == {supported.SIGTERM, supported.SIGINT}
@@ -209,7 +249,7 @@ def test_rm_handlers_without_sighup(mocker):
 
 
 def test_ssh_uses_local_null_device(monkeypatch):
-    monkeypatch.setattr(ssh.shutil, "which", lambda _: None)
+    monkeypatch.setattr(ssh_config.shutil, "which", lambda _: None)
     args = ssh._ssh_base_args("proxy", None)
     assert f"UserKnownHostsFile={os.devnull}" in args
 
@@ -220,24 +260,29 @@ def test_msys_ssh_gets_posix_null_device(tmp_path, monkeypatch, dll):
     host key into `./nul`; it needs `/dev/null` instead."""
     (tmp_path / "ssh.exe").write_bytes(b"")
     (tmp_path / dll).write_bytes(b"")
-    monkeypatch.setattr(ssh.sys, "platform", "win32")
-    monkeypatch.setattr(ssh.shutil, "which", lambda _: str(tmp_path / "ssh.exe"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "devnull", "nul")
+    monkeypatch.setattr(
+        ssh_config.shutil, "which", {"ssh": str(tmp_path / "ssh.exe")}.get
+    )
     args = ssh._ssh_base_args("proxy", None)
     assert "UserKnownHostsFile=/dev/null" in args
 
 
 def test_native_windows_ssh_keeps_nul(tmp_path, monkeypatch):
     (tmp_path / "ssh.exe").write_bytes(b"")
-    monkeypatch.setattr(ssh.sys, "platform", "win32")
-    monkeypatch.setattr(ssh.os, "devnull", "nul")
-    monkeypatch.setattr(ssh.shutil, "which", lambda _: str(tmp_path / "ssh.exe"))
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(os, "devnull", "nul")
+    monkeypatch.setattr(
+        ssh_config.shutil, "which", {"ssh": str(tmp_path / "ssh.exe")}.get
+    )
     args = ssh._ssh_base_args("proxy", None)
     assert "UserKnownHostsFile=nul" in args
 
 
 def test_rm_handlers_register_available_signals(mocker):
     register = mocker.patch.object(ssh.signal, "signal")
-    ssh._install_rm_signal_handlers(mocker.Mock())
+    ssh._install_close_handlers(mocker.Mock(), sigint=True)
     expected = {
         getattr(signal, name)
         for name in ("SIGHUP", "SIGTERM", "SIGINT")

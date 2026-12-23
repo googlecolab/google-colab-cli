@@ -78,6 +78,7 @@ def test_ssh_cmd_forwards_argv_and_exit_code(mocker, argv, line, rc):
     if len(cmd) > 1:
         assert shlex.split(line) == cmd
     assert "-i" not in args[:-1]
+    assert not any(a.startswith("IdentityFile=") for a in args[:-1])
 
 
 @pytest.mark.parametrize(

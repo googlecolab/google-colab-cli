@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-23: The history log now sits in a `history/` directory beside the sessions file (default `~/.config/colab-cli/history`, created with mode 0700 when new; custom `--config` dirs tighten only files the CLI writes), and malformed, non-object, or invalid UTF-8 lines are skipped.
 2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
@@ -167,9 +168,10 @@ How each provider supplies the scopes:
 
 -   **Action**: Capture the session's command history and outputs.
 -   **Storage**: Maintain a local JSON-L file of all major operations,
-    executions, and stdin interactions in
-    `~/.config/colab-cli/history/<session_name>.jsonl`, readable only by the
-    owner (mode 0600).
+    executions, and stdin interactions in `history/<session_name>.jsonl` beside
+    the sessions file (default `~/.config/colab-cli/history/`, created with
+    mode 0700 when new), readable only by the owner (mode 0600). Malformed,
+    non-object, and invalid UTF-8 lines are skipped on read.
 -   **Viewing**: `colab log list` and `colab log show <session>`.
 -   **Conversion (Planned)**: Future expansion to convert history logs to
     `.ipynb` or `.html`.

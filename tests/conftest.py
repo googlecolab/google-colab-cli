@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import signal
 from unittest.mock import MagicMock
 
 import keyring
@@ -40,7 +41,7 @@ def block_real_browser(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
-def mock_common_state(mocker):
+def mock_common_state(mocker, isolated_home):
     # Patch the state singleton in common.py
     mock_state = mocker.patch("colab_cli.common.state")
 
@@ -48,6 +49,9 @@ def mock_common_state(mocker):
     mock_state.store = MagicMock()
     mock_state.client = MagicMock()
     mock_state.history = MagicMock()
+    mock_state.history.log_dir = str(
+        isolated_home / ".config" / "colab-cli" / "history"
+    )
     mock_state.auth_provider = AuthProvider.OAUTH2
     mock_state.config_path = None
 
@@ -72,6 +76,20 @@ def mock_common_state(mocker):
     mocker.patch("colab_cli.commands.run.ColabRuntime")
 
     return mock_state
+
+
+@pytest.fixture(autouse=True)
+def restore_signal_handlers():
+    """Undo handlers a ``--proxy-mode`` bridge installs in the test process."""
+    saved = {}
+    for name in ("SIGHUP", "SIGTERM", "SIGINT"):
+        sig = getattr(signal, name, None)
+        if sig is not None:
+            saved[sig] = signal.getsignal(sig)
+    yield
+    for sig, handler in saved.items():
+        if handler is not None:
+            signal.signal(sig, handler)
 
 
 @pytest.fixture(autouse=True)

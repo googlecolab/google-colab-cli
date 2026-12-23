@@ -17,13 +17,17 @@
 An SSH login lands in root's home (/root); Colab users expect /content (where
 notebooks + uploads live). `_run_interactive_ssh` forces a PTY and runs a remote
 command that `cd`s to /content before exec'ing the login shell, and threads
-`--identity` through to both the outer `ssh -i` and the inner proxy command.
+`--identity` through to both the outer `ssh`'s `IdentityFile` option and the
+inner proxy command.
 """
 
+import itertools
+import shlex
 from unittest.mock import MagicMock
 
-from colab_cli.commands import ssh as ssh_module
 import pytest
+
+from colab_cli.commands import ssh as ssh_module
 
 
 def _make_session(
@@ -68,10 +72,10 @@ def test_interactive_ssh_builds_args(mocker, identity):
 
     joined = " ".join(args)
     if identity:
-        assert "-i" in args  # outer ssh identity
+        assert ("-o", f'IdentityFile="{identity}"') in itertools.pairwise(args)
         assert "--identity" in joined  # inner proxy-mode identity
     else:
-        assert "-i" not in args
+        assert not any(a.startswith("IdentityFile=") for a in args)
         assert "--identity" not in joined
 
 
@@ -80,9 +84,10 @@ def test_ssh_base_args_strips_pub_when_sibling_private_key_exists(
     tmp_path, priv_exists
 ):
     """When `--identity` ends with `.pub` and the sibling private key exists on
-    disk, pass the private key path to `ssh -i` (OpenSSH rejects a `0644` `.pub`
-    file as an unprotected private key unless the key is loaded in ssh-agent);
-    when only the `.pub` file exists, pass the `.pub` path as-is."""
+    disk, pass the private key path to `ssh`'s `IdentityFile` option (OpenSSH
+    rejects a `0644` `.pub` file as an unprotected private key unless the key
+    is loaded in ssh-agent); when only the `.pub` file exists, pass the `.pub`
+    path as-is."""
     priv = tmp_path / "id_ed25519"
     pub = tmp_path / "id_ed25519.pub"
     pub.write_text("ssh-ed25519 AAAAfake user@host\n")
@@ -90,5 +95,11 @@ def test_ssh_base_args_strips_pub_when_sibling_private_key_exists(
         priv.write_text("(private key)")
 
     args = ssh_module._ssh_base_args("proxy", str(pub))
-    idx = args.index("-i")
-    assert args[idx + 1] == str(priv if priv_exists else pub)
+    expected = priv if priv_exists else pub
+    assert "-i" not in args
+    [option] = [
+        value
+        for flag, value in itertools.pairwise(args)
+        if flag == "-o" and value.startswith("IdentityFile=")
+    ]
+    assert shlex.split(option) == [f"IdentityFile={expected}"]

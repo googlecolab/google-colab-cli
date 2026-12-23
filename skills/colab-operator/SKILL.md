@@ -77,8 +77,8 @@ by running `uv tool install google-colab-cli` or `pip install google-colab-cli`.
 
 ## Safety
 - **Always `colab stop -s <name>` when done** — idle VMs burn compute units. `colab run` (without `--keep`) self-cleans even if the script errors.
-- Local state lives in `~/.config/colab-cli/sessions.json` (settings in `settings.json`, history in `history/*.jsonl`). Don't edit by hand.
-- **Isolate parallel/agent runs** with the global `--config <path>` flag to point session state at a scratch file (e.g. `colab --config /tmp/agent.json new -s job`).
+- Local state lives in `~/.config/colab-cli/sessions.json` (`settings.json` stays in `~/.config/colab-cli/`; session history lives in `history/*.jsonl` beside the sessions file and moves with `--config`). Don't edit by hand.
+- **Isolate parallel/agent runs** with the global `--config <path>` flag pointing at a per-agent directory (e.g. `colab --config /tmp/agent-1/sessions.json new -s job`) so each agent gets its own sessions file and sibling `history/` directory.
 
 ## Recovery
 - "Session not found" / 404 / 401 on exec: the backend pruned the VM. `colab exec`/`repl` detect this and clean up local state automatically — run `colab sessions` and re-create with `colab new`.

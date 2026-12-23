@@ -53,8 +53,10 @@ from colab_cli.commands.session import (
     GPU_ACCELERATORS,
     TPU_ACCELERATORS,
     assign_runtime,
+    log_history_event,
     resolve_runtime_options,
 )
+from colab_cli.history import SESSION_CREATED, SESSION_TERMINATED
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState
 from colab_cli.utils import is_terminal_error
@@ -290,9 +292,9 @@ def run_command(
     )
 
     state.store.add(s)
-    state.history.log_event(
+    log_history_event(
         name,
-        "session_created",
+        SESSION_CREATED,
         {
             "endpoint": endpoint,
             "variant": variant.value,
@@ -364,7 +366,7 @@ def run_command(
             exit_code = _exit_code_from_outputs(outputs)
             if exit_code != 0:
                 cleanup_reason = "run_failed"
-            state.history.log_event(
+            log_history_event(
                 name,
                 "execution",
                 {"code": payload, "outputs": outputs, "via": "run"},
@@ -422,7 +424,7 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
         pass
 
     try:
-        state.history.log_event(name, "session_terminated", {"reason": reason})
+        state.history.log_event(name, SESSION_TERMINATED, {"reason": reason})
     except Exception:
         pass
     typer.echo("[colab] Session terminated.", err=True)
