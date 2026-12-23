@@ -1,6 +1,6 @@
 ---
 log:
-2026-12-15: `colab ssh` now checks its key before resolving or creating a session (exiting 2 on a missing `--identity` file, accepting either `.pub` or private paths), prefers `~/.ssh/colab_cli_ecdsa` ahead of `id_ecdsa` and `id_ed25519`, and generates a 384-bit ECDSA key there on first use when no usable key exists (sharing one key across parallel runs, explaining why `id_rsa` is skipped, and noting the `IdentityFile` line for `~/.ssh/config` users).
+2026-12-23: `colab ssh` now checks its key before resolving or creating a session (exiting 2 on an `--identity` that is empty, missing, a directory or a path it can't open; on an `--identity` or default `id_ecdsa` / `id_ed25519` key with no private key file and a blank, unreadable or non-UTF-8 `.pub`; or when it can't create the default key), accepting either `.pub` or private paths, prefers `~/.ssh/colab_cli_ecdsa` ahead of `id_ecdsa` and `id_ed25519`, and generates a 384-bit ECDSA key there on first use when no usable key exists (sharing one key across parallel runs, explaining why `id_rsa` is skipped, and noting the `IdentityFile` line for `~/.ssh/config` users).
 2026-12-08: Upgraded default SSH key preference and keygen remediation from Ed25519 (`ssh-keygen -t ed25519`) to 384-bit ECDSA (`ssh-keygen -t ecdsa -b 384`, `ecdsa-sha2-nistp384`): `_KEY_TYPES` now checks `~/.ssh/id_ecdsa.pub` before `id_ed25519.pub`, error hints recommend `ssh-keygen -t ecdsa -b 384`, and live integration tests generate P-384 ECDSA keys. Verified live against Colab prod (`ecdsa-sha2-nistp{256,384,521}` and `ssh-ed25519` accepted; `ssh-rsa` rejected).
 2026-12-05: `colab ssh` now passes `-o ControlMaster=no -o ControlPath=none` so `Host *` multiplexing in `~/.ssh/config` cannot route commands for one session to another session's runtime (discussion #247).
 2026-12-04: `colab ssh` no longer sends an `Origin` header on the `/colab/ssh` upgrade (`suppress_origin=True`); the runtime rejects an upgrade that carries one with HTTP 403.
@@ -42,7 +42,7 @@ colab ssh [OPTIONS] [-- CMD [ARGS]...]
 |---|---|---|---|
 | `-s`, `--session` | str | auto | Session to connect to. If omitted, uses your only active session, auto-creates one when you have none (not with `-- CMD`), or errors when you have several. |
 | `--proxy-mode` | bool | False | Act as an OpenSSH `ProxyCommand`-compatible WebSocket↔stdio bridge (reads stdin, writes stdout) for `~/.ssh/config`. Every other flag still applies. |
-| `-i`, `--identity` | str | auto | SSH key (`.pub` public key or private key path) for the public key sent to Colab. Default: first of `~/.ssh/colab_cli_ecdsa`, `id_ecdsa`, `id_ed25519` (else a 384-bit ECDSA key is generated at `~/.ssh/colab_cli_ecdsa`). |
+| `-i`, `--identity` | str | auto | SSH key (`.pub` public key or private key path) for the public key sent to Colab. Default: first of `~/.ssh/colab_cli_ecdsa`, `id_ecdsa`, `id_ed25519` that has a `.pub` file (else a 384-bit ECDSA key is generated at `~/.ssh/colab_cli_ecdsa`). |
 | `--gpu` | str | None | GPU accelerator for a runtime this command creates (T4, L4, G4, H100, A100). |
 | `--tpu` | str | None | TPU accelerator for a runtime this command creates (v5e1, v6e1). |
 | `--high-mem` | bool | False | Request high-RAM when this command auto-creates a runtime (ignored when connecting to an existing session). |
@@ -98,10 +98,13 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    `colab ssh` uses your only active session; with **no** session it auto-creates
    one (mirrors `colab new`: assign → persist `SessionState`; never with
    `-- CMD`); with **multiple** it errors and asks you to pick one with `-s`.
-   Before that, it checks the key: a missing `--identity` file, an empty
-   `--identity` value, an empty `.pub` with no private key, or an unusable or
-   uncreatable default key (such as a stray path or missing `ssh-keygen`) exits 2
-   before any session is resolved or created.
+   Before that, it checks the key, and exits 2 before any session is resolved or
+   created if `--identity` is empty or names a missing file, a directory or a
+   path that can't be opened; if `--identity`, `id_ecdsa` or `id_ed25519` has no
+   private key file and a blank, unreadable or non-UTF-8 `.pub`; or if the
+   default key can't be used or created (such as a stray path or missing
+   `ssh-keygen`). With a private key beside such a `.pub`, the public key is
+   derived from the private key.
 2. **Connect**: Opens the WebSocket to `wss://<netloc>/colab/ssh?colab-runtime-proxy-token=<token>`
    and sends the resolved public key verbatim in the `X-Colab-Ssh-Pubkey` header
    (no transformation -- the bytes the user controls are exactly what the server
@@ -111,9 +114,10 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
    `&colab-client-agent=colab-cli&colab-client-agent=ssh-mode-<mode>`: `interactive`
    for plain `colab ssh`, `cmd` for `colab ssh -- CMD`, `proxy` for a
    user-written `ProxyCommand` or an IDE.
-   Without `--identity`, the key is `~/.ssh/colab_cli_ecdsa` (with its `.pub`),
-   then `id_ecdsa`, then `id_ed25519` (each with its `.pub`). The first is passed
-   to `ssh` as `-i`; the other two leave `ssh` its own key choice. With none of
+   Without `--identity`, the key is `~/.ssh/colab_cli_ecdsa` if it and its
+   `.pub` exist, then `id_ecdsa`, then `id_ed25519`, for which the `.pub` alone
+   is enough (the private key may be in an agent). The first is passed to `ssh`
+   as `-i`; the other two leave `ssh` its own key choice. With none of
    them, `colab ssh` generates a 384-bit ECDSA key at `~/.ssh/colab_cli_ecdsa`;
    parallel first runs share one key.
 3. **Interactive shell**: Spawns the system `ssh` binary with the CLI re-invoked

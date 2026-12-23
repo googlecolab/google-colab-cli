@@ -30,15 +30,16 @@ session is created if it does not exist (so a config host works on first
 connect), ``--gpu/--tpu`` pick the accelerator for that auto-created runtime,
 and ``--rm`` stops the runtime when you disconnect.
 
-``--identity/-i`` overrides the default key order (``~/.ssh/colab_cli_ecdsa`` ->
-``id_ecdsa`` -> ``id_ed25519``); it accepts either a public key (``.pub``) or a
-private key path, reading the ``.pub`` file directly when present and falling
-back to ``ssh-keygen -y -f`` to populate the ``X-Colab-Ssh-Pubkey`` header. RSA
-keys may be rejected by Colab runtimes, so ``id_rsa`` is not auto-selected. With
-none of these keys, ``colab ssh`` generates a 384-bit ECDSA key at
-``~/.ssh/colab_cli_ecdsa``.
+``--identity/-i`` accepts either a public key (``.pub``) or a private key path.
+Without it, the key is the first of ``~/.ssh/colab_cli_ecdsa``, ``id_ecdsa`` and
+``id_ed25519`` that has a ``.pub`` file. If none does, ``colab ssh`` generates a
+384-bit ECDSA key at ``~/.ssh/colab_cli_ecdsa``. The ``X-Colab-Ssh-Pubkey``
+header carries the ``.pub`` file or, if that is not usable, what
+``ssh-keygen -y -f`` derives from the private key. RSA keys may be rejected by
+Colab runtimes, so ``id_rsa`` is not auto-selected.
 """
 
+from collections.abc import Sequence
 import contextlib
 import json
 import os
@@ -69,6 +70,7 @@ _KEY_TYPES = ["id_ecdsa.pub", "id_ed25519.pub"]
 _COLAB_KEY = "~/.ssh/colab_cli_ecdsa"
 _KEY_WAIT_POLLS = 30
 _KEY_POLL_S = 0.1
+_KEYGEN_TIMEOUT_S = 30
 _PUBKEY_HEADER = "X-Colab-Ssh-Pubkey"
 _SSH_HOST = "root@colab-runtime"
 # Colab's standard working directory; land here instead of root's home.
@@ -90,46 +92,71 @@ def _identity_paths(identity: str) -> tuple[Path, Path]:
     """
     expanded = Path(os.path.expanduser(identity))
     if expanded.suffix == ".pub":
-        return expanded.with_suffix(""), expanded
+        return expanded.parent / expanded.stem, expanded
     return expanded, expanded.parent / f"{expanded.stem}.pub"
 
 
-def _require_identity_file(identity: str) -> None:
-    """Exits 2 unless ``identity`` has a private key or non-empty ``.pub``.
+def _exit_bad_identity(source: str, path: str | Path, problem: str) -> NoReturn:
+    """Exits 2 because the key at ``path``, named by ``source``, is unusable."""
+    typer.echo(f"[colab] {source} {path}: {problem}.", err=True)
+    raise typer.Exit(code=2)
+
+
+def _require_usable_pub_file(pub_path: Path, priv_path: Path, source: str) -> None:
+    """Exits 2 unless ``pub_path`` holds non-blank UTF-8."""
+    try:
+        if pub_path.read_text(encoding="utf-8").strip():
+            return
+    except OSError as e:
+        _exit_bad_identity(source, pub_path, e.strerror or str(e))
+    except UnicodeDecodeError:
+        _exit_bad_identity(source, pub_path, "not valid UTF-8")
+    problem = "the public key is blank and there is no private key at"
+    _exit_bad_identity(source, pub_path, f"{problem} {priv_path}")
+
+
+def _exit_if_stat_fails(paths: Sequence[Path], source: str) -> None:
+    """Exits 2 on the first path in ``paths`` whose ``os.stat`` fails unexpectedly."""
+    for path in paths:
+        try:
+            os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            pass
+        except OSError as e:
+            _exit_bad_identity(source, path, e.strerror or str(e))
+
+
+def _require_identity_file(identity: str, source: str = "--identity") -> None:
+    """Exits 2 unless ``identity`` has a private key or a usable ``.pub``.
+
+    A usable ``.pub`` is non-blank UTF-8. A FIFO or device is accepted unread,
+    because it may only be readable once.
 
     Args:
       identity: Path to a public or private key (``~`` is expanded).
+      source: What the error message calls the key.
 
     Raises:
-      typer.Exit: If neither a private key file nor a non-empty ``.pub`` file
-        exists, or checking or reading them fails (exit code 2).
+      typer.Exit: If neither a private key file nor a usable ``.pub`` exists,
+        or checking or reading them fails (exit code 2).
     """
     if not identity:
         typer.echo("[colab] --identity: the path is empty.", err=True)
         raise typer.Exit(code=2)
+    given = os.path.expanduser(identity)
+    if source == "--identity" and os.path.isdir(given):
+        _exit_bad_identity(source, given, "is a directory")
     priv_path, pub_path = _identity_paths(identity)
-    path = os.path.expanduser(identity)
-    try:
-        if priv_path.exists() and not priv_path.is_dir():
-            return
-        if pub_path.is_file():
-            if pub_path.read_bytes().strip():
-                return
-            path = str(pub_path)
-            problem = "the public key is blank and there is no private key"
-        elif pub_path.exists() and not pub_path.is_dir():
-            return
-        elif os.path.isdir(path):
-            problem = "is a directory"
-        else:
-            problem = "file not found"
-            # From Python 3.14, exists() returns False instead of raising.
-            with contextlib.suppress(FileNotFoundError, NotADirectoryError):
-                os.stat(priv_path)
-    except OSError as e:
-        path, problem = e.filename or pub_path, e.strerror or e
-    typer.echo(f"[colab] --identity {path}: {problem}.", err=True)
-    raise typer.Exit(code=2)
+    if os.path.exists(priv_path) and not os.path.isdir(priv_path):
+        return
+    if os.path.isfile(pub_path):
+        _require_usable_pub_file(pub_path, priv_path, source)
+        return
+    if os.path.exists(pub_path) and not os.path.isdir(pub_path):
+        return
+    paths = (pub_path, priv_path) if Path(given) == pub_path else (priv_path, pub_path)
+    _exit_if_stat_fails(paths, source)
+    _exit_bad_identity(source, given, "file not found")
 
 
 def _pubkey_from_identity(identity: str) -> str:
@@ -142,11 +169,11 @@ def _pubkey_from_identity(identity: str) -> str:
       The public key text.
 
     Raises:
-      typer.Exit: If the file is missing, ssh-keygen fails, or it yields no key
-        (exit code 2).
+      typer.Exit: If the file is missing, ssh-keygen cannot be started or fails,
+        or it yields no key (exit code 2).
     """
     identity = os.path.expanduser(identity)
-    if not os.path.exists(identity) or os.path.isdir(identity):
+    if not os.path.exists(identity):
         typer.echo(f"[colab] --identity {identity}: file not found.", err=True)
         raise typer.Exit(code=2)
     try:
@@ -156,9 +183,9 @@ def _pubkey_from_identity(identity: str) -> str:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=30,
+            errors="replace",
         )
-    except (OSError, UnicodeDecodeError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.CalledProcessError) as e:
         typer.echo(
             f"[colab] failed to derive public key from {identity}: {e}",
             err=True,
@@ -176,25 +203,26 @@ def resolve_default_identity() -> str | None:
 
     Checks existing files only and creates nothing. First
     ``~/.ssh/colab_cli_ecdsa``, when both it and its non-empty ``.pub`` are
-    regular files; then ``~/.ssh/id_ecdsa`` if ``id_ecdsa.pub`` exists, else
-    ``~/.ssh/id_ed25519`` likewise. For those two the private key itself is not
-    required, since it may live only in an ssh-agent.
+    regular files; then ``~/.ssh/id_ecdsa`` if ``id_ecdsa.pub`` exists and is
+    not a directory, else ``~/.ssh/id_ed25519`` likewise. For those two the
+    private key itself is not required, since it may live only in an ssh-agent.
 
     Returns:
       The absolute private key path, or None if there is no such key.
     """
     colab_key = os.path.expanduser(_COLAB_KEY)
     colab_pub = f"{colab_key}.pub"
-    if (
-        os.path.isfile(colab_key)
-        and os.path.isfile(colab_pub)
-        and os.path.getsize(colab_pub) > 0
-    ):
-        return colab_key
+    with contextlib.suppress(OSError):
+        if (
+            os.path.isfile(colab_key)
+            and os.path.isfile(colab_pub)
+            and os.path.getsize(colab_pub) > 0
+        ):
+            return colab_key
     ssh_dir = os.path.expanduser("~/.ssh")
     for name in _KEY_TYPES:
         pub = os.path.join(ssh_dir, name)
-        if os.path.exists(pub):
+        if os.path.exists(pub) and not os.path.isdir(pub):
             return pub.removesuffix(".pub")
     return None
 
@@ -220,19 +248,18 @@ def _wait_for_colab_key(key: str) -> None:
     if resolve_default_identity() == key:
         return
     if os.path.isfile(key):
-        why = f"{_COLAB_KEY} is incomplete;"
+        problem = f"{_COLAB_KEY} is incomplete"
+        fix = "remove it and any .pub"
     elif os.path.lexists(key):
-        why = f"{_COLAB_KEY} exists but is not a usable key;"
+        problem = f"{_COLAB_KEY} exists but is not a usable key"
+        fix = "remove it and any .pub"
     elif os.path.lexists(f"{key}.pub"):
-        why = f"{_COLAB_KEY}.pub exists without a private key;"
+        problem = f"{_COLAB_KEY}.pub exists without a private key"
+        fix = "remove it"
     else:
-        typer.echo(
-            f"[colab] {_COLAB_KEY} was removed while waiting; "
-            "retry or pass --identity.",
-            err=True,
-        )
-        raise typer.Exit(code=2)
-    typer.echo(f"[colab] {why} remove it or pass --identity.", err=True)
+        problem = f"{_COLAB_KEY} was removed while waiting"
+        fix = "retry"
+    typer.echo(f"[colab] {problem}; {fix} or pass --identity.", err=True)
     raise typer.Exit(code=2)
 
 
@@ -254,12 +281,14 @@ def _exit_write_failed(error: OSError) -> NoReturn:
 
 
 def _publish(src: str, dst: str, mode: int) -> None:
-    """Copies ``src`` to ``dst``, creating ``dst`` exclusively with ``mode``.
+    """Creates ``dst`` from ``src``, failing if ``dst`` already exists.
+
+    On Windows this hard-links ``src`` and ignores ``mode``.
 
     Args:
-      src: Source file path to copy from.
+      src: Source file path.
       dst: Destination file path to create exclusively.
-      mode: File permission mode for ``dst``.
+      mode: File permission mode for ``dst`` on POSIX, before the umask.
 
     Raises:
       FileExistsError: If ``dst`` already exists.
@@ -269,8 +298,7 @@ def _publish(src: str, dst: str, mode: int) -> None:
     if sys.platform == "win32":
         os.link(src, dst)
         return
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    fd = os.open(dst, flags, mode)
+    fd = os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode)
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(Path(src).read_bytes())
@@ -309,13 +337,21 @@ def _run_ssh_keygen(key: str) -> None:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
-            timeout=30,
+            errors="replace",
+            timeout=_KEYGEN_TIMEOUT_S,
         )
     except (OSError, subprocess.SubprocessError) as e:
-        msg = f"[colab] ssh-keygen failed for {_COLAB_KEY}; pass --identity."
-        typer.echo(msg, err=True)
-        if isinstance(e, subprocess.CalledProcessError) and e.stderr:
-            typer.echo(f"[colab] ssh-keygen: {e.stderr.strip()}", err=True)
+        stderr = (
+            e.stderr.strip()
+            if isinstance(e, subprocess.CalledProcessError) and e.stderr
+            else ""
+        )
+        reason = stderr or str(e)
+        typer.echo(
+            f"[colab] ssh-keygen failed for {_COLAB_KEY}; pass --identity.\n"
+            f"[colab] ssh-keygen: {reason}",
+            err=True,
+        )
         raise typer.Exit(code=2)
 
 
@@ -387,10 +423,10 @@ def _generate_colab_key(key: str) -> bool:
 def _resolve_identity(identity: str | None, *, proxy_mode: bool = False) -> str | None:
     """Returns the key ``ssh()`` passes to ssh and the pubkey header.
 
-    An explicit ``identity`` (public ``.pub`` or private key path) must exist
-    and wins. An ``id_ecdsa`` or ``id_ed25519`` default returns None, which
-    keeps ssh's own key choice. Otherwise returns ``~/.ssh/colab_cli_ecdsa``,
-    generating it if needed.
+    An explicit ``identity`` (public ``.pub`` or private key path) must be
+    usable and wins. An ``id_ecdsa`` or ``id_ed25519`` default must be usable
+    too, and returns None, which keeps ssh's own key choice. Otherwise returns
+    ``~/.ssh/colab_cli_ecdsa``, generating it if needed.
 
     Args:
       identity: The ``--identity`` value, or None.
@@ -401,8 +437,8 @@ def _resolve_identity(identity: str | None, *, proxy_mode: bool = False) -> str 
       The key path to pass through, or None to keep ssh's defaults.
 
     Raises:
-      typer.Exit: If the ``--identity`` file is missing or no usable key exists
-        or can be generated (exit code 2).
+      typer.Exit: If the ``--identity`` or default key is unusable, or no usable
+        key exists or can be generated (exit code 2).
     """
     if identity is not None:
         _require_identity_file(identity)
@@ -414,6 +450,7 @@ def _resolve_identity(identity: str | None, *, proxy_mode: bool = False) -> str 
     elif default == key:
         generated = False
     else:
+        _require_identity_file(default, "default key")
         return None
     if proxy_mode and not generated:
         typer.echo(
@@ -428,10 +465,9 @@ def _resolve_identity(identity: str | None, *, proxy_mode: bool = False) -> str 
 def _resolve_pubkey(identity: Optional[str]) -> str:
     """Returns the public key for the ``X-Colab-Ssh-Pubkey`` header.
 
-    With ``identity``, reads the matching ``.pub`` file directly if present
-    (whether ``identity`` was passed with or without ``.pub``), falling back to
-    deriving it from the private key via ``_pubkey_from_identity``; otherwise
-    reads the ``.pub`` of ``resolve_default_identity()``.
+    Reads the ``.pub`` file that goes with ``identity`` (passed with or without
+    ``.pub``), and derives the key from the private key via
+    ``_pubkey_from_identity`` if that file is not usable.
 
     Args:
       identity: Path to a public or private key, or None to use
@@ -443,26 +479,20 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
     Raises:
       typer.Exit: If no usable key is found (exit code 2).
     """
-    if identity is not None:
-        if not identity:
-            return _pubkey_from_identity(identity)
-        priv_path, pub_path = _identity_paths(identity)
-        with contextlib.suppress(OSError, UnicodeDecodeError):
-            if pub_path.exists() and not pub_path.is_dir():
-                if pubkey := pub_path.read_text().strip():
-                    return pubkey
-        target = str(priv_path) if priv_path.exists() else identity
-        return _pubkey_from_identity(target)
-
-    default = resolve_default_identity()
-    if default is not None:
-        return Path(f"{default}.pub").read_text().strip()
-    typer.echo(
-        "[colab] no SSH public key found in ~/.ssh/. Run "
-        "`ssh-keygen -t ecdsa -b 384` to generate one, or pass --identity.",
-        err=True,
-    )
-    raise typer.Exit(code=2)
+    key = resolve_default_identity() if identity is None else identity
+    if key is None:
+        typer.echo(
+            "[colab] no SSH public key found in ~/.ssh/. Run "
+            "`ssh-keygen -t ecdsa -b 384` to generate one, or pass --identity.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    priv_path, pub_path = _identity_paths(key)
+    with contextlib.suppress(OSError, UnicodeDecodeError):
+        if pubkey := pub_path.read_text(encoding="utf-8").strip():
+            return pubkey
+    target = str(priv_path) if os.path.exists(priv_path) else key
+    return _pubkey_from_identity(target)
 
 
 def _resolve_session(name: Optional[str]) -> SessionState:
@@ -1105,8 +1135,9 @@ def ssh(
             help=(
                 "SSH key (public `.pub` or private key path) whose public key "
                 "is sent in the X-Colab-Ssh-Pubkey header (default: first of "
-                "~/.ssh/colab_cli_ecdsa, id_ecdsa, id_ed25519; else a 384-bit "
-                "ECDSA key is generated at ~/.ssh/colab_cli_ecdsa)."
+                "~/.ssh/colab_cli_ecdsa, id_ecdsa, id_ed25519 with a .pub "
+                "file; else a 384-bit ECDSA key is generated at "
+                "~/.ssh/colab_cli_ecdsa)."
             ),
         ),
     ] = None,

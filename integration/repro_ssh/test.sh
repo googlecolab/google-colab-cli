@@ -16,7 +16,8 @@
 # Integration Test: `colab ssh`
 #
 # Part A (offline, always runs; no VM): `--help` advertises the documented
-#   flags, and an unknown session exits 2 with an actionable message.
+#   flags, and an unknown session exits 2 with an actionable message. It passes
+#   `-i /dev/null` so that it never creates a key in ~/.ssh.
 #
 # Part B (live; runs when auth is available; allocates a CPU VM): a genuine
 #   end-to-end. `colab ssh --proxy-mode` is non-interactive, so we use it as an
