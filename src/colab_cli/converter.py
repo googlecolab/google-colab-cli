@@ -12,11 +12,14 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-import nbformat
-from typing import Any, Dict, List
 import json
 import os
+from typing import Any, Dict, List
 import uuid
+
+import nbformat
+
+from colab_cli.history import SESSION_CREATED
 
 
 def export_history(events: List[Dict[str, Any]], session_name: str, output_path: str):
@@ -47,7 +50,7 @@ def export_history(events: List[Dict[str, Any]], session_name: str, output_path:
                     for o in event.get("outputs", []):
                         if "text" in o:
                             f.write(f"**Output**:\n```\n{o['text']}```\n\n")
-                elif etype == "session_created":
+                elif etype == SESSION_CREATED:
                     f.write(
                         f"## Session Created: {ts}\n- Endpoint: `{event.get('endpoint')}`\n\n"
                     )
@@ -97,7 +100,7 @@ def convert_history_to_ipynb(
         etype = event.get("event_type")
         ts = event.get("timestamp", "").split(".")[0].replace("T", " ")
 
-        if etype == "session_created":
+        if etype == SESSION_CREATED:
             meta = f"**Session Created**: {ts}\n- Endpoint: `{event.get('endpoint')}`\n- Hardware: `{event.get('accelerator')}`"
             cell = nbformat.v4.new_markdown_cell(meta)
             cell.id = str(uuid.uuid4())

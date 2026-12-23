@@ -17,6 +17,17 @@ below corresponds to a tag of the same name.
   SSH session limit, `colab ssh` now says the limit is reached (N of N sessions
   in use on the runtime) and that the limit depends on the Colab plan. A 429
   without a usable limit keeps the previous message.
+- **ssh:** `colab ssh --proxy-mode -s NAME` (unless `--no-create` or `--recreate`
+  is passed, including existing `~/.ssh/config` `ProxyCommand` entries) no longer
+  re-creates a session Colab ended, or starts auto-creating one more than once
+  per 6 hours unless it was stopped with `colab stop` or `--rm` after a
+  connection that stayed open at least a minute; `--recreate` overrides this for
+  one hand-run command and must not go in a `~/.ssh/config` ProxyCommand.
+- **history:** The session history log now sits beside the sessions file (next to
+  a global `--config` file; default `~/.config/colab-cli/history`, created with
+  mode 0700 when new; existing `--config` logs remain in
+  `~/.config/colab-cli/history` and are not moved automatically), and malformed,
+  non-object, or invalid UTF-8 lines are skipped.
 
 ### Added
 
@@ -25,6 +36,11 @@ below corresponds to a tag of the same name.
 - **ssh:** Without `--identity` or a usable key, `colab ssh` creates a 384-bit ECDSA key at `~/.ssh/colab_cli_ecdsa` on first use and reuses it (runs started at the same time share one key), and tells users with only an RSA key why it did not use that key.
 - **ssh:** `colab ssh` names the `IdentityFile` line to add to `~/.ssh/config`
   whenever it creates or, in `--proxy-mode`, picks `~/.ssh/colab_cli_ecdsa`.
+- **ssh:** `colab ssh --config HOST` writes a Host block to `~/.ssh/config`, so
+  `ssh HOST` and VS Code (plus untested Cursor and JetBrains Gateway; in Gateway
+  set username `root` and pick the key manually) connect to an existing Colab
+  runtime through the CLI. The block runs the CLI by absolute path with the new
+  `--proxy-mode --no-create`, so the host never creates a runtime.
 
 ### Removed
 
@@ -39,6 +55,9 @@ below corresponds to a tag of the same name.
 ### Fixed
 
 - **ssh:** `colab --config FILE ssh` and `colab --auth adc ssh` now keep those options in the ProxyCommand that `colab ssh` starts, so it uses the same sessions file and auth provider instead of the defaults.
+- **ssh:** A global `--config` path, session name or `--identity` path containing `%`
+  no longer breaks interactive `colab ssh` or `colab ssh -- CMD`; OpenSSH used to
+  expand it (`%r` became the remote user name (`root`) and `%x` aborted ssh).
 - **security:** Create the debug log (`~/.config/colab-cli/colab.log`),
   `sessions.json`, `settings.json` and session history files readable only by
   their owner, and tighten copies that older versions left readable by others

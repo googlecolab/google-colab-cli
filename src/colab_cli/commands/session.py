@@ -31,9 +31,20 @@ from colab_cli.client import (
     resolve_assign_shape,
     shape_display_label,
 )
+from colab_cli.history import SESSION_CREATED, SESSION_TERMINATED, USER_REQUESTED
 from colab_cli.utils import get_status_code
 from colab_cli.state import SessionState
 from colab_cli.runtime import ColabRuntime
+
+
+def log_history_event(session_name: str, event_type: str, data: dict) -> None:
+    """Logs a session history event, warning on OSError or ValueError."""
+    from colab_cli.common import state
+
+    try:
+        state.history.log_event(session_name, event_type, data)
+    except (OSError, ValueError) as e:
+        typer.echo(f"[colab] warning: could not write session history: {e}", err=True)
 
 
 def _hardware_label(accelerator: str) -> str:
@@ -260,9 +271,9 @@ def new(
     )
 
     state.store.add(s)
-    state.history.log_event(
+    log_history_event(
         name,
-        "session_created",
+        SESSION_CREATED,
         {
             "endpoint": endpoint,
             "variant": variant.value,
@@ -389,7 +400,7 @@ def _stopOne(name: str, s: SessionState) -> None:
         pass
     state.client.unassign(s.endpoint)
     state.store.remove(name)
-    state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
+    log_history_event(name, SESSION_TERMINATED, {"reason": USER_REQUESTED})
 
 
 def stop(
@@ -434,10 +445,15 @@ def stop(
 
     typer.echo(f"[colab] Stopping session '{name}'...")
     state.client.unassign(match.endpoint)
-    for local_name, local_s in state.store.list().items():
-        if local_s.endpoint == match.endpoint:
-            state.store.remove(local_name)
-    state.history.log_event(name, "session_terminated", {"reason": "user_requested"})
+    matches = [
+        local_name
+        for local_name, local_s in state.store.list().items()
+        if local_s.endpoint == match.endpoint
+    ]
+    for local_name in matches:
+        state.store.remove(local_name)
+    for logged_name in matches or [name]:
+        log_history_event(logged_name, SESSION_TERMINATED, {"reason": USER_REQUESTED})
     typer.echo("[colab] Session terminated.")
 
 

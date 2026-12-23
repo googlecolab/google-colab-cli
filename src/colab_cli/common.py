@@ -24,7 +24,7 @@ import typer
 
 from colab_cli.auth import AuthProvider, get_credentials
 from colab_cli.client import Client, Prod, RuntimeProxyInfo
-from colab_cli.history import HistoryLogger
+from colab_cli.history import PRUNED, SESSION_TERMINATED, HistoryLogger
 from colab_cli.state import (
     SessionState,
     StateStore,
@@ -72,8 +72,22 @@ class State:
 
     @property
     def history(self):
+        """Returns the history logger for the active session store.
+
+        When ``config_path`` is set, stores ``history/`` beside it using
+        ``os.path.abspath`` without ``expanduser`` to match ``StateStore`` and
+        prevent ``HistoryLogger`` from expanding a leading ``~``, and disables
+        eagerly tightening unrelated pre-existing ``*.jsonl`` files.
+        """
         if self._history is None:
-            self._history = HistoryLogger()
+            if self.config_path:
+                sessions_dir = os.path.dirname(os.path.abspath(self.config_path))
+                self._history = HistoryLogger(
+                    os.path.join(sessions_dir, "history"),
+                    tighten_existing=False,
+                )
+            else:
+                self._history = HistoryLogger()
         return self._history
 
     @property
@@ -96,11 +110,16 @@ class State:
         return self._client
 
     def prune_session(self, name: str):
-        """Removes a session from local state."""
+        """Removes a session from local state and logs a pruned termination."""
         self.store.remove(name)
         if self._sessions and name in self._sessions:
             del self._sessions[name]
-        self.history.log_event(name, "session_terminated", {"reason": "pruned"})
+        try:
+            self.history.log_event(name, SESSION_TERMINATED, {"reason": PRUNED})
+        except (OSError, ValueError) as e:
+            typer.echo(
+                f"[colab] warning: could not write session history: {e}", err=True
+            )
 
     def get_session(
         self, name: str, ignore_missing_session: bool = False

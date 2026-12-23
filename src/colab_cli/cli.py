@@ -68,7 +68,7 @@ def callback(
         Optional[str],
         typer.Option(
             "--config",
-            help="Path to session state file (~/.config/colab-cli/sessions.json)",
+            help="Path to session state file; history/ is kept beside it (~/.config/colab-cli/sessions.json)",
         ),
     ] = None,
     logtostderr: Annotated[

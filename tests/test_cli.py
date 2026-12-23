@@ -401,6 +401,9 @@ def test_cli_stop_orphaned_session_by_endpoint(
     assert "Session terminated." in result.output
     mock_client.unassign.assert_called_once_with("m-s-orphan123")
     mock_store.remove.assert_not_called()
+    mock_common_state.history.log_event.assert_called_once_with(
+        "m-s-orphan123", "session_terminated", {"reason": "user_requested"}
+    )
 
 
 def test_cli_stop_by_endpoint_removes_matching_local_record(tmp_path, mocker):
@@ -424,6 +427,9 @@ def test_cli_stop_by_endpoint_removes_matching_local_record(tmp_path, mocker):
     assert result.exit_code == 0, result.output
     real_state.client.unassign.assert_called_once_with("ep-123")
     assert StateStore(config_file).get("demo") is None
+    real_state.history.log_event.assert_called_once_with(
+        "demo", "session_terminated", {"reason": "user_requested"}
+    )
 
 
 def test_cli_stop_unknown_endpoint_exits_nonzero(
