@@ -21,6 +21,10 @@ below corresponds to a tag of the same name.
 ### Added
 
 - **ssh:** `colab ssh [-s NAME] -- CMD` runs one command on an existing runtime and exits with its status. Output is byte-exact when piped (a PTY only when stdin and stdout are terminals), and it never creates a runtime. Its handshake is tagged `ssh-mode-cmd`.
+- **ssh:** `colab ssh` uses `~/.ssh/colab_cli_ecdsa` when it and its `.pub` exist, ahead of `id_ecdsa` and `id_ed25519`, for the interactive shell, `-- CMD` and `--proxy-mode`.
+- **ssh:** Without `--identity` or a usable key, `colab ssh` creates a 384-bit ECDSA key at `~/.ssh/colab_cli_ecdsa` on first use and reuses it (runs started at the same time share one key), and tells users with only an RSA key why it did not use that key.
+- **ssh:** `colab ssh` names the `IdentityFile` line to add to `~/.ssh/config`
+  whenever it creates or, in `--proxy-mode`, picks `~/.ssh/colab_cli_ecdsa`.
 
 ### Removed
 
@@ -44,6 +48,12 @@ below corresponds to a tag of the same name.
   older versions may contain credentials and can be deleted; if other users
   could read an old log, revoke the CLI's access in your Google Account and
   sign in again.
+- **ssh:** `colab ssh` now checks its key before creating a runtime, and exits 2
+  if `--identity` is empty or names a missing file, a directory or a path it
+  can't open, if a key has no private key file and its `.pub` is blank,
+  unreadable or not UTF-8 (`--identity`, `id_ecdsa` or `id_ed25519`), or if it
+  can't create the default key. With a private key beside such a `.pub`, it
+  derives the public key from the private key.
 
 ## [0.7.1] - 2026-09-14
 
