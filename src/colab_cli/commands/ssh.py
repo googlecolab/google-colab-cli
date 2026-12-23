@@ -34,8 +34,8 @@ and ``--rm`` stops the runtime when you disconnect.
 ``id_ecdsa`` -> ``id_ed25519``); it accepts either a public key (``.pub``) or a
 private key path, reading the ``.pub`` file directly when present and falling
 back to ``ssh-keygen -y -f`` to populate the ``X-Colab-Ssh-Pubkey`` header. RSA
-keys are rejected by the server, so ``id_rsa`` is not auto-selected. With none
-of these keys, ``colab ssh`` generates a 384-bit ECDSA key at
+keys may be rejected by Colab runtimes, so ``id_rsa`` is not auto-selected. With
+none of these keys, ``colab ssh`` generates a 384-bit ECDSA key at
 ``~/.ssh/colab_cli_ecdsa``.
 """
 
@@ -64,7 +64,7 @@ from typing_extensions import Annotated
 import websocket
 
 _SSH_PATH = "/colab/ssh"
-# ssh-rsa keys are rejected server-side, so they are not auto-selected.
+# ssh-rsa keys may be rejected by runtimes, so they are not auto-selected.
 _KEY_TYPES = ["id_ecdsa.pub", "id_ed25519.pub"]
 _COLAB_KEY = "~/.ssh/colab_cli_ecdsa"
 _KEY_WAIT_POLLS = 30
@@ -287,7 +287,19 @@ def _run_ssh_keygen(key: str) -> None:
     """
     try:
         subprocess.run(
-            ["ssh-keygen", "-t", "ecdsa", "-b", "384", "-N", "", "-f", key],
+            [
+                "ssh-keygen",
+                "-t",
+                "ecdsa",
+                "-b",
+                "384",
+                "-N",
+                "",
+                "-C",
+                "colab-cli",
+                "-f",
+                key,
+            ],
             check=True,
             stdin=subprocess.DEVNULL,
             capture_output=True,
@@ -355,7 +367,7 @@ def _generate_colab_key(key: str) -> bool:
     if os.path.exists(rsa) or os.path.exists(f"{rsa}.pub"):
         typer.echo(
             "[colab] `colab ssh` does not pick RSA keys automatically because "
-            "Colab runtimes reject them, so it created a dedicated 384-bit "
+            "Colab runtimes may reject them, so it created a dedicated 384-bit "
             "ECDSA key.",
             err=True,
         )

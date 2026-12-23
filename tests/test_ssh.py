@@ -793,12 +793,14 @@ def keygen(mocker):
                 "384",
                 "-N",
                 "",
+                "-C",
+                "colab-cli",
                 "-f",
                 key,
             ]
             Path(key).write_text("private")
             Path(f"{key}.pub").write_text(
-                "ecdsa-sha2-nistp384 AAAAgenerated user@host\n"
+                "ecdsa-sha2-nistp384 AAAAgenerated colab-cli\n"
             )
         pub = Path(f"{key}.pub").read_text()
         return subprocess.CompletedProcess(argv, 0, stdout=pub, stderr="")
@@ -1134,13 +1136,13 @@ def test_ssh_without_usable_key_generates_one_then_reuses_it(
     assert (result.exit_code, reuse.exit_code) == (0, 0), result.output
     assert {_ssh_identity(mock_common_state, c) for c in (call, reuse_call)} == {key}
     assert [c.args[0][:-1] for c in _generate_calls(keygen)] == [
-        ["ssh-keygen", "-t", "ecdsa", "-b", "384", "-N", "", "-f"]
+        ["ssh-keygen", "-t", "ecdsa", "-b", "384", "-N", "", "-C", "colab-cli", "-f"]
     ]
     assert [c.kwargs["stdin"] for c in _generate_calls(keygen)] == [subprocess.DEVNULL]
     assert {p: v for p, v in after.items() if p in before} == before
     assert sorted(p.name for p in set(after) - set(before)) == [KEY, f"{KEY}.pub"]
     assert _snapshot(home / ".ssh") == after
-    assert ("RSA keys" in result.stderr) is expect_rsa_notice
+    assert ("Colab runtimes may reject them" in result.stderr) is expect_rsa_notice
     assert result.stderr.count(f"IdentityFile {ssh_module._COLAB_KEY}") == 1
     assert str(home) not in result.stderr
     assert result.stdout == reuse.stdout == reuse.stderr == ""
@@ -1552,7 +1554,7 @@ def test_ssh_colab_key_reaches_ssh_and_header(
 ):
     home = _home(monkeypatch, tmp_path, KEY, "id_ecdsa.pub", "id_ed25519.pub")
     (home / ".ssh" / f"{KEY}.pub").write_text(
-        "ecdsa-sha2-nistp384 AAAAcolab user@host\n"
+        "ecdsa-sha2-nistp384 AAAAcolab colab-cli\n"
     )
 
     result, call, _ = _invoke(mock_common_state)
@@ -1561,7 +1563,7 @@ def test_ssh_colab_key_reaches_ssh_and_header(
 
     assert (result.exit_code, child.exit_code) == (0, 0)
     assert key == str(home / ".ssh" / KEY)
-    assert _header(connect) == "ecdsa-sha2-nistp384 AAAAcolab user@host"
+    assert _header(connect) == "ecdsa-sha2-nistp384 AAAAcolab colab-cli"
     keygen.assert_not_called()
     assert result.stderr == child.stderr == ""
 
@@ -1616,7 +1618,7 @@ def test_parallel_first_runs_share_one_real_key(tmp_path):
         ["ssh-keygen", "-y", "-f", str(key)], check=True, capture_output=True, text=True
     )
     assert derived.stdout.split()[:2] == pub[:2]
-    assert pub[0] == "ecdsa-sha2-nistp384"
+    assert pub[0] == "ecdsa-sha2-nistp384" and pub[2] == "colab-cli"
 
 
 @POSIX_ONLY
@@ -1647,7 +1649,7 @@ def test_proxy_mode_generation_keeps_stdout_clean(
         "    sys.exit()\n"
         "print('keygen-noise')\n"
         "key.write_text('private')\n"
-        "pub.write_text('ecdsa-sha2-nistp384 AAAAnoisy user@host')\n"
+        "pub.write_text('ecdsa-sha2-nistp384 AAAAnoisy colab-cli')\n"
     )
     fake.chmod(0o700)
     monkeypatch.setenv("PATH", f"{fake.parent}{os.pathsep}{os.environ['PATH']}")
@@ -1657,7 +1659,7 @@ def test_proxy_mode_generation_keeps_stdout_clean(
     assert result.exit_code == 0, result.output
     assert result.stdout == ""
     assert "keygen-noise" not in capfd.readouterr().out
-    assert _header(connect) == "ecdsa-sha2-nistp384 AAAAnoisy user@host"
+    assert _header(connect) == "ecdsa-sha2-nistp384 AAAAnoisy colab-cli"
     assert result.stderr.count(f"IdentityFile {ssh_module._COLAB_KEY}") == 1
     assert str(home) not in result.stderr
 

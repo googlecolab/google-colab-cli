@@ -56,7 +56,8 @@ if [ "$A2_RC" -ne 2 ]; then
   echo "FAIL: expected exit 2 for an unknown session, got $A2_RC"
   fail=1
 fi
-if ! printf '%s' "${A2_OUT}" | grep -q "session 'ghost-no-such-session' not found"; then
+if ! printf '%s' "${A2_OUT}" \
+  | grep -q "session 'ghost-no-such-session' not found"; then
   echo "FAIL: expected the unknown-session message"
   fail=1
 fi
