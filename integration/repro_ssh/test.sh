@@ -46,11 +46,9 @@ done
 
 echo "== A2: an unknown session exits 2 with an actionable message (offline) =="
 OFFLINE_CFG="$(mktemp -d)/sessions.json"
-A2_KEY="$(mktemp)"
 A2_OUT="$(uv run colab --config "${OFFLINE_CFG}" ssh -s ghost-no-such-session \
-  -i "${A2_KEY}" 2>&1)"
+  -i /dev/null 2>&1)"
 A2_RC=$?
-rm -f "${A2_KEY}"
 echo "$A2_OUT"
 if [ "$A2_RC" -ne 2 ]; then
   echo "FAIL: expected exit 2 for an unknown session, got $A2_RC"

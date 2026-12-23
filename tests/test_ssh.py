@@ -165,16 +165,26 @@ def test_resolve_pubkey_missing_identity_exits(tmp_path, arg_name):
 
 
 @pytest.mark.parametrize(
-    ("run_side_effect", "run_return"),
+    ("run_side_effect", "run_return", "message"),
     [
-        (subprocess.CalledProcessError(1, ["ssh-keygen"]), None),
-        (FileNotFoundError("ssh-keygen not installed"), None),
-        (None, MagicMock(stdout="   \n", returncode=0)),
+        (subprocess.CalledProcessError(1, ["ssh-keygen"]), None, "failed to derive"),
+        (FileNotFoundError("ssh-keygen not installed"), None, "failed to derive"),
+        (PermissionError(errno.EACCES, DENIED), None, "failed to derive"),
+        (OSError(errno.ENOEXEC, "Exec format error"), None, "failed to derive"),
+        (UnicodeDecodeError("utf-8", b"\xe9", 0, 1, "bad"), None, "failed to derive"),
+        (None, MagicMock(stdout="   \n", returncode=0), "produced no key"),
     ],
-    ids=["ssh-keygen-error", "ssh-keygen-missing", "empty-output"],
+    ids=[
+        "ssh-keygen-error",
+        "ssh-keygen-missing",
+        "ssh-keygen-not-executable",
+        "ssh-keygen-bad-format",
+        "output-not-utf8",
+        "empty-output",
+    ],
 )
 def test_resolve_pubkey_identity_derivation_failures_exit_2(
-    mocker, tmp_path, run_side_effect, run_return
+    mocker, tmp_path, capsys, run_side_effect, run_return, message
 ):
     """--identity given but key derivation fails -> clean exit 2 (no traceback).
 
@@ -190,6 +200,7 @@ def test_resolve_pubkey_identity_derivation_failures_exit_2(
     with pytest.raises(typer.Exit) as exc_info:
         ssh_module._resolve_pubkey(str(key))
     assert exc_info.value.exit_code == 2
+    assert message in capsys.readouterr().err
 
 
 @pytest.mark.parametrize(
@@ -878,7 +889,10 @@ def test_ssh_unusable_explicit_identity_exits_before_creating_a_session(
 
     stderr = _exit_before_session(mock_common_state, mocker, "-i", str(target))
 
-    assert f"[colab] --identity {target}: file not found." in stderr
+    assert (
+        f"[colab] --identity {tmp_path / 'k.pub'}: "
+        "the public key is blank and there is no private key."
+    ) in stderr
 
 
 def test_ssh_empty_identity_exits_before_creating_a_session(
@@ -889,19 +903,23 @@ def test_ssh_empty_identity_exits_before_creating_a_session(
 
     stderr = _exit_before_session(mock_common_state, mocker, "-i", "")
 
-    assert "[colab] --identity : file not found." in stderr
+    assert "[colab] --identity: the path is empty." in stderr
     assert _snapshot(ssh_dir) == before
 
 
+@pytest.mark.parametrize(
+    "arg", ["dir", "dir.pub", ".", "/"], ids=["dir", "dir-named-pub", "dot", "root"]
+)
 def test_ssh_directory_identity_exits_before_creating_a_session(
-    mock_common_state, mocker, tmp_path
+    mock_common_state, mocker, monkeypatch, tmp_path, arg
 ):
-    target = tmp_path / "dir"
-    target.mkdir()
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "dir").mkdir()
+    (tmp_path / "dir.pub").mkdir()
 
-    stderr = _exit_before_session(mock_common_state, mocker, "-i", str(target))
+    stderr = _exit_before_session(mock_common_state, mocker, "-i", arg)
 
-    assert f"[colab] --identity {target}: file not found." in stderr
+    assert f"[colab] --identity {arg}: is a directory." in stderr
 
 
 def test_resolve_pubkey_empty_pub_without_private_key_exits_without_keygen(
@@ -943,8 +961,12 @@ def test_pubkey_from_identity_directory_exits_without_keygen(mocker, tmp_path, c
 
 @pytest.mark.parametrize(
     ("filename", "arg_name"),
-    [("agent.pub", "agent.pub"), ("pub_only.pub", "pub_only")],
-    ids=["pub-only", "pub-only-via-priv-arg"],
+    [
+        ("agent.pub", "agent.pub"),
+        ("pub_only.pub", "pub_only"),
+        ("dotted.pub", "dotted.pem"),
+    ],
+    ids=["pub-only", "pub-only-via-priv-arg", "pub-only-via-pem-arg"],
 )
 def test_ssh_identity_reads_pub_directly_without_keygen(
     mock_common_state, mocker, tmp_path, filename, arg_name
@@ -1049,14 +1071,22 @@ def test_ssh_pub_fifo_identity_reads_once_in_proxy_mode(mock_common_state, tmp_p
 
 @POSIX_ONLY
 @NON_ROOT
-def test_ssh_unreadable_pub_with_private_key_derives_pubkey(
-    mock_common_state, mocker, tmp_path
+@pytest.mark.parametrize("problem", ["unreadable", "not-utf8", "unsearchable-target"])
+def test_ssh_unusable_pub_with_private_key_derives_pubkey(
+    mock_common_state, mocker, tmp_path, problem
 ):
     key = tmp_path / "id_test"
     pub = tmp_path / "id_test.pub"
+    locked = tmp_path / "locked"
+    locked.mkdir()
     key.write_text("priv")
-    pub.write_text("ssh-ed25519 AAAAunreadable user@host\n")
-    pub.chmod(0o000)
+    if problem == "unsearchable-target":
+        pub.symlink_to(locked / "id_test.pub")
+    pub.write_bytes(b"\xff" if problem == "not-utf8" else b"ssh-ed25519 AAAApub\n")
+    if problem == "unreadable":
+        pub.chmod(0o000)
+    elif problem == "unsearchable-target":
+        locked.chmod(0o000)
     mock_run = mocker.patch.object(
         subprocess,
         "run",
@@ -1071,6 +1101,7 @@ def test_ssh_unreadable_pub_with_private_key_derives_pubkey(
             mock_common_state, "--proxy-mode", "-i", str(key)
         )
     finally:
+        locked.chmod(0o700)
         pub.chmod(0o644)
 
     assert (result.exit_code, proxy_result.exit_code) == (0, 0)
@@ -1080,18 +1111,39 @@ def test_ssh_unreadable_pub_with_private_key_derives_pubkey(
 
 @POSIX_ONLY
 @NON_ROOT
-def test_ssh_unreadable_pub_without_private_key_exits_cleanly(
-    mock_common_state, mocker, tmp_path
+@pytest.mark.parametrize(
+    ("name", "locked_name", "exists_hides_errors"),
+    [
+        ("id_test.pub", "id_test.pub", False),
+        ("keys/id_test", "keys", False),
+        ("keys/id_test", "keys", True),
+    ],
+    ids=["unreadable-pub", "unsearchable-dir", "unsearchable-dir-python-3.14"],
+)
+def test_ssh_unreadable_identity_exits_cleanly(
+    mock_common_state,
+    mocker,
+    monkeypatch,
+    tmp_path,
+    name,
+    locked_name,
+    exists_hides_errors,
 ):
-    pub = tmp_path / "id_test.pub"
-    pub.write_text("ssh-ed25519 AAAAunreadable user@host\n")
-    pub.chmod(0o000)
+    target = tmp_path / name
+    target.parent.mkdir(exist_ok=True)
+    target.write_text("ssh-ed25519 AAAAunreadable user@host\n")
+    if exists_hides_errors:
+        monkeypatch.setattr(Path, "exists", lambda p: os.path.exists(p))
+        monkeypatch.setattr(Path, "is_dir", lambda p: os.path.isdir(p))
+        monkeypatch.setattr(Path, "is_file", lambda p: os.path.isfile(p))
+    locked = tmp_path / locked_name
+    locked.chmod(0o000)
     try:
-        stderr = _exit_before_session(mock_common_state, mocker, "-i", str(pub))
+        stderr = _exit_before_session(mock_common_state, mocker, "-i", str(target))
     finally:
-        pub.chmod(0o644)
+        locked.chmod(0o700)
 
-    assert f"[colab] --identity {pub}: {DENIED}." in stderr
+    assert f"[colab] --identity {target}: {DENIED}." in stderr
 
 
 def test_publish_on_windows_uses_hard_link(mocker, tmp_path):
@@ -1139,10 +1191,13 @@ def test_ssh_without_usable_key_generates_one_then_reuses_it(
         ["ssh-keygen", "-t", "ecdsa", "-b", "384", "-N", "", "-C", "colab-cli", "-f"]
     ]
     assert [c.kwargs["stdin"] for c in _generate_calls(keygen)] == [subprocess.DEVNULL]
+    assert [c.kwargs["timeout"] for c in _generate_calls(keygen)] == [30]
     assert {p: v for p, v in after.items() if p in before} == before
     assert sorted(p.name for p in set(after) - set(before)) == [KEY, f"{KEY}.pub"]
     assert _snapshot(home / ".ssh") == after
-    assert ("Colab runtimes may reject them" in result.stderr) is expect_rsa_notice
+    assert (
+        "RSA keys automatically because Colab runtimes may reject them" in result.stderr
+    ) is expect_rsa_notice
     assert result.stderr.count(f"IdentityFile {ssh_module._COLAB_KEY}") == 1
     assert str(home) not in result.stderr
     assert result.stdout == reuse.stdout == reuse.stderr == ""
@@ -1200,22 +1255,31 @@ def test_ssh_keygen_failure_exits_before_creating_a_session(
     stderr = _exit_before_session(mock_common_state, mocker)
 
     assert (
-        f"failed for {ssh_module._COLAB_KEY}; pass --identity.\n"
+        f"failed for ~/.ssh/{KEY}; pass --identity.\n"
         "[colab] ssh-keygen: Saving key failed"
     ) in stderr
     assert _snapshot(ssh_dir) == before
 
 
-def test_ssh_keygen_timeout_exits_before_creating_a_session(
-    mock_common_state, mocker, monkeypatch, tmp_path, keygen
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.TimeoutExpired(["ssh-keygen"], 30),
+        PermissionError(errno.EACCES, DENIED),
+        OSError(errno.ENOEXEC, "Exec format error"),
+    ],
+    ids=["timeout", "not-executable", "bad-format"],
+)
+def test_ssh_keygen_timeout_or_start_failure_exits_before_creating_a_session(
+    mock_common_state, mocker, monkeypatch, tmp_path, keygen, error
 ):
     ssh_dir = _home(monkeypatch, tmp_path) / ".ssh"
     before = _snapshot(ssh_dir)
-    keygen.side_effect = subprocess.TimeoutExpired(["ssh-keygen"], 30)
+    keygen.side_effect = error
 
     stderr = _exit_before_session(mock_common_state, mocker)
 
-    assert f"failed for {ssh_module._COLAB_KEY}; pass --identity." in stderr
+    assert f"failed for ~/.ssh/{KEY}; pass --identity." in stderr
     assert _snapshot(ssh_dir) == before
 
 
@@ -1368,18 +1432,27 @@ def test_parallel_run_uses_key_when_race_loses_to_complete_pair(
     assert sorted(p.name for p in ssh_dir.iterdir()) == [KEY, f"{KEY}.pub"]
 
 
+@pytest.mark.parametrize(
+    "poll", [1, ssh_module._KEY_WAIT_POLLS], ids=["first-poll", "last-poll"]
+)
 def test_parallel_run_uses_key_when_pub_appears_while_waiting(
-    mock_common_state, mocker, monkeypatch, tmp_path, keygen
+    mock_common_state, mocker, monkeypatch, tmp_path, keygen, poll
 ):
     ssh_dir = _home(monkeypatch, tmp_path) / ".ssh"
     key, pub = ssh_dir / KEY, ssh_dir / f"{KEY}.pub"
     sleep = mocker.patch.object(time, "sleep", autospec=True)
-    sleep.side_effect = lambda _: pub.write_text("other")
+
+    def publish_pub(_):
+        if sleep.call_count == poll:
+            pub.write_text("other")
+
+    sleep.side_effect = publish_pub
     _parallel_run_writes(keygen, key)
 
     result, call, _ = _invoke(mock_common_state)
 
     assert result.exit_code == 0, result.output
+    assert sleep.call_count == poll
     assert _ssh_identity(mock_common_state, call) == str(key)
     assert result.stderr == ""
     assert key.read_text() == "other"
@@ -1468,7 +1541,7 @@ def test_failing_ssh_keygen_ignores_cleanup_error(
 
     stderr = _exit_before_session(mock_common_state, mocker)
 
-    assert f"failed for {ssh_module._COLAB_KEY}" in stderr
+    assert f"failed for ~/.ssh/{KEY}" in stderr
 
 
 @pytest.mark.parametrize(

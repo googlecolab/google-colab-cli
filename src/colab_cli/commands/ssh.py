@@ -91,7 +91,7 @@ def _identity_paths(identity: str) -> tuple[Path, Path]:
     expanded = Path(os.path.expanduser(identity))
     if expanded.suffix == ".pub":
         return expanded.with_suffix(""), expanded
-    return expanded, expanded.with_suffix(".pub")
+    return expanded, expanded.parent / f"{expanded.stem}.pub"
 
 
 def _require_identity_file(identity: str) -> None:
@@ -102,30 +102,33 @@ def _require_identity_file(identity: str) -> None:
 
     Raises:
       typer.Exit: If neither a private key file nor a non-empty ``.pub`` file
-        exists (exit code 2).
+        exists, or checking or reading them fails (exit code 2).
     """
     if not identity:
-        typer.echo("[colab] --identity : file not found.", err=True)
+        typer.echo("[colab] --identity: the path is empty.", err=True)
         raise typer.Exit(code=2)
     priv_path, pub_path = _identity_paths(identity)
-    if priv_path.exists() and not priv_path.is_dir():
-        return
-    if pub_path.is_file():
-        try:
+    path = os.path.expanduser(identity)
+    try:
+        if priv_path.exists() and not priv_path.is_dir():
+            return
+        if pub_path.is_file():
             if pub_path.read_bytes().strip():
                 return
-        except OSError as e:
-            typer.echo(
-                f"[colab] --identity {pub_path}: {e.strerror or e}.",
-                err=True,
-            )
-            raise typer.Exit(code=2)
-    elif pub_path.exists() and not pub_path.is_dir():
-        return
-    typer.echo(
-        f"[colab] --identity {os.path.expanduser(identity)}: file not found.",
-        err=True,
-    )
+            path = str(pub_path)
+            problem = "the public key is blank and there is no private key"
+        elif pub_path.exists() and not pub_path.is_dir():
+            return
+        elif os.path.isdir(path):
+            problem = "is a directory"
+        else:
+            problem = "file not found"
+            # From Python 3.14, exists() returns False instead of raising.
+            with contextlib.suppress(FileNotFoundError, NotADirectoryError):
+                os.stat(priv_path)
+    except OSError as e:
+        path, problem = e.filename or pub_path, e.strerror or e
+    typer.echo(f"[colab] --identity {path}: {problem}.", err=True)
     raise typer.Exit(code=2)
 
 
@@ -155,7 +158,7 @@ def _pubkey_from_identity(identity: str) -> str:
             text=True,
             timeout=30,
         )
-    except (FileNotFoundError, subprocess.SubprocessError) as e:
+    except (OSError, UnicodeDecodeError, subprocess.SubprocessError) as e:
         typer.echo(
             f"[colab] failed to derive public key from {identity}: {e}",
             err=True,
@@ -260,7 +263,8 @@ def _publish(src: str, dst: str, mode: int) -> None:
 
     Raises:
       FileExistsError: If ``dst`` already exists.
-      OSError: If linking, opening, writing, or removing on cleanup fails.
+      OSError: If linking, opening, or writing fails. An error from removing a
+        partly written ``dst`` is ignored.
     """
     if sys.platform == "win32":
         os.link(src, dst)
@@ -283,7 +287,8 @@ def _run_ssh_keygen(key: str) -> None:
       key: Temporary private key file path passed to ``ssh-keygen -f``.
 
     Raises:
-      typer.Exit: If ``ssh-keygen`` is missing or exits non-zero (exit code 2).
+      typer.Exit: If ``ssh-keygen`` cannot be started, times out, or exits
+        non-zero (exit code 2).
     """
     try:
         subprocess.run(
@@ -306,7 +311,7 @@ def _run_ssh_keygen(key: str) -> None:
             text=True,
             timeout=30,
         )
-    except (FileNotFoundError, subprocess.SubprocessError) as e:
+    except (OSError, subprocess.SubprocessError) as e:
         msg = f"[colab] ssh-keygen failed for {_COLAB_KEY}; pass --identity."
         typer.echo(msg, err=True)
         if isinstance(e, subprocess.CalledProcessError) and e.stderr:
@@ -442,8 +447,8 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
         if not identity:
             return _pubkey_from_identity(identity)
         priv_path, pub_path = _identity_paths(identity)
-        if pub_path.exists() and not pub_path.is_dir():
-            with contextlib.suppress(OSError):
+        with contextlib.suppress(OSError, UnicodeDecodeError):
+            if pub_path.exists() and not pub_path.is_dir():
                 if pubkey := pub_path.read_text().strip():
                     return pubkey
         target = str(priv_path) if priv_path.exists() else identity
