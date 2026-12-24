@@ -450,20 +450,35 @@ class Client:
                     notebook_hash, assignment.token, variant, accelerator, shape
                 )
                 break
-            except (ColabRequestError, requests.exceptions.ReadTimeout) as e:
+            except (
+                ColabRequestError,
+                requests.exceptions.ReadTimeout,
+                requests.exceptions.ConnectionError,
+            ) as e:
                 status = (
                     get_status_code(e) if isinstance(e, ColabRequestError) else None
                 )
                 if status == 412:
                     raise TooManyAssignmentsError(str(e))
-                retryable = isinstance(
-                    e, requests.exceptions.ReadTimeout
-                ) or status in (502, 503, 504)
+                retryable = (
+                    isinstance(e, requests.exceptions.ReadTimeout)
+                    or (
+                        isinstance(e, requests.exceptions.ConnectionError)
+                        and not isinstance(
+                            e,
+                            (
+                                requests.exceptions.SSLError,
+                                requests.exceptions.ProxyError,
+                            ),
+                        )
+                    )
+                    or status in (502, 503, 504)
+                )
                 if not retryable or attempt >= retries:
                     raise
                 delay = backoff * (2**attempt)
                 self.logger.warning(
-                    "Assignment request failed; retrying in %.0fs", delay
+                    "Assignment request failed (%s); retrying in %.0fs", e, delay
                 )
                 time.sleep(delay)
                 # Reconcile an uncertain POST before submitting the same request again.
