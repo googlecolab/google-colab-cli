@@ -12,6 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import http.client
 import json
 import uuid
 from unittest.mock import MagicMock
@@ -193,6 +194,106 @@ def test_assign_retries_can_be_disabled(client, mocker, monkeypatch):
     )
     sleep = mocker.patch("time.sleep")
     with pytest.raises(requests.exceptions.ReadTimeout):
+        client.assign(uuid.uuid4())
+    get.assert_called_once()
+    post.assert_called_once()
+    sleep.assert_not_called()
+
+
+def test_assign_recovers_after_remote_disconnected(client, mocker, monkeypatch):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "3")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "10")
+    recovered = allocated_assignment()
+    get = mocker.patch.object(
+        client, "_get_assignment", side_effect=[pending_assignment(), recovered]
+    )
+    error = requests.exceptions.ConnectionError(
+        "Connection aborted.",
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
+    )
+    post = mocker.patch.object(client, "_post_assignment", side_effect=error)
+    sleep = mocker.patch("time.sleep")
+    notebook = uuid.uuid4()
+    assert client.assign(notebook) is recovered
+    assert get.call_count == 2
+    post.assert_called_once()
+    sleep.assert_called_once_with(10)
+
+
+def test_assign_retries_after_remote_disconnected_and_succeeds(
+    client, mocker, monkeypatch
+):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "2")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "5")
+    get = mocker.patch.object(
+        client,
+        "_get_assignment",
+        side_effect=[pending_assignment("first"), pending_assignment("fresh")],
+    )
+    result = PostAssignmentResponse(
+        accelerator="A100",
+        endpoint="new",
+        variant=1,
+        runtimeProxyInfo={
+            "token": "proxy",
+            "tokenExpiresInSeconds": 3600,
+            "url": "http://backend",
+        },
+    )
+    error = requests.exceptions.ConnectionError(
+        "Connection aborted.",
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
+    )
+    post = mocker.patch.object(client, "_post_assignment", side_effect=[error, result])
+    sleep = mocker.patch("time.sleep")
+    notebook = uuid.uuid4()
+    assert client.assign(notebook) is result
+    assert get.call_count == 2
+    assert [call.args[:2] for call in post.call_args_list] == [
+        (notebook, "first"),
+        (notebook, "fresh"),
+    ]
+    sleep.assert_called_once_with(5)
+
+
+def test_assign_exhausts_retries_on_connection_error(client, mocker, monkeypatch):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "2")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "10")
+    mocker.patch.object(
+        client,
+        "_get_assignment",
+        side_effect=[pending_assignment(str(i)) for i in range(3)],
+    )
+    error = requests.exceptions.ConnectionError(
+        "Connection aborted.",
+        http.client.RemoteDisconnected("Remote end closed connection without response"),
+    )
+    post = mocker.patch.object(client, "_post_assignment", side_effect=error)
+    sleep = mocker.patch("time.sleep")
+    notebook = uuid.uuid4()
+    with pytest.raises(requests.exceptions.ConnectionError):
+        client.assign(notebook)
+    assert [call.args[:2] for call in post.call_args_list] == [
+        (notebook, "0"),
+        (notebook, "1"),
+        (notebook, "2"),
+    ]
+    assert [call.args[0] for call in sleep.call_args_list] == [10, 20]
+
+
+@pytest.mark.parametrize(
+    "exc_cls",
+    [requests.exceptions.SSLError, requests.exceptions.ProxyError],
+)
+def test_assign_does_not_retry_ssl_or_proxy_errors(client, mocker, exc_cls):
+    get = mocker.patch.object(
+        client, "_get_assignment", return_value=pending_assignment()
+    )
+    post = mocker.patch.object(
+        client, "_post_assignment", side_effect=exc_cls("non-transient")
+    )
+    sleep = mocker.patch("time.sleep")
+    with pytest.raises(exc_cls):
         client.assign(uuid.uuid4())
     get.assert_called_once()
     post.assert_called_once()
