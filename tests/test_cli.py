@@ -667,6 +667,12 @@ def test_cli_upload(mock_contents_class, mock_isfile, mock_store, mock_common_st
     )
     assert "Uploaded 'local.txt' to 'remote.txt'" in result.output
 
+    mock_common_state.get_session.reset_mock()
+    mock_contents_class.call_args.kwargs["refresh_session"]()
+    mock_common_state.get_session.assert_called_once_with(
+        "s1", ignore_missing_session=True
+    )
+
 
 @patch("colab_cli.commands.files.ContentsClient")
 def test_cli_download(mock_contents_class, mock_store, mock_common_state):
@@ -731,6 +737,12 @@ def test_cli_edit_with_changes(
     mock_contents_class.return_value.download.assert_called_once()
     mock_contents_class.return_value.upload.assert_called_once()
     assert "Edited and uploaded 'remote.txt'" in result.output
+
+    mock_common_state.get_session.reset_mock()
+    mock_contents_class.call_args.kwargs["refresh_session"]()
+    mock_common_state.get_session.assert_called_once_with(
+        "s1", ignore_missing_session=True
+    )
 
 
 def _make_400_error(message="Bad Request"):
