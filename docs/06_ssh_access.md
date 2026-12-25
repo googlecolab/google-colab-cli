@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-25: Fixed `--proxy-mode --rm` leaking the runtime when a terminating signal arrives while teardown is already running. The handler ran on top of the in-progress stop, found it started, and called `os._exit(0)` before `unassign`. Ctrl-C on `ssh HOST CMD` (no PTY) triggers it: ssh and its ProxyCommand both get SIGINT, and ssh then sends SIGHUP as it exits. A handler that finds teardown already started now returns, so the interrupted stop finishes and the process then exits. Added lifecycle tests H in `tests/test_ssh_lifecycle.py`, including one that sends a real SIGHUP to a child process mid-teardown; verified with OpenSSH 10.6 client and server, where Ctrl-C leaked the runtime 5/5 times before the fix and 0/5 after.
 2026-12-05: `colab ssh` now passes `-o ControlMaster=no -o ControlPath=none` so `Host *` multiplexing in `~/.ssh/config` cannot route commands for one session to another session's runtime (discussion #247).
 2026-12-04: `colab ssh` no longer sends an `Origin` header on the `/colab/ssh` upgrade (`suppress_origin=True`); the runtime rejects an upgrade that carries one with HTTP 403.
 2026-11-27: Fixed `colab ssh` under Git for Windows' MSYS `ssh` (`/usr/bin/ssh` in Git Bash): ProxyCommand path arguments now use forward slashes on Windows (bash stripped the backslashes, failing with `D:Projects...python.exe: not found`), and `UserKnownHostsFile` is `/dev/null` when `ssh.exe` is an MSYS/Cygwin build (it wrote the host key to a `./nul` file). Native Windows OpenSSH keeps `nul`. Verified live from Git Bash and PowerShell (OpenSSH_for_Windows 9.5), and `integration/repro_windows_ssh/test.py` passed.
@@ -125,7 +126,13 @@ session (never creating one); every word from CMD on goes to CMD, flags too.
     would terminate the process before the teardown `finally` ran — leaking the
     runtime. `--rm` therefore installs
    handlers for the available SIGHUP/SIGTERM/SIGINT signals that run the stop,
-   idempotent with the `finally`. `SIGKILL` cannot be intercepted, so a `kill -9`/hard crash can
+   idempotent with the `finally`. A signal that arrives while teardown is
+   already running (the `finally` after the WebSocket closed, or the handler
+   for an earlier signal, as with Ctrl-C followed by ssh's own SIGHUP) returns
+   and lets that teardown finish; exiting there would cut the stop short. The
+   stop's HTTP calls are bounded by the request timeout (120 s per call by
+   default, `COLAB_CLI_REQUEST_TIMEOUT` to change it).
+   `SIGKILL` cannot be intercepted, so a `kill -9`/hard crash can
    still leak; a normal disconnect is SIGHUP and is handled.
    Windows has no SIGHUP, so registration skips it and retains SIGTERM/SIGINT.
    Forced process termination on Windows can also bypass cleanup; this change
@@ -176,6 +183,13 @@ Bare `colab ssh` create vs reuse vs ambiguous; `--gpu/--tpu` passthrough; `--rm`
 stop-on-exit; and the `--proxy-mode` matrix — create-if-missing with `-s NAME`,
 reuse of an existing session, `--gpu` passthrough, `--rm` teardown, and the
 SIGHUP cleanup handler being installed only under `--rm`.
+
+### Lifecycle tests (`tests/test_ssh_lifecycle.py`)
+`--rm` teardown survives an exception, exit-code propagation, stdout
+cleanliness in `--proxy-mode`, auto-create failure before connect, `--rm`
+idempotency, and (H) a signal that arrives mid-teardown, from the `finally`
+or from an earlier signal's handler, lets the stop finish before exiting. One
+H test sends a real SIGHUP to a child process during a slow stop.
 
 ### Working-directory tests (`tests/test_ssh_workdir.py`)
 Interactive `ssh` forces a PTY (`-t`) and runs a `cd /content` remote command
