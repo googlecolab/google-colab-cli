@@ -30,8 +30,16 @@ test_run.py enforces for `colab run`:
 * F. --rm teardown is idempotent across the signal path and the finally path.
 * G. --proxy-mode --rm stops a *reused* session too, not just an auto-created
   one.
+* H. a signal that arrives while --rm teardown is running lets it finish
+  instead of exiting mid-stop.
 """
 
+import os
+import signal
+import subprocess
+import sys
+import textwrap
+import time
 from unittest.mock import MagicMock
 
 from colab_cli.cli import app
@@ -269,3 +277,177 @@ def test_proxy_mode_rm_stops_reused_session(mock_common_state, mocker):
     result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "colab", "--rm"])
     assert result.exit_code == 0
     stop.assert_called_once_with(session="colab")
+
+
+# --- H. a signal during --rm teardown lets the teardown finish ---------------
+
+_TERMINATING_SIGNALS = [
+    getattr(signal, name)
+    for name in ("SIGHUP", "SIGTERM", "SIGINT")
+    if hasattr(signal, name)
+]
+
+
+def _capture_rm_handlers(mocker):
+    handlers = {}
+    mocker.patch(
+        "signal.signal", side_effect=lambda sig, h: handlers.__setitem__(sig, h)
+    )
+    return handlers
+
+
+@pytest.mark.parametrize("sig", _TERMINATING_SIGNALS, ids=lambda s: s.name)
+def test_proxy_mode_rm_signal_during_finally_teardown_lets_it_finish(
+    mock_common_state, mocker, sig
+):
+    """The WebSocket closed first, so the finally clause is stopping the
+    runtime when OpenSSH's SIGHUP (or a SIGTERM/SIGINT) arrives. Exiting then
+    would cut the stop short and leak the runtime."""
+    mock_common_state.store.get.return_value = _make_session("colab-ephem")
+    handlers = _capture_rm_handlers(mocker)
+    events = []
+    exit_ = mocker.patch("os._exit", side_effect=lambda c: events.append(f"exit:{c}"))
+
+    def stop(session):
+        events.append("stop:start")
+        handlers[sig](sig, None)
+        events.append("stop:end")
+
+    mocker.patch("colab_cli.commands.session.stop", side_effect=stop)
+    _patch_proxy(mocker)
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "colab-ephem", "--rm"])
+
+    assert result.exit_code == 0
+    assert events == ["stop:start", "stop:end"]
+    exit_.assert_not_called()
+
+
+def test_proxy_mode_rm_second_signal_during_signal_teardown_lets_it_finish(
+    mock_common_state, mocker
+):
+    """Ctrl-C in `ssh host cmd` (no PTY) sends SIGINT to ssh and its
+    ProxyCommand; ssh then exits and sends SIGHUP while the SIGINT handler is
+    still stopping the runtime. The nested handler must not exit."""
+    mock_common_state.store.get.return_value = _make_session("colab-ephem")
+    handlers = _capture_rm_handlers(mocker)
+    first = getattr(signal, "SIGINT")
+    second = getattr(signal, "SIGHUP", signal.SIGTERM)
+    events = []
+    mocker.patch("os._exit", side_effect=lambda c: events.append(f"exit:{c}"))
+
+    def stop(session):
+        events.append("stop:start")
+        handlers[second](second, None)
+        events.append("stop:end")
+
+    def bridge(ws):
+        handlers[first](first, None)
+        return 0
+
+    mocker.patch("colab_cli.commands.session.stop", side_effect=stop)
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
+    mocker.patch.object(ssh_module, "_connect_websocket", return_value=MagicMock())
+    mocker.patch.object(ssh_module, "_bridge_proxy_mode", side_effect=bridge)
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "colab-ephem", "--rm"])
+
+    assert result.exit_code == 0
+    assert events == ["stop:start", "stop:end", "exit:0"]
+
+
+def test_proxy_mode_rm_signal_before_teardown_stops_then_exits(
+    mock_common_state, mocker
+):
+    """A signal while the bridge is still open runs the stop in the handler,
+    then exits 0 once the stop has returned."""
+    mock_common_state.store.get.return_value = _make_session("colab-ephem")
+    handlers = _capture_rm_handlers(mocker)
+    sig = getattr(signal, "SIGHUP", signal.SIGTERM)
+    events = []
+    mocker.patch("os._exit", side_effect=lambda c: events.append(f"exit:{c}"))
+    mocker.patch(
+        "colab_cli.commands.session.stop",
+        side_effect=lambda session: events.append("stop"),
+    )
+    mocker.patch.object(ssh_module, "_resolve_pubkey", return_value="pk")
+    mocker.patch.object(ssh_module, "_connect_websocket", return_value=MagicMock())
+    mocker.patch.object(
+        ssh_module,
+        "_bridge_proxy_mode",
+        side_effect=lambda ws: handlers[sig](sig, None) or 0,
+    )
+
+    result = runner.invoke(app, ["ssh", "--proxy-mode", "-s", "colab-ephem", "--rm"])
+
+    assert result.exit_code == 0
+    assert events == ["stop", "exit:0"]
+
+
+_REAL_SIGNAL_CHILD = textwrap.dedent(
+    """
+    import os, sys, time
+    from unittest import mock
+
+    import websocket
+
+    from colab_cli.commands import ssh as ssh_module
+    from colab_cli.state import SessionState
+
+    workdir = sys.argv[1]
+
+    def mark(name):
+        open(os.path.join(workdir, name), "w").close()
+
+    def slow_stop(session):
+        mark("stop_started")
+        time.sleep(float(sys.argv[2]))
+        mark("stop_done")
+
+    class ClosedWebSocket:
+        def recv_data(self, control_frame=True):
+            return websocket.ABNF.OPCODE_CLOSE, b""
+
+        def send_binary(self, data):
+            pass
+
+        def close(self):
+            pass
+
+    session = SessionState(
+        name="colab-ephem", token="t", url="https://x.invalid", endpoint="ep"
+    )
+    with (
+        mock.patch("colab_cli.commands.session.stop", side_effect=slow_stop),
+        mock.patch.object(ssh_module, "_resolve_pubkey", return_value="pk"),
+        mock.patch.object(
+            ssh_module, "_connect_websocket", return_value=ClosedWebSocket()
+        ),
+    ):
+        ssh_module._run_proxy_bridge(session, identity=None, rm=True)
+    mark("returned")
+    """
+)
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGHUP"), reason="POSIX signals only")
+def test_proxy_mode_rm_real_sighup_during_teardown_lets_it_finish(tmp_path):
+    """Same contract as above with a real process and a real SIGHUP: the
+    signal machinery itself is not mocked, only the stop's network calls."""
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _REAL_SIGNAL_CHILD, str(tmp_path), "1.0"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.PIPE,
+    )
+    deadline = time.monotonic() + 30
+    while not (tmp_path / "stop_started").exists():
+        assert proc.poll() is None, proc.stderr.read().decode()
+        assert time.monotonic() < deadline, "teardown never started"
+        time.sleep(0.01)
+
+    os.kill(proc.pid, signal.SIGHUP)
+    proc.wait(timeout=30)
+
+    assert (tmp_path / "stop_done").exists(), "the process exited mid-stop"
+    assert proc.returncode == 0

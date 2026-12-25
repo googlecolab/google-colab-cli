@@ -679,7 +679,7 @@ def _warn_accelerator_ignored(
         )
 
 
-def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
+def _install_rm_signal_handlers(do_rm: Callable[[], bool]) -> None:
     """Routes terminating signals to ``do_rm`` then a clean exit.
 
     OpenSSH ends a ProxyCommand on disconnect by sending SIGHUP (not just
@@ -688,13 +688,21 @@ def _install_rm_signal_handlers(do_rm: Callable[[], None]) -> None:
     SIGHUP/SIGTERM/SIGINT into ``do_rm`` + ``os._exit`` so ``--rm`` teardown
     always runs.
 
+    A signal can also arrive while teardown is already running: in the
+    bridge's ``finally`` after the WebSocket closed, or in the handler for an
+    earlier signal (Ctrl-C, then the SIGHUP ssh sends as it exits). Python
+    runs the handler on top of that teardown, so exiting there would cut the
+    stop short and leak the runtime. The handler returns instead, the
+    interrupted teardown resumes, and the process exits once it is done.
+
     Args:
-      do_rm: Idempotent teardown callback to run before exiting.
+      do_rm: Idempotent teardown callback. Returns True if this call ran the
+        teardown, False if teardown had already started.
     """
 
     def _on_signal(signum, frame):
-        do_rm()
-        os._exit(0)
+        if do_rm():
+            os._exit(0)
 
     for name in ("SIGHUP", "SIGTERM", "SIGINT"):
         sig = getattr(signal, name, None)
@@ -726,11 +734,13 @@ def _run_proxy_bridge(
     # path. Output goes to stderr because our stdout is the ssh byte stream.
     done = {"stopped": False}
 
-    def _do_rm() -> None:
-        if rm and not done["stopped"]:
-            done["stopped"] = True
-            with contextlib.redirect_stdout(sys.stderr):
-                _stop_session(s.name)
+    def _do_rm() -> bool:
+        if not rm or done["stopped"]:
+            return False
+        done["stopped"] = True
+        with contextlib.redirect_stdout(sys.stderr):
+            _stop_session(s.name)
+        return True
 
     if rm:
         _install_rm_signal_handlers(_do_rm)
