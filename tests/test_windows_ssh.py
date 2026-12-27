@@ -167,7 +167,7 @@ def test_windows_openssh_starts_proxy(tmp_path, windows_python, monkeypatch):
         [
             "ssh",
             "-F",
-            os.devnull,
+            ssh._ssh_null_device(),
             "-o",
             f"ProxyCommand={command}",
             "-o",
