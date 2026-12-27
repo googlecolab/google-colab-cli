@@ -66,6 +66,12 @@ PUBKEY = (
 TOKEN = "WIRE_CONTRACT_TOKEN_abc123"
 
 _WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+"""Seconds the loopback server waits for the CLI child to connect.
+
+A cold `python -m colab_cli.cli` child can take well over 10s to import on
+Windows, so a short accept window fails before the child ever connects.
+"""
+_ACCEPT_TIMEOUT = 55
 
 
 # --- loopback capture server -------------------------------------------------
@@ -142,7 +148,7 @@ class LoopbackWSServer:
         return self
 
     def _serve(self) -> None:
-        self._sock.settimeout(10)
+        self._sock.settimeout(_ACCEPT_TIMEOUT)
         try:
             conn, _ = self._sock.accept()
         except OSError:

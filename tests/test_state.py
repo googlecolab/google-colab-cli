@@ -255,6 +255,11 @@ def test_no_fcntl_import_in_state_module():
     assert not hasattr(state_module, "fcntl")
 
 
+# A spawned child re-imports the test module; on Windows that alone can take
+# longer than a few seconds.
+_SPAWN_TIMEOUT = 60
+
+
 def _mp_hold_write_lock(lock_path, hold_for, acquired_evt, release_evt):
     rw = filelock.ReadWriteLock(lock_path)
     with rw.write_lock():
@@ -281,7 +286,7 @@ def test_write_lock_blocks_across_processes(temp_config):
     )
     holder.start()
     try:
-        assert acquired.wait(timeout=5), "holder process never acquired the lock"
+        assert acquired.wait(timeout=_SPAWN_TIMEOUT), "holder never acquired the lock"
 
         finished = threading.Event()
 
@@ -328,7 +333,9 @@ def test_readers_are_concurrent_across_processes(temp_config):
     )
     holder.start()
     try:
-        assert acquired.wait(timeout=5), "holder process never acquired the read lock"
+        assert acquired.wait(timeout=_SPAWN_TIMEOUT), (
+            "holder process never acquired the read lock"
+        )
 
         done = threading.Event()
         result = {}

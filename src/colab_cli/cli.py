@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import os
+import sys
 from typing import Optional
 
 import click
@@ -173,7 +174,29 @@ utility.register(app)
 usage.register(app)
 
 
+def _use_utf8_for_redirected_stdio() -> None:
+    """Speak UTF-8 on redirected stdio on Windows.
+
+    Windows consoles already get UTF-8 text from Python, but pipes and files
+    default to the legacy ANSI code page (e.g. cp1252). Kernel output, piped
+    code and the bundled docs are UTF-8, so `colab exec | ...` and
+    `colab skill > file` would otherwise crash with `UnicodeEncodeError` or
+    send mangled source to the kernel.
+    """
+    if sys.platform != "win32":
+        return
+    for stream in (sys.stdin, sys.stdout, sys.stderr):
+        if stream is None or not hasattr(stream, "reconfigure"):
+            continue
+        try:
+            if not stream.isatty():
+                stream.reconfigure(encoding="utf-8")
+        except (OSError, ValueError):
+            pass
+
+
 def main():
+    _use_utf8_for_redirected_stdio()
     app()
 
 

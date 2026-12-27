@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from contextlib import contextmanager
+import importlib.util
 import json
 import os
 import threading
@@ -979,6 +980,10 @@ def test_clear_oauth_token_removes_legacy_before_keyring_error(
     assert not legacy.exists()
 
 
+@pytest.mark.skipif(
+    importlib.util.find_spec("secretstorage") is None,
+    reason="spec=SecretService.Keyring needs secretstorage (Linux-only keyring dep)",
+)
 def test_clear_oauth_token_timeout_does_not_delete_after_timeout(
     mocker, monkeypatch, tmp_path, capsys
 ):

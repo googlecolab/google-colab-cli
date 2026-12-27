@@ -557,15 +557,15 @@ def _extract_command_names(help_output: str) -> list[str]:
             continue
         if in_commands:
             stripped = line.strip()
-            if stripped.startswith("╰") or stripped.startswith("`"):
+            if stripped.startswith(("╰", "└", "`", "+")):
                 break
-            # Lines look like:  "│ help        Show help for a command. │"
-            # Strip the rich box characters.
-            inner = stripped.strip("│").strip()
-            if not inner:
+            # Lines look like:  "│ help        Show help for a command. │".
+            # Rich draws square (└) or ASCII (|, +) boxes on Windows, and a
+            # wrapped description continues on a line with a blank name column.
+            inner = stripped.strip("│|")
+            if not inner.strip() or inner[1:2].isspace():
                 continue
-            tok = inner.split()[0]
-            names.append(tok)
+            names.append(inner.split()[0])
     return names
 
 
