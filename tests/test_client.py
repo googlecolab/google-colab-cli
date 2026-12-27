@@ -557,3 +557,168 @@ def test_requests_supports_socks5_proxy_adapter():
     adapter = requests.adapters.HTTPAdapter()
     manager = adapter.proxy_manager_for("socks5://127.0.0.1:1080")
     assert manager is not None
+
+
+def _listed_assignment(
+    endpoint: str = "gpu-g4-recovered",
+    accelerator: Accelerator = Accelerator.G4,
+    variant: int = 1,
+    shape: Shape = Shape.STANDARD,
+):
+    from colab_cli.client import ListedAssignment
+
+    return ListedAssignment(
+        accelerator=accelerator,
+        endpoint=endpoint,
+        variant=variant,
+        machineShape=shape,
+        runtimeProxyInfo={
+            "token": f"tok-{endpoint}",
+            "tokenExpiresInSeconds": 3600,
+            "url": f"https://{endpoint}.colab.dev",
+        },
+    )
+
+
+def test_assign_reconciles_via_list_assignments_after_503_when_get_stays_pending(
+    client, mocker, monkeypatch
+):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "3")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "0")
+    mocker.patch.object(
+        client,
+        "_get_assignment",
+        side_effect=[pending_assignment("t0"), pending_assignment("t1")],
+    )
+    post = mocker.patch.object(
+        client,
+        "_post_assignment",
+        side_effect=ColabRequestError(
+            "Service Unavailable",
+            request=None,
+            response=MagicMock(status_code=503),
+        ),
+    )
+    mocker.patch.object(
+        client,
+        "list_assignments",
+        return_value=[_listed_assignment("gpu-g4-new", Accelerator.G4)],
+    )
+    mocker.patch("time.sleep")
+
+    res = client.assign(
+        uuid.uuid4(),
+        variant=Variant.GPU,
+        accelerator=Accelerator.G4,
+        shape=Shape.STANDARD,
+    )
+    assert isinstance(res, Assignment)
+    assert res.endpoint == "gpu-g4-new"
+    assert res.runtime_proxy_info.token == "tok-gpu-g4-new"
+    post.assert_called_once()
+
+
+def test_assign_reconciles_via_list_assignments_on_retry_412(
+    client, mocker, monkeypatch
+):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "2")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "0")
+    mocker.patch.object(
+        client,
+        "_get_assignment",
+        side_effect=[pending_assignment("t0"), pending_assignment("t1")],
+    )
+    post = mocker.patch.object(
+        client,
+        "_post_assignment",
+        side_effect=[
+            ColabRequestError(
+                "Service Unavailable",
+                request=None,
+                response=MagicMock(status_code=503),
+            ),
+            ColabRequestError(
+                "Precondition Failed",
+                request=None,
+                response=MagicMock(status_code=412),
+            ),
+        ],
+    )
+    # First list_assignments() call (before retry POST) returns empty;
+    # second call (on retry 412) sees the newly provisioned G4.
+    mocker.patch.object(
+        client,
+        "list_assignments",
+        side_effect=[[], [_listed_assignment("gpu-g4-late", Accelerator.G4)]],
+    )
+    mocker.patch("time.sleep")
+
+    res = client.assign(
+        uuid.uuid4(),
+        variant=Variant.GPU,
+        accelerator=Accelerator.G4,
+        shape=Shape.STANDARD,
+    )
+    assert isinstance(res, Assignment)
+    assert res.endpoint == "gpu-g4-late"
+    assert post.call_count == 2
+
+
+def test_assign_reconcile_excludes_known_endpoints(client, mocker, monkeypatch):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "1")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "0")
+    mocker.patch.object(
+        client,
+        "_get_assignment",
+        side_effect=[pending_assignment("t0"), pending_assignment("t1")],
+    )
+    mocker.patch.object(
+        client,
+        "_post_assignment",
+        side_effect=[
+            ColabRequestError(
+                "Service Unavailable",
+                request=None,
+                response=MagicMock(status_code=503),
+            ),
+            ColabRequestError(
+                "Precondition Failed",
+                request=None,
+                response=MagicMock(status_code=412),
+            ),
+        ],
+    )
+    mocker.patch.object(
+        client,
+        "list_assignments",
+        return_value=[_listed_assignment("gpu-g4-existing", Accelerator.G4)],
+    )
+    mocker.patch("time.sleep")
+
+    with pytest.raises(TooManyAssignmentsError):
+        client.assign(
+            uuid.uuid4(),
+            variant=Variant.GPU,
+            accelerator=Accelerator.G4,
+            shape=Shape.STANDARD,
+            known_endpoints={"gpu-g4-existing"},
+        )
+
+
+def test_assign_retries_transient_connection_error(client, mocker, monkeypatch):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "1")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "0")
+    recovered = allocated_assignment()
+    mocker.patch.object(
+        client, "_get_assignment", side_effect=[pending_assignment("t0"), recovered]
+    )
+    post = mocker.patch.object(
+        client,
+        "_post_assignment",
+        side_effect=requests.exceptions.ConnectionError("RemoteDisconnected"),
+    )
+    mocker.patch("time.sleep")
+
+    res = client.assign(uuid.uuid4())
+    assert res is recovered
+    post.assert_called_once()

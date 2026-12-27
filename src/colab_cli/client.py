@@ -431,12 +431,58 @@ class Client:
             url, method="POST", headers=headers, schema=BaseModel
         )
 
+    def _reconcile_listed_assignment(
+        self,
+        variant: Optional[Variant],
+        accelerator: Optional[Accelerator],
+        shape: Optional[Shape],
+        known_endpoints: Optional[set[str]] = None,
+    ) -> Optional[Assignment]:
+        """Best-effort reconciliation via ``list_assignments()``.
+
+        When ``POST /tun/m/assign`` returns an uncertain error (e.g., 30s edge
+        proxy HTTP 503, ReadTimeout, or ConnectionError) while the backend
+        finishes provisioning the runtime, ``GET /tun/m/assign?nbh=...`` may
+        still return a pending ``GetAssignmentResponse`` instead of the live
+        ``Assignment``, causing the retry POST to fail with HTTP 412 and orphan
+        the newly allocated runtime.
+        """
+        try:
+            listed = self.list_assignments()
+        except Exception:
+            return None
+
+        excluded = known_endpoints or set()
+        target_variant = variant or Variant.DEFAULT
+        target_acc = accelerator or Accelerator.NONE
+        matches = [
+            a
+            for a in listed
+            if a.endpoint not in excluded
+            and a.variant.name == target_variant.value
+            and a.accelerator == target_acc
+            and (shape is None or a.machine_shape == shape)
+        ]
+        if len(matches) == 1:
+            match = matches[0]
+            self.logger.warning(
+                "Reconciled newly allocated runtime '%s' via list_assignments()",
+                match.endpoint,
+            )
+            return Assignment(
+                endpoint=match.endpoint,
+                runtimeProxyInfo=match.runtime_proxy_info,
+            )
+        return None
+
     def assign(
         self,
         notebook_hash: uuid.UUID,
         variant: Optional[Variant] = None,
         accelerator: Optional[Accelerator] = None,
         shape: Optional[Shape] = None,
+        *,
+        known_endpoints: Optional[set[str]] = None,
     ) -> Union[PostAssignmentResponse, Assignment]:
         assignment = self._get_assignment(notebook_hash, variant, accelerator, shape)
         if isinstance(assignment, Assignment):
@@ -450,14 +496,28 @@ class Client:
                     notebook_hash, assignment.token, variant, accelerator, shape
                 )
                 break
-            except (ColabRequestError, requests.exceptions.ReadTimeout) as e:
+            except (
+                ColabRequestError,
+                requests.exceptions.ReadTimeout,
+                requests.exceptions.ConnectionError,
+            ) as e:
                 status = (
                     get_status_code(e) if isinstance(e, ColabRequestError) else None
                 )
                 if status == 412:
+                    if attempt > 0:
+                        reconciled = self._reconcile_listed_assignment(
+                            variant, accelerator, shape, known_endpoints
+                        )
+                        if reconciled is not None:
+                            return reconciled
                     raise TooManyAssignmentsError(str(e))
                 retryable = isinstance(
-                    e, requests.exceptions.ReadTimeout
+                    e,
+                    (
+                        requests.exceptions.ReadTimeout,
+                        requests.exceptions.ConnectionError,
+                    ),
                 ) or status in (502, 503, 504)
                 if not retryable or attempt >= retries:
                     raise
@@ -472,6 +532,11 @@ class Client:
                 )
                 if isinstance(assignment, Assignment):
                     return assignment
+                reconciled = self._reconcile_listed_assignment(
+                    variant, accelerator, shape, known_endpoints
+                )
+                if reconciled is not None:
+                    return reconciled
 
         return res
 

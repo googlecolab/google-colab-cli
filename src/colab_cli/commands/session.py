@@ -122,12 +122,14 @@ def assign_runtime(
     variant: Variant,
     accelerator: Accelerator,
     shape: Optional[Shape],
+    known_endpoints: Optional[set[str]] = None,
 ) -> Union[PostAssignmentResponse, Assignment]:
     """Allocate a runtime via ``client.assign`` with actionable error handling."""
     try:
-        return client.assign(
-            uuid.uuid4(), variant=variant, accelerator=accelerator, shape=shape
-        )
+        kwargs = {"variant": variant, "accelerator": accelerator, "shape": shape}
+        if known_endpoints:
+            kwargs["known_endpoints"] = known_endpoints
+        return client.assign(uuid.uuid4(), **kwargs)
     except TooManyAssignmentsError:
         typer.echo(
             "[colab] Allocation refused (precondition failed). This can mean "
@@ -225,8 +227,13 @@ def new(
         )
 
     typer.echo(f"[colab] Creating session '{name}'...")
+    known_endpoints = {s.endpoint for s in state.store.list().values()}
     res = assign_runtime(
-        state.client, variant=variant, accelerator=accelerator, shape=shape
+        state.client,
+        variant=variant,
+        accelerator=accelerator,
+        shape=shape,
+        known_endpoints=known_endpoints or None,
     )
 
     if isinstance(res, PostAssignmentResponse):
@@ -441,7 +448,120 @@ def stop(
     typer.echo("[colab] Session terminated.")
 
 
+def attach(
+    endpoint: Annotated[
+        Optional[str],
+        typer.Argument(
+            help=(
+                "Server endpoint ID (from `colab sessions`) to attach. "
+                "Omit to auto-attach when exactly one untracked assignment exists."
+            )
+        ),
+    ] = None,
+    session: Annotated[
+        Optional[str],
+        typer.Option("-s", "--session", help="Local session name to assign"),
+    ] = None,
+):
+    """Attach an untracked server runtime into local state"""
+    from colab_cli.common import state
+
+    local_sessions, assignments = state.sync_sessions()
+    if not assignments:
+        typer.echo("[colab] No active sessions found on server.", err=True)
+        raise typer.Exit(code=1)
+
+    tracked_by_endpoint = {s.endpoint: name for name, s in local_sessions.items()}
+
+    if endpoint is not None:
+        match = next((a for a in assignments if a.endpoint == endpoint), None)
+        if match is None:
+            typer.echo(
+                f"[colab] Server endpoint '{endpoint}' not found. "
+                "Run `colab sessions` to list active assignments.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
+        if match.endpoint in tracked_by_endpoint:
+            existing_name = tracked_by_endpoint[match.endpoint]
+            typer.echo(
+                f"[colab] Endpoint '{match.endpoint}' is already tracked as "
+                f"session '{existing_name}'."
+            )
+            return
+    else:
+        untracked = [a for a in assignments if a.endpoint not in tracked_by_endpoint]
+        if not untracked:
+            typer.echo(
+                "[colab] All active server assignments are already tracked locally. "
+                "Run `colab status` to view them."
+            )
+            return
+        if len(untracked) > 1:
+            typer.echo(
+                "[colab] Multiple untracked server assignments found; specify an "
+                "endpoint (`colab attach <endpoint> [-s NAME]`):",
+                err=True,
+            )
+            for a in untracked:
+                typer.echo(
+                    "  "
+                    + _format_session_line(
+                        name="?",
+                        endpoint=a.endpoint,
+                        accelerator=a.accelerator.value,
+                        variant=a.variant.name,
+                        machine_shape=a.machine_shape.name,
+                    ),
+                    err=True,
+                )
+            raise typer.Exit(code=2)
+        match = untracked[0]
+
+    name = session or uuid.uuid4().hex[:6]
+    if state.store.get(name) is not None:
+        typer.echo(
+            f"[colab] Session '{name}' already exists locally. "
+            "Choose a different name with -s/--session.",
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    s = SessionState(
+        name=name,
+        token=match.runtime_proxy_info.token,
+        url=match.runtime_proxy_info.url,
+        endpoint=match.endpoint,
+        token_expires_at=match.runtime_proxy_info.expires_at(),
+        variant=match.variant.name,
+        accelerator=match.accelerator.value,
+        machine_shape=match.machine_shape.name,
+    )
+    state.store.add(s)
+    state.history.log_event(
+        name,
+        "session_attached",
+        {
+            "endpoint": match.endpoint,
+            "variant": s.variant,
+            "accelerator": s.accelerator,
+            "machine_shape": s.machine_shape,
+        },
+    )
+    typer.echo(f"[colab] Attached session '{name}' -> {match.endpoint}.")
+    typer.echo(
+        _format_session_line(
+            name=name,
+            endpoint=match.endpoint,
+            accelerator=s.accelerator,
+            variant=s.variant,
+            machine_shape=s.machine_shape,
+        )
+    )
+
+
 def register(app: typer.Typer):
+    app.command()(attach)
     app.command()(new)
     app.command(name="start", hidden=True)(new)
     app.command(name="sessions")(sessions_command)
