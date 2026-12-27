@@ -455,3 +455,25 @@ def test_cli_exec_timeout(mock_store, mock_runtime_class, mock_common_state, tmp
     mock_runtime.execute_code.assert_any_call(
         "print('hello')", output_hook=ANY, timeout=3600.0
     )
+
+
+def test_cli_exec_file_reads_utf8_regardless_of_locale(
+    mock_store, mock_runtime_class, mock_common_state, tmp_path
+):
+    """`exec -f` decodes scripts as UTF-8, not the locale code page (cp1252 on Windows)."""
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = []
+
+    source = "print('\u2713 \u6d4b\u8bd5 \U0001f680')"
+    script = tmp_path / "script.py"
+    script.write_text(source, encoding="utf-8")
+
+    result = runner.invoke(app, ["exec", "-s", "s1", "-f", str(script)])
+    assert result.exit_code == 0, result.output
+    mock_runtime.execute_code.assert_any_call(source, output_hook=ANY, timeout=30.0)
