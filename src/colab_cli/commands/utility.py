@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
+import time
 from typing import Optional
 
 import typer
@@ -19,7 +21,61 @@ from typing_extensions import Annotated
 
 from colab_cli import auto_update
 from colab_cli.auto_update import get_app_version
+from colab_cli.client import shape_display_label
 from colab_cli.common import state
+
+logger = logging.getLogger(__name__)
+
+_URL_OPEN_DEFAULT_CHECK_SECONDS = 5.0
+_URL_OPEN_POLL_INTERVAL_SECONDS = 1.0
+
+
+def _list_assignments_safe(client):
+    try:
+        return list(client.list_assignments())
+    except Exception as e:
+        logger.debug("Skipping post-open assignment check: %s", e)
+        return None
+
+
+def _poll_new_assignments(client, known_endpoints: set[str], check_seconds: float):
+    remaining = check_seconds
+    while remaining > 0:
+        interval = min(_URL_OPEN_POLL_INTERVAL_SECONDS, remaining)
+        try:
+            time.sleep(interval)
+        except KeyboardInterrupt:
+            return []
+        remaining -= interval
+        after = _list_assignments_safe(client)
+        if after is None:
+            return []
+        leaked = [a for a in after if a.endpoint not in known_endpoints]
+        if leaked:
+            return leaked
+    return []
+
+
+def _warn_leaked_assignments(session_name: str, leaked) -> None:
+    typer.echo(
+        f"[colab] Warning: A separate runtime was allocated after opening "
+        f"the browser instead of attaching to '{session_name}':",
+        err=True,
+    )
+    for assignment in leaked:
+        accelerator = getattr(assignment.accelerator, "value", assignment.accelerator)
+        hardware = "CPU" if accelerator == "NONE" else str(accelerator)
+        shape = shape_display_label(assignment.machine_shape)
+        typer.echo(
+            f"  {assignment.endpoint} (Hardware: {hardware}, Shape: {shape})",
+            err=True,
+        )
+    for assignment in leaked:
+        typer.echo(
+            f"Run `colab stop -s {assignment.endpoint}` to release it and "
+            "avoid extra compute-unit charges.",
+            err=True,
+        )
 
 
 def pay():
@@ -58,6 +114,17 @@ def url(
             ),
         ),
     ] = False,
+    check_seconds: Annotated[
+        float,
+        typer.Option(
+            "--check-seconds",
+            min=0.0,
+            help=(
+                "Seconds to watch for an unintended new server runtime after "
+                "`--open` launches the browser (0 disables post-open polling)."
+            ),
+        ),
+    ] = _URL_OPEN_DEFAULT_CHECK_SECONDS,
 ):
     """Print a browser URL that connects to an existing session.
 
@@ -123,7 +190,27 @@ def url(
     if open_browser:
         import webbrowser
 
-        webbrowser.open(connect_url)
+        before = _list_assignments_safe(state.client) if check_seconds > 0 else None
+        opened = webbrowser.open(connect_url)
+        if not opened:
+            typer.echo(
+                "[colab] Warning: could not open a browser for this URL.",
+                err=True,
+            )
+            return
+
+        typer.echo(
+            "[colab] Note: If the browser opens disconnected, clicking "
+            '"Connect" in Colab will allocate a separate billable runtime '
+            f"instead of attaching to '{name}' (endpoint: {s.endpoint}).",
+            err=True,
+        )
+
+        if before is not None and check_seconds > 0:
+            known_endpoints = {a.endpoint for a in before} | {s.endpoint}
+            leaked = _poll_new_assignments(state.client, known_endpoints, check_seconds)
+            if leaked:
+                _warn_leaked_assignments(name, leaked)
 
 
 def log(
