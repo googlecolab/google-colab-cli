@@ -349,3 +349,19 @@ class ColabRuntime:
                     self._kernel_client._manager.shutdown_kernel(now=True)
             except Exception:
                 logging.exception("Error stopping kernel client")
+            finally:
+                self._kernel_client = None
+        elif shutdown_kernel and self.kernel_id and self.url:
+            try:
+                url = f"{self.url.rstrip('/')}/api/kernels/{self.kernel_id}"
+                requests.delete(
+                    url,
+                    params={"authuser": "0"},
+                    headers={
+                        "X-Colab-Client-Agent": "colab-cli",
+                        "X-Colab-Runtime-Proxy-Token": self.token,
+                    },
+                    timeout=(5, 10),
+                )
+            except Exception:
+                logging.exception("Error shutting down kernel %s", self.kernel_id)
