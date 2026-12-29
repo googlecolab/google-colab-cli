@@ -21,6 +21,7 @@ from rich.text import Text
 
 from colab_cli.utils import (
     handle_image,
+    is_terminal_error,
     open_url_in_browser,
     print_kitty,
     render_display_data,
@@ -107,3 +108,31 @@ def test_open_url_in_browser_headless_returns_false(mock_open):
 @patch("colab_cli.utils.webbrowser.open", side_effect=OSError("no opener"))
 def test_open_url_in_browser_swallows_opener_errors(mock_open):
     assert open_url_in_browser("https://example.com/auth") is False
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        Exception("404 Not Found"),
+        Exception("401 Unauthorized"),
+        Exception("404 Client Error: Not Found for url: https://colab.dev/api"),
+        Exception("Handshake status 401 Unauthorized"),
+        Exception("Server returned HTTP 404"),
+        Exception("Unexpected status code: 401"),
+    ],
+)
+def test_is_terminal_error_matches_real_http_401_404(exc):
+    assert is_terminal_error(exc) is True
+
+
+@pytest.mark.parametrize(
+    "exc",
+    [
+        RuntimeError("Connection timed out on port 4040"),
+        RuntimeError("Session abc-4012-def failed to connect"),
+        RuntimeError("Kernel failed on line 404"),
+        RuntimeError("Timed out after 401ms"),
+    ],
+)
+def test_is_terminal_error_ignores_incidental_substrings(exc):
+    assert is_terminal_error(exc) is False
