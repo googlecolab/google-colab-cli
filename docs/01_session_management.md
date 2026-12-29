@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-29: `Client.assign()` now fails closed without retrying when a backend error response contains `{"outcome": 5}` (account/usage denial), and `assign_runtime()` prints a non-retryable diagnostic instead of advising retries.
 2026-12-06: Inverted `HIGH_MEM_ONLY_ACCELERATORS` into the `HIGH_MEM_MACHINES` allowlist (`NONE`, `T4`, `A100`) so any other accelerator defaults to omitting `shape=hm`.
 2026-12-06: Added `G4` and `H100` to `HIGH_MEM_ONLY_ACCELERATORS` so `--high-mem` resolves to `Shape.STANDARD` (omitting `shape=hm`) and prints the ignored notice instead of triggering HTTP 400 from `/tun/m/assign`.
 2026-12-04: Changed global `--public-api/--no-public-api` CLI option in `cli.py` to `Optional[bool] = None` so `settings.json`'s `use_public_api` takes effect whenever the flag and `COLAB_CLI_PUBLIC_API` are omitted (instead of being overridden to `False`).
@@ -88,12 +89,15 @@ Allocation POSTs retry `ReadTimeout` and HTTP 502/503/504 at most
 the client waits `COLAB_CLI_RETRY_BACKOFF * 2**attempt` seconds (default 10, 20, 40).
 It then queries the same notebook hash: an existing allocation is returned directly;
 otherwise the refreshed XSRF token is used for the next POST. HTTP 412 still raises
-`TooManyAssignmentsError`; other errors are not retried. Failed initial/recovery
+`TooManyAssignmentsError`, and responses whose JSON body contains `{"outcome": 5}`
+(account or usage restriction) fail closed immediately without sleeping or retrying;
+other errors are not retried. Failed initial/recovery
 GETs and exhausted POST retries propagate from `Client.assign()` to the caller.
 At the CLI layer (`assign_runtime`, shared by `colab new` and `colab run`),
-exhausted `502`/`503`/`504` responses and `ReadTimeout` errors are translated into
-actionable stderr diagnostics (including accepting Colab Terms of Service at
-`https://colab.research.google.com/`, checking `colab sessions`, and
+`outcome: 5` denials exit with code `1` and advise checking the browser instead
+of retrying, while exhausted `502`/`503`/`504` responses and `ReadTimeout` errors
+are translated into actionable stderr diagnostics (including accepting Colab Terms
+of Service at `https://colab.research.google.com/`, checking `colab sessions`, and
 `COLAB_CLI_REQUEST_TIMEOUT`) and exit code `1` instead of raw tracebacks. There
 is no unlimited wait.
 

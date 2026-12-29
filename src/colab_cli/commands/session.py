@@ -28,6 +28,7 @@ from colab_cli.client import (
     Shape,
     TooManyAssignmentsError,
     Variant,
+    is_abuse_denial,
     resolve_assign_shape,
     shape_display_label,
 )
@@ -147,6 +148,15 @@ def assign_runtime(
         )
         raise typer.Exit(code=1)
     except ColabRequestError as e:
+        if is_abuse_denial(e):
+            typer.echo(
+                "[colab] Allocation denied by Colab backend (outcome: 5 — "
+                "account or usage restriction). Do not retry in a loop; open "
+                "https://colab.research.google.com/ in a browser to check "
+                "account status.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
         status = get_status_code(e)
         if status == 400 and accelerator != Accelerator.NONE:
             typer.echo(

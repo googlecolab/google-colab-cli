@@ -863,6 +863,27 @@ def test_cli_new_503_high_mem_mentions_high_mem_fallback(mock_client, mock_store
     mock_store.add.assert_not_called()
 
 
+def test_cli_new_outcome_5_fails_closed_without_retry_advice(mock_client, mock_store):
+    response = MagicMock()
+    response.status_code = 503
+    response.reason = "Service Unavailable"
+    mock_client.assign.side_effect = ColabRequestError(
+        "unavailable",
+        request=MagicMock(),
+        response=response,
+        response_body=')]}\'\n{"outcome": 5, "sub": 0, "subTier": 0}',
+    )
+
+    result = runner.invoke(app, ["new", "--gpu", "A100"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "outcome: 5" in result.output
+    assert "do not retry" in result.output.lower()
+    assert "wait and retry" not in result.output.lower()
+    mock_store.add.assert_not_called()
+
+
 def test_cli_new_read_timeout_shows_friendly_error(mock_client, mock_store):
     mock_client.assign.side_effect = requests.exceptions.ReadTimeout("timed out")
 
