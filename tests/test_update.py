@@ -1223,3 +1223,21 @@ def test_standalone_notice_suppressed_when_update_check_disabled(
     result = runner.invoke(app, ["sessions"])
     assert result.exit_code == 0
     assert "Silenced notice" not in result.output
+
+
+def test_unsolicited_banners_write_to_stderr_not_stdout(
+    app_version, fake_settings, capsys
+):
+    app_version("1.0.0")
+    settings = Settings(
+        latest_version="1.2.0",
+        last_check=datetime.now(timezone.utc),
+        update_notices=[UpdateNotice(affects="<=1.0.0", message="Heads up")],
+    )
+
+    auto_update.maybe_show_cached_banner(settings)
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "A new version of Colab CLI is available: 1.2.0" in captured.err
+    assert "[colab] Notice: Heads up" in captured.err
