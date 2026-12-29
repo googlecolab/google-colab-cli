@@ -1046,3 +1046,42 @@ def test_cli_logout_adc_prints_gcloud_hint(mock_common_state, mocker):
     assert mock_common_state.auth_provider == AuthProvider.ADC
     m_clear.assert_not_called()
     assert "gcloud auth application-default revoke" in res.output
+
+
+def test_cli_stop_all_stops_orphaned_server_assignments(
+    mock_common_state, mock_client, mock_store
+):
+    orphan = MagicMock()
+    orphan.endpoint = "m-s-orphan-gpu"
+    tracked = SessionState(
+        name="s1", token="tok", url="https://u", endpoint="m-s-tracked"
+    )
+    tracked_assignment = MagicMock()
+    tracked_assignment.endpoint = "m-s-tracked"
+    mock_common_state.sync_sessions.return_value = (
+        {"s1": tracked},
+        [tracked_assignment, orphan],
+    )
+
+    res = runner.invoke(app, ["stop", "--all"])
+
+    assert res.exit_code == 0
+    assert "Stopped 2 session(s)." in res.output
+    mock_client.unassign.assert_any_call("m-s-tracked")
+    mock_client.unassign.assert_any_call("m-s-orphan-gpu")
+    assert mock_client.unassign.call_count == 2
+    mock_store.remove.assert_called_once_with("s1")
+
+
+def test_cli_stop_all_stops_orphans_even_when_no_local_sessions(
+    mock_common_state, mock_client
+):
+    orphan = MagicMock()
+    orphan.endpoint = "m-s-orphan-only"
+    mock_common_state.sync_sessions.return_value = ({}, [orphan])
+
+    res = runner.invoke(app, ["stop", "--all"])
+
+    assert res.exit_code == 0
+    assert "Stopped 1 session(s)." in res.output
+    mock_client.unassign.assert_called_once_with("m-s-orphan-only")
