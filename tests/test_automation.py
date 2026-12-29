@@ -456,3 +456,20 @@ def test_automation_commands_safely_quote_kernel_literals(
         isinstance(node, ast.Constant) and node.value == mount_path
         for node in ast.walk(mount_tree)
     )
+
+
+@patch("colab_cli.commands.automation.ColabRuntime")
+@patch("colab_cli.common.state")
+def test_install_only_falls_back_to_pip_on_missing_uv(
+    mock_state, mock_runtime_class, mock_session
+):
+    mock_state.get_session.return_value = mock_session
+    mock_state.resolve_session.return_value = "test-session"
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.return_value = [{"text": "ok"}]
+
+    res = runner.invoke(app, ["install", "-s", "test-session", "nonexistent-pkg"])
+    assert res.exit_code == 0
+    install_code = mock_runtime.execute_code.call_args[0][0]
+    assert "except FileNotFoundError:" in install_code
+    assert "except Exception:" not in install_code

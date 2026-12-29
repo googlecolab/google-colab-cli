@@ -360,7 +360,7 @@ def install():
     try:
         subprocess.check_call(['uv', 'pip', 'install', '--system'] + packages)
         print('Installation Complete (via uv)!')
-    except Exception:
+    except FileNotFoundError:
         subprocess.check_call([sys.executable, '-m', 'pip', 'install'] + packages)
         print('Installation Complete (via pip)!')
 install()
