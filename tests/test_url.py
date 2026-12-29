@@ -42,11 +42,18 @@ and sandbox/dev users get a sandbox fragment automatically.
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, quote, urlparse
 
+import pytest
 from typer.testing import CliRunner
 
 from colab_cli.cli import app
+from colab_cli.client import Accelerator, Shape
 
 runner = CliRunner()
+
+
+@pytest.fixture(autouse=True)
+def _fast_url_sleep(mocker):
+    return mocker.patch("colab_cli.commands.utility.time.sleep")
 
 
 def _make_session(name: str = "s1", endpoint: str = "abc123def"):
@@ -330,3 +337,172 @@ def test_url_output_is_pipeable(mock_common_state):
         f"URL line should not be prefixed with '[colab]' so it's pipeable: "
         f"{url_lines[0]!r}"
     )
+    assert result.stderr == ""
+    mock_common_state.client.list_assignments.assert_not_called()
+
+
+def _make_assignment(
+    endpoint: str,
+    accelerator: Accelerator = Accelerator.NONE,
+    machine_shape: Shape = Shape.STANDARD,
+):
+    a = MagicMock()
+    a.endpoint = endpoint
+    a.accelerator = accelerator
+    a.machine_shape = machine_shape
+    return a
+
+
+def test_url_open_warns_when_separate_runtime_allocated(mock_common_state):
+    s = _make_session(name="my-sess", endpoint="ep-EXISTING")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "my-sess"
+    existing = _make_assignment("ep-EXISTING", Accelerator.T4, Shape.STANDARD)
+    leaked = _make_assignment("m-s-leak123", Accelerator.NONE, Shape.STANDARD)
+    mock_common_state.client.list_assignments.side_effect = [
+        [existing],
+        [existing, leaked],
+    ]
+
+    with patch("webbrowser.open", return_value=True) as mock_open:
+        result = runner.invoke(app, ["url", "-s", "my-sess", "--open"])
+
+    assert result.exit_code == 0, result.output
+    mock_open.assert_called_once()
+    assert result.stdout.strip() == mock_open.call_args[0][0]
+    assert "Warning:" in result.stderr
+    assert "separate runtime" in result.stderr.lower()
+    assert "m-s-leak123" in result.stderr
+    assert "Hardware: CPU" in result.stderr
+    assert "Shape: Standard" in result.stderr
+    assert "colab stop -s m-s-leak123" in result.stderr
+
+
+def test_url_open_no_leak_emits_note_without_leak_warning(mock_common_state):
+    s = _make_session(name="my-sess", endpoint="ep-EXISTING")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "my-sess"
+    existing = _make_assignment("ep-EXISTING", Accelerator.T4, Shape.STANDARD)
+    mock_common_state.client.list_assignments.return_value = [existing]
+
+    with patch("webbrowser.open", return_value=True):
+        result = runner.invoke(
+            app, ["url", "-s", "my-sess", "--open", "--check-seconds", "2"]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert "my-sess" in result.stderr
+    assert "Connect" in result.stderr
+    assert "separate runtime was allocated" not in result.stderr
+    assert "colab stop -s" not in result.stderr
+
+
+def test_url_open_stops_polling_early_when_leak_detected(
+    mock_common_state, _fast_url_sleep
+):
+    s = _make_session(name="s1", endpoint="ep-1")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "s1"
+    existing = _make_assignment("ep-1", Accelerator.T4, Shape.STANDARD)
+    leaked = _make_assignment("m-s-early", Accelerator.NONE, Shape.HIGH_RAM)
+    mock_common_state.client.list_assignments.side_effect = [
+        [existing],
+        [existing],
+        [existing, leaked],
+    ]
+
+    with patch("webbrowser.open", return_value=True):
+        result = runner.invoke(
+            app, ["url", "-s", "s1", "--open", "--check-seconds", "5"]
+        )
+
+    assert result.exit_code == 0, result.output
+    assert _fast_url_sleep.call_count == 2
+    assert "m-s-early" in result.stderr
+    assert "Shape: High-RAM" in result.stderr
+
+
+def test_url_open_check_seconds_zero_skips_polling(mock_common_state, _fast_url_sleep):
+    s = _make_session(name="s1", endpoint="ep-ZERO")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "s1"
+
+    with patch("webbrowser.open", return_value=True) as mock_open:
+        result = runner.invoke(
+            app, ["url", "-s", "s1", "--open", "--check-seconds", "0"]
+        )
+
+    assert result.exit_code == 0, result.output
+    mock_open.assert_called_once()
+    mock_common_state.client.list_assignments.assert_not_called()
+    _fast_url_sleep.assert_not_called()
+    assert "Connect" in result.stderr
+
+
+def test_url_open_browser_failure_skips_polling(mock_common_state, _fast_url_sleep):
+    s = _make_session(name="s1", endpoint="ep-NOBROWSER")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_common_state.client.list_assignments.return_value = []
+
+    with patch("webbrowser.open", return_value=False):
+        result = runner.invoke(app, ["url", "-s", "s1", "--open"])
+
+    assert result.exit_code == 0, result.output
+    _fast_url_sleep.assert_not_called()
+    assert mock_common_state.client.list_assignments.call_count == 1
+    assert "could not open a browser" in result.stderr.lower()
+
+
+@pytest.mark.parametrize(
+    "side_effect",
+    [
+        RuntimeError("pre-open failure"),
+        [[], RuntimeError("post-open failure")],
+    ],
+)
+def test_url_open_ignores_assignment_check_errors(mock_common_state, side_effect):
+    s = _make_session(name="s1", endpoint="ep-ERR")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_common_state.client.list_assignments.side_effect = side_effect
+
+    with patch("webbrowser.open", return_value=True) as mock_open:
+        result = runner.invoke(
+            app, ["url", "-s", "s1", "--open", "--check-seconds", "1"]
+        )
+
+    assert result.exit_code == 0, result.output
+    mock_open.assert_called_once()
+    assert result.stdout.strip() == mock_open.call_args[0][0]
+
+
+def test_url_open_rejects_negative_check_seconds(mock_common_state):
+    s = _make_session(name="s1", endpoint="ep-NEG")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "s1"
+
+    with patch("webbrowser.open", return_value=True) as mock_open:
+        result = runner.invoke(
+            app, ["url", "-s", "s1", "--open", "--check-seconds", "-1"]
+        )
+
+    assert result.exit_code != 0
+    mock_open.assert_not_called()
+
+
+def test_url_open_handles_keyboard_interrupt_during_poll(
+    mock_common_state, _fast_url_sleep
+):
+    s = _make_session(name="s1", endpoint="ep-INT")
+    mock_common_state.store.get.return_value = s
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_common_state.client.list_assignments.return_value = []
+    _fast_url_sleep.side_effect = KeyboardInterrupt
+
+    with patch("webbrowser.open", return_value=True) as mock_open:
+        result = runner.invoke(app, ["url", "-s", "s1", "--open"])
+
+    assert result.exit_code == 0, result.output
+    mock_open.assert_called_once()
+    assert result.stdout.strip() == mock_open.call_args[0][0]
