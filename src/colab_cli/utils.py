@@ -15,6 +15,7 @@
 import base64
 import html2text
 import logging
+import re
 import sys
 import tempfile
 import webbrowser
@@ -35,16 +36,24 @@ def get_status_code(e: Exception) -> Optional[int]:
     return None
 
 
+_TERMINAL_HTTP_STATUS_RE = re.compile(
+    r"(?:"
+    r"\bHTTP(?:/\d+(?:\.\d+)?)?\s+(?:401|404)\b"
+    r"|\bstatus(?:\s+code)?\s*[:= ]\s*(?:401|404)\b"
+    r"|\b401\s+(?:Unauthorized|Client\s+Error)\b"
+    r"|\b404\s+(?:Not\s+Found|Client\s+Error)\b"
+    r"|\bHandshake\s+status\s+(?:401|404)\b"
+    r")",
+    re.IGNORECASE,
+)
+
+
 def is_terminal_error(e: Exception) -> bool:
     """Checks if an exception indicates a lost session (404/401)."""
     code = get_status_code(e)
     if code in (404, 401):
         return True
-    # Some exceptions from jupyter-kernel-client might wrap the real one or be different
-    err_msg = str(e)
-    if "404" in err_msg or "401" in err_msg:
-        return True
-    return False
+    return bool(_TERMINAL_HTTP_STATUS_RE.search(str(e)))
 
 
 def open_url_in_browser(url: str) -> bool:
