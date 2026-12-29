@@ -157,6 +157,13 @@ def assign_runtime(
                 err=True,
             )
             raise typer.Exit(code=1)
+        if status == 429:
+            typer.echo(
+                "[colab] Allocation rate-limited (HTTP 429 Too Many Requests). "
+                "Wait 30-60s before attempting another runtime allocation.",
+                err=True,
+            )
+            raise typer.Exit(code=1)
         if status in (502, 503, 504):
             hardware = _hardware_label(accelerator.value)
             shape_hint = " or omit --high-mem" if shape == Shape.HIGH_RAM else ""

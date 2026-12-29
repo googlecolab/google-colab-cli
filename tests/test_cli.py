@@ -877,6 +877,23 @@ def test_cli_new_read_timeout_shows_friendly_error(mock_client, mock_store):
     mock_store.add.assert_not_called()
 
 
+def test_cli_new_429_rate_limit_shows_friendly_error(mock_client, mock_store):
+    response = MagicMock()
+    response.status_code = 429
+    response.reason = "Too Many Requests"
+    mock_client.assign.side_effect = ColabRequestError(
+        "rate limited", request=MagicMock(), response=response
+    )
+
+    result = runner.invoke(app, ["new", "--gpu", "L4"])
+
+    assert result.exit_code == 1
+    assert isinstance(result.exception, SystemExit)
+    assert "429" in result.output
+    assert "rate-limited" in result.output.lower()
+    mock_store.add.assert_not_called()
+
+
 @pytest.mark.parametrize(
     "args,env,expected",
     [
