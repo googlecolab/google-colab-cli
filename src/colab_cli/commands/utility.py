@@ -222,7 +222,6 @@ def whoami():
     """
     import json
     import urllib.error
-    import urllib.parse
     import urllib.request
 
     from colab_cli.auth import get_credentials
@@ -252,13 +251,12 @@ def whoami():
         )
         raise typer.Exit(code=1)
 
-    # Hit Google's tokeninfo endpoint. We use stdlib urllib (rather than the
-    # already-authorized `sess`) deliberately: tokeninfo accepts the token as
-    # a query parameter and does NOT want a Bearer header alongside it.
-    qs = urllib.parse.urlencode({"access_token": token})
-    url = f"https://oauth2.googleapis.com/tokeninfo?{qs}"
+    req = urllib.request.Request(
+        "https://oauth2.googleapis.com/tokeninfo",
+        headers={"Authorization": f"Bearer {token}"},
+    )
     try:
-        with urllib.request.urlopen(url, timeout=10) as resp:
+        with urllib.request.urlopen(req, timeout=10) as resp:
             body = resp.read().decode("utf-8")
             info = json.loads(body)
     except urllib.error.HTTPError as e:

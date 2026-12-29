@@ -170,3 +170,30 @@ def test_whoami_refreshes_credentials_before_reading_token(mock_common_state):
                     main()
 
     sess.credentials.refresh.assert_called_once()
+
+
+def test_whoami_sends_token_in_bearer_header_not_query_string(mock_common_state):
+    import urllib.request
+
+    mock_common_state.auth_provider = AuthProvider.ADC
+    sess = _fake_authed_session(token="TEST-BEARER-SECRET")
+
+    with patch("colab_cli.auth.get_credentials", return_value=sess):
+        with patch("urllib.request.urlopen") as mock_urlopen:
+            cm = MagicMock()
+            cm.__enter__ = MagicMock(return_value=cm)
+            cm.__exit__ = MagicMock(return_value=False)
+            cm.read.return_value = b'{"email":"x@y.com","scope":"a","expires_in":"60"}'
+            cm.status = 200
+            mock_urlopen.return_value = cm
+
+            with patch.object(sys, "argv", ["colab", "--auth=adc", "whoami"]):
+                with pytest.raises(SystemExit) as err:
+                    main()
+                assert err.value.code == 0
+
+    req = mock_urlopen.call_args.args[0]
+    assert isinstance(req, urllib.request.Request)
+    assert req.full_url == "https://oauth2.googleapis.com/tokeninfo"
+    assert "TEST-BEARER-SECRET" not in req.full_url
+    assert req.get_header("Authorization") == "Bearer TEST-BEARER-SECRET"
