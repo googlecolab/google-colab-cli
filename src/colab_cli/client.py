@@ -233,6 +233,19 @@ class TooManyAssignmentsError(Exception):
     pass
 
 
+def is_abuse_denial(err: ColabRequestError) -> bool:
+    """Return True when the backend response body signals an outcome=5 denial."""
+    body = err.response_body
+    if not body:
+        return False
+    stripped = body[len(XSSI_PREFIX) :] if body.startswith(XSSI_PREFIX) else body
+    try:
+        payload = json.loads(stripped)
+    except (ValueError, TypeError):
+        return False
+    return isinstance(payload, dict) and payload.get("outcome") == 5
+
+
 class Client:
     def __init__(
         self,
@@ -456,6 +469,8 @@ class Client:
                 )
                 if status == 412:
                     raise TooManyAssignmentsError(str(e))
+                if isinstance(e, ColabRequestError) and is_abuse_denial(e):
+                    raise
                 retryable = isinstance(
                     e, requests.exceptions.ReadTimeout
                 ) or status in (502, 503, 504)

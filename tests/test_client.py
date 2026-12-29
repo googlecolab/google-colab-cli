@@ -557,3 +557,43 @@ def test_requests_supports_socks5_proxy_adapter():
     adapter = requests.adapters.HTTPAdapter()
     manager = adapter.proxy_manager_for("socks5://127.0.0.1:1080")
     assert manager is not None
+
+
+def test_assign_fails_closed_without_retrying_on_outcome_5(client, mocker, monkeypatch):
+    monkeypatch.setenv("COLAB_CLI_ASSIGN_RETRIES", "3")
+    monkeypatch.setenv("COLAB_CLI_RETRY_BACKOFF", "10")
+    get = mocker.patch.object(
+        client, "_get_assignment", return_value=pending_assignment()
+    )
+    error = ColabRequestError(
+        "Service Unavailable",
+        request=None,
+        response=MagicMock(status_code=503),
+        response_body=')]}\'\n{"outcome": 5, "sub": 0, "subTier": 0}',
+    )
+    post = mocker.patch.object(client, "_post_assignment", side_effect=error)
+    sleep = mocker.patch("colab_cli.client.time.sleep")
+
+    with pytest.raises(ColabRequestError):
+        client.assign(uuid.uuid4())
+
+    post.assert_called_once()
+    get.assert_called_once()
+    sleep.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "body,expected",
+    [
+        (')]}\'\n{"outcome": 5, "sub": 0}', True),
+        ('{"outcome":5}', True),
+        (')]}\'\n{"outcome": 2}', False),
+        ("<!DOCTYPE html><title>Error 503</title>", False),
+        (None, False),
+    ],
+)
+def test_is_abuse_denial_parses_outcome_5(body, expected):
+    from colab_cli.client import is_abuse_denial
+
+    err = ColabRequestError("err", request=None, response=None, response_body=body)
+    assert is_abuse_denial(err) is expected
