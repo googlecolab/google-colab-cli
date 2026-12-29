@@ -295,6 +295,54 @@ def test_cli_usage_fetch_failure(mock_common_state):
     assert "failed to fetch compute-unit info" in result.output
 
 
+def test_cli_usage_displays_accelerator_eligibility(mock_common_state):
+    mock_common_state.client.get_consumption_user_info.return_value = (
+        ConsumptionUserInfo(
+            paid_compute_units_balance=199.28,
+            consumption_rate_hourly=1.32,
+            assignments_count=1,
+            eligible_gpus=["G4", "A100", "L4", "T4"],
+            ineligible_gpus=["H100"],
+            eligible_tpus=["V6E1", "V5E1"],
+        )
+    )
+    result = runner.invoke(app, ["usage"])
+    assert result.exit_code == 0
+    assert "Eligible GPUs: G4, A100, L4, T4" in result.output
+    assert "Ineligible GPUs: H100" in result.output
+    assert "Eligible TPUs: V6E1, V5E1" in result.output
+    assert "Ineligible TPUs:" not in result.output
+
+
+def test_cli_usage_json(mock_common_state):
+    import json
+
+    mock_common_state.client.get_consumption_user_info.return_value = (
+        ConsumptionUserInfo(
+            paid_compute_units_balance=195.681,
+            consumption_rate_hourly=1.32,
+            assignments_count=1,
+            eligible_gpus=["G4", "A100", "L4", "T4"],
+            ineligible_gpus=["H100"],
+            eligible_tpus=["V6E1", "V5E1"],
+            ineligible_tpus=[],
+        )
+    )
+    result = runner.invoke(app, ["usage", "--json"])
+    assert result.exit_code == 0
+    assert result.stderr == ""
+    data = json.loads(result.stdout)
+    assert data == {
+        "paid_compute_units_balance": 195.681,
+        "consumption_rate_hourly": 1.32,
+        "assignments_count": 1,
+        "eligible_gpus": ["G4", "A100", "L4", "T4"],
+        "ineligible_gpus": ["H100"],
+        "eligible_tpus": ["V6E1", "V5E1"],
+        "ineligible_tpus": [],
+    }
+
+
 def test_cli_new_high_mem(mock_client, mock_store):
     mock_res = MagicMock()
     mock_res.__class__ = PostAssignmentResponse

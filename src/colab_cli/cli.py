@@ -109,10 +109,10 @@ def callback(
     # Suppress the banner for short-lived informational subcommands so their
     # output stays clean and machine-parseable:
     #   - `update`: runs its own check + announce; would duplicate the banner.
-    #   - `version`, `log`, `pay`, `help`, `url`: pure-display commands whose
-    #     output users routinely pipe / scrape (e.g. `colab url -s s1 | xclip`);
-    #     a stochastic upgrade banner injected once a day would corrupt those
-    #     pipelines.
+    #   - `version`, `log`, `pay`, `help`, `url`, `usage`: pure-display
+    #     commands whose output users routinely pipe / scrape (e.g.
+    #     `colab url -s s1 | xclip`, `colab usage --json | jq`); a stochastic
+    #     upgrade banner injected once a day would corrupt those pipelines.
     #   - `whoami`: developer-only debugging tool; banner would obscure the
     #     auth/scope info the user invoked it to see.
     #   - `ssh` when stdout is not a terminal: piped `-- CMD` output and the
@@ -125,6 +125,7 @@ def callback(
         "pay",
         "help",
         "url",
+        "usage",
         "whoami",
         "test-public-api",
         "readme",
