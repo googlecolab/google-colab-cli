@@ -373,3 +373,49 @@ def test_state_store_multiprocess_concurrency(temp_config):
     assert p1.exitcode == 0
     assert p2.exitcode == 0
     assert len(StateStore(temp_config).list()) == 80
+
+
+def test_state_store_isolates_corrupt_entry_instead_of_wiping_all(temp_config):
+    store = StateStore(temp_config)
+    store.add(SessionState(name="healthy", token="t1", url="https://u1", endpoint="e1"))
+
+    with open(temp_config, "r", encoding="utf-8") as f:
+        raw = f.read()
+    import json
+
+    data = json.loads(raw)
+    data["broken"] = {"name": "broken"}
+    with open(temp_config, "w", encoding="utf-8") as f:
+        json.dump(data, f)
+
+    listed = store.list()
+    assert list(listed.keys()) == ["healthy"]
+    assert listed["healthy"].endpoint == "e1"
+
+    store.add(SessionState(name="new", token="t2", url="https://u2", endpoint="e2"))
+    after = StateStore(temp_config).list()
+    assert set(after.keys()) == {"healthy", "new"}
+
+
+def test_state_store_atomic_write_preserves_previous_file_on_replace_error(
+    temp_config, monkeypatch
+):
+    store = StateStore(temp_config)
+    store.add(SessionState(name="keep", token="t1", url="https://u1", endpoint="e1"))
+
+    def fail_replace(src, dst):
+        raise OSError("simulated disk error")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+    with pytest.raises(OSError):
+        store.add(SessionState(name="bad", token="t2", url="https://u2", endpoint="e2"))
+
+    monkeypatch.undo()
+    loaded = StateStore(temp_config).list()
+    assert list(loaded.keys()) == ["keep"]
+    leftover_tmps = [
+        p
+        for p in os.listdir(os.path.dirname(temp_config))
+        if p.startswith(f".{os.path.basename(temp_config)}.") and p.endswith(".tmp")
+    ]
+    assert leftover_tmps == []
