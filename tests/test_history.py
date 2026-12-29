@@ -47,6 +47,22 @@ class TestHistory(unittest.TestCase):
         self.assertIn("s2", sessions)
         self.assertEqual(len(sessions), 2)
 
+    def test_rejects_path_traversal_session_names(self):
+        for bad in (
+            "../escaped",
+            "../../tmp/pwn",
+            "/etc/passwd",
+            "a/b",
+            "a\\b",
+            "..",
+            ".",
+            "",
+        ):
+            with self.assertRaises(ValueError):
+                self.logger.log_event(bad, "test", {})
+            with self.assertRaises(ValueError):
+                self.logger.get_history(bad)
+
 
 if __name__ == "__main__":
     unittest.main()

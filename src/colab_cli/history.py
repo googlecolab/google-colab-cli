@@ -28,7 +28,19 @@ class HistoryLogger:
             make_private(self._get_log_path(session_name))
 
     def _get_log_path(self, session_name: str) -> str:
-        return os.path.join(self.log_dir, f"{session_name}.jsonl")
+        if (
+            not session_name
+            or "/" in session_name
+            or "\\" in session_name
+            or "\x00" in session_name
+            or session_name in (".", "..")
+        ):
+            raise ValueError(f"Invalid session name for history log: {session_name!r}")
+        base_dir = os.path.abspath(self.log_dir)
+        log_path = os.path.abspath(os.path.join(base_dir, f"{session_name}.jsonl"))
+        if os.path.commonpath([base_dir, log_path]) != base_dir:
+            raise ValueError(f"Invalid session name for history log: {session_name!r}")
+        return log_path
 
     def log_event(self, session_name: str, event_type: str, data: Dict[str, Any]):
         """
