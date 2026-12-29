@@ -409,13 +409,22 @@ def stop(
         raise typer.Exit(code=2)
 
     if allSessions:
-        sessions, _ = state.sync_sessions()
-        if not sessions:
+        sessions, assignments = state.sync_sessions()
+        tracked_endpoints = {s.endpoint for s in sessions.values()}
+        orphans = [a for a in assignments if a.endpoint not in tracked_endpoints]
+        if not sessions and not orphans:
             typer.echo("[colab] No active sessions.")
             return
         for name, s in sessions.items():
             _stopOne(name, s)
-        typer.echo(f"[colab] Stopped {len(sessions)} session(s).")
+        for a in orphans:
+            typer.echo(f"[colab] Stopping session '{a.endpoint}'...")
+            state.client.unassign(a.endpoint)
+            state.history.log_event(
+                a.endpoint, "session_terminated", {"reason": "user_requested"}
+            )
+        total = len(sessions) + len(orphans)
+        typer.echo(f"[colab] Stopped {total} session(s).")
         return
 
     name = state.resolve_session(session)
