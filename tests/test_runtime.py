@@ -243,3 +243,30 @@ def test_colab_runtime_stdin_logging():
     mock_history.log_event.assert_any_call(
         "test-s", "input_reply", {"value": "user input"}
     )
+
+
+def test_colab_runtime_stop_shutdown_kernel_when_unattached():
+    runtime = ColabRuntime("https://fake.colab.dev/", "tok123", kernel_id="kern-42")
+    with patch("colab_cli.runtime.requests.delete") as mock_delete:
+        runtime.stop(shutdown_kernel=True)
+
+    mock_delete.assert_called_once_with(
+        "https://fake.colab.dev/api/kernels/kern-42",
+        params={"authuser": "0"},
+        headers={
+            "X-Colab-Client-Agent": "colab-cli",
+            "X-Colab-Runtime-Proxy-Token": "tok123",
+        },
+        timeout=(5, 10),
+    )
+
+
+def test_colab_runtime_stop_clears_kernel_client_ref():
+    runtime = ColabRuntime("https://fake.colab.dev", "tok123")
+    mock_kc = MagicMock()
+    runtime._kernel_client = mock_kc
+
+    runtime.stop()
+    assert runtime._kernel_client is None
+    runtime.stop()
+    mock_kc._manager.client.stop_channels.assert_called_once()
