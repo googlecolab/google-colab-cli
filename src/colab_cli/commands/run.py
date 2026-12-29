@@ -329,7 +329,8 @@ def run_command(
         try:
             runtime.execute_code(
                 "import os; os.makedirs('/content', exist_ok=True); "
-                "os.chdir('/content')"
+                "os.chdir('/content')",
+                timeout=timeout if (timeout is not None and timeout > 0) else 30.0,
             )
         except Exception as e:
             if is_terminal_error(e):
