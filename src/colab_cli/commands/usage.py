@@ -13,12 +13,18 @@
 # limitations under the License.
 
 import typer
+from typing_extensions import Annotated
 
 from colab_cli.consumption import format_consumption_status
 
 
-def usage():
-    """Show account compute-unit usage rate and balance"""
+def usage(
+    json_output: Annotated[
+        bool,
+        typer.Option("--json", help="Emit account usage info as JSON"),
+    ] = False,
+):
+    """Show compute-unit balance, rate, and eligibility"""
     from colab_cli.common import state
 
     try:
@@ -30,7 +36,10 @@ def usage():
         )
         raise typer.Exit(code=1)
 
-    typer.echo(format_consumption_status(result))
+    if json_output:
+        typer.echo(result.model_dump_json(indent=2))
+    else:
+        typer.echo(format_consumption_status(result))
 
 
 def register(app: typer.Typer):

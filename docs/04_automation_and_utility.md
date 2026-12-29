@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-29: Extended `colab usage` (`consumption.py`, `commands/usage.py`) to parse and display accelerator eligibility lists (`eligibleGpus`, `ineligibleGpus`, `eligibleTpus`, `ineligibleTpus`) already returned by `GET /tun/m/ccu-info` (normalizing omitted/null fields to empty lists), added `--json` output for machine-readable scripting/agent workflows, and added `usage` to `_AUTO_UPDATE_SUPPRESSED` in `cli.py` so stdout stays clean when piped.
 2026-12-07: `run_automation` in `commands/automation.py` now propagates non-zero kernel exit statuses via `_exit_code_from_outputs` (matching `colab exec` and `colab run`) so failed `colab install`, `colab drivemount`, and `colab auth` invocations exit non-zero after cleaning up session state. `drivefs_hook` also verifies `data.get("success")` on the post-consent `dryrun="false"` response before reporting `"Credentials propagated"`, and `install`/`drivemount` embed user-supplied package specs and mount paths via `repr()`.
 2026-11-30: `_run_with_timeout` in `auth.py` now sets a `cancel_event` on timeout so keyring worker threads that unblock from `_check_linux_keyring_locked` after timing out skip stale lock warnings and abort before calling `get_password`/`set_password`/`delete_password`. Unit tests now enforce `keyring.backends.null.Keyring` (and `PYTHON_KEYRING_BACKEND`) for the entire pytest process via `pytest_configure` in `tests/conftest.py` instead of restoring the host OS keyring between tests, and timeout tests in `tests/test_auth.py` join spawned daemon threads before fixture teardown.
 2026-11-23: Added standalone version-gated update notices fetched from a movable GitHub tag (`notices_url`, defaulting to `https://raw.githubusercontent.com/googlecolab/google-colab-cli/refs/tags/notices/notices.json`) and cached as `update_notices` in `Settings`. Matching PEP 440 `affects` rules display via `announce_notices` independently of whether PyPI reports a newer version, HTTP 404 silently clears retracted notices without warning, transient errors preserve cached notices, and ANSI/control sequences are stripped.
@@ -176,12 +177,20 @@ How each provider supplies the scopes:
 
 ### 5. Compute-Unit Usage (`colab usage`)
 
--   **Action**: Print account-level compute-unit (CU) usage rate and balance.
+-   **Action**: Print account-level compute-unit (CU) usage rate, balance, and
+    accelerator eligibility.
 -   **Data source**: `GET https://colab.research.google.com/tun/m/ccu-info`
-    (balance, hourly rate, assignment count). Same bearer token and session
-    backend as `colab new`.
+    (balance, hourly rate, assignment count, plus optional `eligibleGpus`,
+    `ineligibleGpus`, `eligibleTpus`, and `ineligibleTpus` lists). Same bearer
+    token and session backend as `colab new`.
 -   **Output**: `Current balance: … compute units`, `Usage rate: {rate}/hr`
-    (aggregate CU/hour across assigned VMs), `Active assignments: N`.
+    (aggregate CU/hour across assigned VMs), `Active assignments: N`, followed
+    by labeled lines for any non-empty accelerator eligibility lists
+    (`Eligible GPUs`, `Ineligible GPUs`, `Eligible TPUs`, `Ineligible TPUs`).
+-   **JSON output (`--json`)**: Emits the serialized `ConsumptionUserInfo`
+    payload (`model_dump_json(indent=2)`) with all seven fields present.
+    `usage` is listed in `_AUTO_UPDATE_SUPPRESSED` in `cli.py` so unsolicited
+    upgrade/notice banners never corrupt piped or JSON output.
 
 ### 6. Subscription Management (`colab pay`)
 
@@ -401,3 +410,9 @@ TDD is mandatory for all automation features.
 
 -   **Test Case**: Verify `clear_oauth_token()` removes both keyring entries (including across `ChainerBackend` backends) and `LEGACY_TOKEN_PATH`, handles concurrent `FileNotFoundError` and macOS `NotFound` cleanly, and re-raises locked/denied/cancelled `PasswordDeleteError` and `OSError` without skipping the remaining store.
 -   **Test Case**: Verify `colab logout` invalidates cached runtime tokens in `sessions.json`, resets cached capability flags in `settings.json`, suppresses auto-update checks, emits warnings/errors to stderr, and prints the `gcloud` hint under `--auth=adc`.
+
+### 6. `usage` Eligibility and JSON Output
+
+-   **Test Case**: Verify `CcuInfo` and `Client.get_consumption_user_info()` parse `eligibleGpus`, `ineligibleGpus`, `eligibleTpus`, and `ineligibleTpus`, normalizing missing or `null` values to `[]`.
+-   **Test Case**: Verify `format_consumption_status()` keeps the 3-line output unchanged when all accelerator lists are empty, and appends labeled lines only for non-empty lists.
+-   **Test Case**: Verify `colab usage --json` prints valid JSON containing all fields to stdout with empty stderr, and that both `colab usage` and `colab usage --json` skip the daily auto-update check and cached banners.

@@ -14,7 +14,12 @@
 
 """Tests for the account-level compute-unit display shown by `colab usage`."""
 
-from colab_cli.consumption import ConsumptionUserInfo, format_consumption_status
+from colab_cli.consumption import (
+    CcuInfo,
+    ConsumptionUserInfo,
+    consumption_user_info_from_tunnel,
+    format_consumption_status,
+)
 
 
 def _info(**kwargs) -> ConsumptionUserInfo:
@@ -51,3 +56,60 @@ def test_format_consumption_status_zero_balance_and_rate():
         "Usage rate: 0.00/hr\n"
         "Active assignments: 0"
     )
+
+
+def test_format_consumption_status_with_accelerators():
+    info = _info(
+        paid_compute_units_balance=199.28,
+        consumption_rate_hourly=1.32,
+        assignments_count=1,
+        eligible_gpus=["G4", "A100", "L4", "T4"],
+        ineligible_gpus=["H100"],
+        eligible_tpus=["V6E1", "V5E1"],
+    )
+    assert format_consumption_status(info) == (
+        "Current balance: 199.28 compute units\n"
+        "Usage rate: 1.32/hr\n"
+        "Active assignments: 1\n"
+        "Eligible GPUs: G4, A100, L4, T4\n"
+        "Ineligible GPUs: H100\n"
+        "Eligible TPUs: V6E1, V5E1"
+    )
+
+
+def test_format_consumption_status_with_all_accelerator_lists():
+    info = _info(
+        paid_compute_units_balance=0.0,
+        consumption_rate_hourly=0.0,
+        assignments_count=0,
+        eligible_gpus=["T4"],
+        ineligible_gpus=["H100", "G4", "A100", "L4"],
+        eligible_tpus=["V5E1"],
+        ineligible_tpus=["V6E1"],
+    )
+    assert format_consumption_status(info) == (
+        "Current balance: 0.00 compute units\n"
+        "Usage rate: 0.00/hr\n"
+        "Active assignments: 0\n"
+        "Eligible GPUs: T4\n"
+        "Ineligible GPUs: H100, G4, A100, L4\n"
+        "Eligible TPUs: V5E1\n"
+        "Ineligible TPUs: V6E1"
+    )
+
+
+def test_ccu_info_normalizes_missing_and_null_accelerators():
+    ccu = CcuInfo.model_validate(
+        {
+            "currentBalance": 10.5,
+            "consumptionRateHourly": 0.0,
+            "assignmentsCount": 0,
+            "eligibleGpus": None,
+            "ineligibleTpus": ["V6E1"],
+        }
+    )
+    info = consumption_user_info_from_tunnel(ccu)
+    assert info.eligible_gpus == []
+    assert info.ineligible_gpus == []
+    assert info.eligible_tpus == []
+    assert info.ineligible_tpus == ["V6E1"]

@@ -470,6 +470,38 @@ def test_background_check_skipped_for_quiet_subcommands(
     )
 
 
+@pytest.mark.parametrize("args", [["usage"], ["usage", "--json"]])
+def test_background_check_skipped_for_usage(
+    mocker, app_version, fake_settings, mock_common_state, args
+):
+    from colab_cli.consumption import ConsumptionUserInfo
+
+    app_version("1.0.0")
+    fake_settings(
+        last_check=datetime.now(timezone.utc) - timedelta(days=2),
+        latest_version="1.2.0",
+        update_notices=[UpdateNotice(affects="<=1.0.0", message="Cached notice")],
+    )
+    mock_common_state.client.get_consumption_user_info.return_value = (
+        ConsumptionUserInfo(
+            paid_compute_units_balance=50.0,
+            consumption_rate_hourly=0.0,
+            assignments_count=0,
+            eligible_gpus=["T4"],
+        )
+    )
+    mock_check = mocker.patch("colab_cli.auto_update.check_for_updates")
+
+    result = runner.invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert mock_check.call_count == 0
+    assert "A new version" not in result.output
+    assert "Cached notice" not in result.output
+    if "--json" in args:
+        parsed = json.loads(result.stdout)
+        assert parsed["eligible_gpus"] == ["T4"]
+
+
 # ---------- `--install` self-install flag -------------------------------
 
 

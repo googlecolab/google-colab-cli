@@ -71,3 +71,55 @@ def test_ccu_info_output_format(client, mock_session):
     assert "0.00/hr" in output
     assert "Current balance: 298.53 compute units" in output
     assert "Active assignments: 0" in output
+
+
+def test_get_consumption_user_info_parses_accelerator_eligibility(client, mock_session):
+    mock_resp = MagicMock()
+    mock_resp.ok = True
+    mock_resp.text = ")]}'\n" + json.dumps(
+        {
+            "currentBalance": 195.681,
+            "consumptionRateHourly": 1.32,
+            "assignmentsCount": 1,
+            "eligibleGpus": ["G4", "A100", "L4", "T4"],
+            "ineligibleGpus": ["H100"],
+            "eligibleTpus": ["V6E1", "V5E1"],
+        }
+    )
+    mock_session.request.return_value = mock_resp
+
+    info = client.get_consumption_user_info()
+
+    assert info.eligible_gpus == ["G4", "A100", "L4", "T4"]
+    assert info.ineligible_gpus == ["H100"]
+    assert info.eligible_tpus == ["V6E1", "V5E1"]
+    assert info.ineligible_tpus == []
+    output = format_consumption_status(info)
+    assert "Eligible GPUs: G4, A100, L4, T4" in output
+    assert "Ineligible GPUs: H100" in output
+    assert "Eligible TPUs: V6E1, V5E1" in output
+    assert "Ineligible TPUs:" not in output
+
+
+def test_get_consumption_user_info_handles_null_eligibility_fields(
+    client, mock_session
+):
+    mock_resp = MagicMock()
+    mock_resp.ok = True
+    mock_resp.text = ")]}'\n" + json.dumps(
+        {
+            "currentBalance": 0.0,
+            "consumptionRateHourly": 0.0,
+            "assignmentsCount": 0,
+            "eligibleGpus": None,
+            "ineligibleGpus": None,
+        }
+    )
+    mock_session.request.return_value = mock_resp
+
+    info = client.get_consumption_user_info()
+
+    assert info.eligible_gpus == []
+    assert info.ineligible_gpus == []
+    assert info.eligible_tpus == []
+    assert info.ineligible_tpus == []
