@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-29: `colab new` (and `colab run`) now check `ensure_session_name_available` before calling `assign_runtime`, refusing with exit code 2 when an active session already uses that name instead of allocating a duplicate runtime and silently overwriting the existing entry.
 2026-12-06: Inverted `HIGH_MEM_ONLY_ACCELERATORS` into the `HIGH_MEM_MACHINES` allowlist (`NONE`, `T4`, `A100`) so any other accelerator defaults to omitting `shape=hm`.
 2026-12-06: Added `G4` and `H100` to `HIGH_MEM_ONLY_ACCELERATORS` so `--high-mem` resolves to `Shape.STANDARD` (omitting `shape=hm`) and prints the ignored notice instead of triggering HTTP 400 from `/tun/m/assign`.
 2026-12-04: Changed global `--public-api/--no-public-api` CLI option in `cli.py` to `Optional[bool] = None` so `settings.json`'s `use_public_api` takes effect whenever the flag and `COLAB_CLI_PUBLIC_API` are omitted (instead of being overridden to `False`).

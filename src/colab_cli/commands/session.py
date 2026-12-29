@@ -116,6 +116,17 @@ def resolve_runtime_options(
     return variant, accelerator, shape
 
 
+def ensure_session_name_available(state_obj, name: str) -> None:
+    existing = state_obj.get_session(name, ignore_missing_session=True)
+    if isinstance(existing, SessionState):
+        typer.echo(
+            f"[colab] Session '{name}' already exists (endpoint: {existing.endpoint}). "
+            f"Choose a different name or run `colab stop -s {name}` first.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+
 def assign_runtime(
     client,
     *,
@@ -216,6 +227,8 @@ def new(
 
     name = session or uuid.uuid4().hex[:6]
     variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
+    if session:
+        ensure_session_name_available(state, name)
 
     if high_mem and accelerator not in HIGH_MEM_MACHINES:
         typer.echo(

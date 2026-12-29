@@ -1046,3 +1046,34 @@ def test_cli_logout_adc_prints_gcloud_hint(mock_common_state, mocker):
     assert mock_common_state.auth_provider == AuthProvider.ADC
     m_clear.assert_not_called()
     assert "gcloud auth application-default revoke" in res.output
+
+
+def test_cli_new_rejects_duplicate_active_session_name(mock_client, mock_store):
+    mock_store.get.return_value = SessionState(
+        name="dup", token="t1", url="https://u1", endpoint="ep-existing"
+    )
+
+    res = runner.invoke(app, ["new", "-s", "dup", "--gpu", "T4"])
+
+    assert res.exit_code == 2
+    assert "already exists" in res.output
+    assert "ep-existing" in res.output
+    mock_client.assign.assert_not_called()
+    mock_store.add.assert_not_called()
+
+
+def test_cli_run_rejects_duplicate_active_session_name(
+    mock_client, mock_store, tmp_path
+):
+    script = tmp_path / "job.py"
+    script.write_text("print(1)\n")
+    mock_store.get.return_value = SessionState(
+        name="dup", token="t1", url="https://u1", endpoint="ep-existing"
+    )
+
+    res = runner.invoke(app, ["run", "-s", "dup", str(script)])
+
+    assert res.exit_code == 2
+    assert "already exists" in res.output
+    mock_client.assign.assert_not_called()
+    mock_store.add.assert_not_called()

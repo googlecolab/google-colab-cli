@@ -53,6 +53,7 @@ from colab_cli.commands.session import (
     GPU_ACCELERATORS,
     TPU_ACCELERATORS,
     assign_runtime,
+    ensure_session_name_available,
     resolve_runtime_options,
 )
 from colab_cli.runtime import ColabRuntime
@@ -248,6 +249,8 @@ def run_command(
 
     name = session or f"run-{uuid.uuid4().hex[:6]}"
     variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
+    if session:
+        ensure_session_name_available(state, name)
 
     if high_mem and accelerator not in HIGH_MEM_MACHINES:
         typer.echo(
