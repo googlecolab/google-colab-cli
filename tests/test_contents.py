@@ -13,13 +13,12 @@
 # limitations under the License.
 
 import base64
-import json
 from unittest.mock import MagicMock, patch
 
 import pytest
 import requests
 from requests import Response
-from colab_cli.contents import REQUEST_TIMEOUT, ContentsClient
+from colab_cli.contents import DOWNLOAD_CHUNK_BYTES, REQUEST_TIMEOUT, ContentsClient
 
 from colab_cli.state import SessionState
 
@@ -94,74 +93,82 @@ def test_404_error(mock_request, client):
 
 
 @patch("colab_cli.contents.requests.request")
-def test_download_file(mock_request, client, tmp_path):
-    mock_resp = MagicMock(spec=Response)
-    mock_resp.status_code = 200
+def test_download_file_streams_via_files_endpoint(mock_request, client, tmp_path):
+    meta_resp = MagicMock(spec=Response)
+    meta_resp.status_code = 200
+    meta_resp.json.return_value = {"name": "test.bin", "type": "file"}
 
-    # Mocking a base64 encoded response
-    content_bytes = b"Hello world!"
-    b64_content = base64.b64encode(content_bytes).decode("ascii")
+    stream_resp = MagicMock(spec=Response)
+    stream_resp.status_code = 200
+    stream_resp.__enter__.return_value = stream_resp
+    stream_resp.__exit__.return_value = False
+    stream_resp.iter_content.return_value = iter([b"Hello ", b"", b"world!"])
 
-    mock_resp.json.return_value = {
-        "name": "test.txt",
-        "type": "file",
-        "format": "base64",
-        "content": b64_content,
-    }
-    mock_request.return_value = mock_resp
+    mock_request.side_effect = [meta_resp, stream_resp]
 
-    local_file = tmp_path / "test.txt"
-    client.download("content/test.txt", str(local_file))
+    local_file = tmp_path / "test.bin"
+    client.download("content/test.bin", str(local_file))
 
-    mock_request.assert_called_once_with(
+    assert mock_request.call_count == 2
+    assert mock_request.call_args_list[0].args == (
         "GET",
-        "https://fake-endpoint.colab.dev/api/contents/content/test.txt",
-        params={
-            "authuser": "0",
-            "colab-runtime-proxy-token": "test-token",
-            "content": "1",
-        },
-        json=None,
-        timeout=REQUEST_TIMEOUT,
+        "https://fake-endpoint.colab.dev/api/contents/content/test.bin",
     )
-
-    assert local_file.read_bytes() == content_bytes
+    assert mock_request.call_args_list[0].kwargs["params"]["content"] == "0"
+    assert mock_request.call_args_list[1].args == (
+        "GET",
+        "https://fake-endpoint.colab.dev/files/content/test.bin",
+    )
+    stream_kwargs = mock_request.call_args_list[1].kwargs
+    assert stream_kwargs["stream"] is True
+    assert stream_kwargs["headers"]["X-Colab-Runtime-Proxy-Token"] == "test-token"
+    assert "colab-runtime-proxy-token" not in stream_kwargs["params"]
+    stream_resp.iter_content.assert_called_once_with(chunk_size=DOWNLOAD_CHUNK_BYTES)
+    assert local_file.read_bytes() == b"Hello world!"
 
 
 @patch("colab_cli.contents.requests.request")
-def test_download_notebook_json_format(mock_request, client, tmp_path):
-    """Downloading a format=json payload serializes valid 2-space indented JSON."""
-    notebook_doc = {
-        "cells": [
-            {"cell_type": "markdown", "metadata": {}, "source": ["# Demo"]},
-            {
-                "cell_type": "code",
-                "execution_count": 1,
-                "metadata": {},
-                "outputs": [],
-                "source": ["x = 42\n", "print(x)"],
-            },
-        ],
-        "metadata": {"kernelspec": {"display_name": "Python 3", "name": "python3"}},
-        "nbformat": 4,
-        "nbformat_minor": 5,
-    }
-    mock_resp = MagicMock(spec=Response)
-    mock_resp.status_code = 200
-    mock_resp.json.return_value = {
-        "name": "demo.ipynb",
-        "type": "notebook",
-        "format": "json",
-        "content": notebook_doc,
-    }
-    mock_request.return_value = mock_resp
+def test_download_rejects_directory_without_streaming(mock_request, client, tmp_path):
+    meta_resp = MagicMock(spec=Response)
+    meta_resp.status_code = 200
+    meta_resp.json.return_value = {"name": "folder", "type": "directory"}
+    mock_request.return_value = meta_resp
 
-    local_file = tmp_path / "demo.ipynb"
-    client.download("content/demo.ipynb", str(local_file))
+    with pytest.raises(IsADirectoryError):
+        client.download("content/folder", str(tmp_path / "folder"))
 
-    raw = local_file.read_text(encoding="utf-8")
-    assert json.loads(raw) == notebook_doc
-    assert raw == json.dumps(notebook_doc, indent=2)
+    assert mock_request.call_count == 1
+
+
+@patch("colab_cli.contents.requests.request")
+def test_download_cleans_up_part_file_on_mid_stream_error(
+    mock_request, client, tmp_path
+):
+    meta_resp = MagicMock(spec=Response)
+    meta_resp.status_code = 200
+    meta_resp.json.return_value = {"name": "big.gguf", "type": "file"}
+
+    def broken_chunks(chunk_size):
+        yield b"partial-data"
+        raise requests.ConnectionError("stream dropped with test-token")
+
+    stream_resp = MagicMock(spec=Response)
+    stream_resp.status_code = 200
+    stream_resp.__enter__.return_value = stream_resp
+    stream_resp.__exit__.return_value = False
+    stream_resp.iter_content.side_effect = broken_chunks
+
+    mock_request.side_effect = [meta_resp, stream_resp]
+
+    local_file = tmp_path / "big.gguf"
+    local_file.write_bytes(b"existing-good-copy")
+
+    with pytest.raises(requests.ConnectionError) as exc_info:
+        client.download("content/big.gguf", str(local_file))
+
+    assert "test-token" not in str(exc_info.value)
+    assert local_file.read_bytes() == b"existing-good-copy"
+    assert [p.name for p in tmp_path.iterdir()] == ["big.gguf"]
 
 
 @patch("colab_cli.contents.requests.request")
