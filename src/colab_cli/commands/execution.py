@@ -421,11 +421,14 @@ def repl(
         state.store.add(s)
         try:
             outputs = runtime.execute_code(
-                code, output_hook=lambda o: display_output(o, output_image)
+                code, output_hook=_make_script_output_hook(output_image)
             )
             state.history.log_event(
                 name, "execution", {"code": code, "outputs": outputs, "source": "piped"}
             )
+            exit_code = _exit_code_from_outputs(outputs)
+            if exit_code != 0:
+                raise typer.Exit(exit_code)
         finally:
             s.running = None
             state.store.add(s)

@@ -105,9 +105,6 @@ def convert_history_to_ipynb(
 
         elif etype == "execution":
             code = event.get("code", "")
-            if event.get("source") == "piped" and not code.startswith("!"):
-                code = "%%bash\n" + code
-
             outputs = _map_outputs(event.get("outputs", []))
             cell = nbformat.v4.new_code_cell(code, outputs=outputs)
             cell.id = str(uuid.uuid4())

@@ -266,3 +266,50 @@ def test_repl_key_bindings(mocker):
     mock_event = MagicMock()
     repl_inst.kb.get_bindings_for_keys(("c-j",))[0].handler(mock_event)
     mock_event.current_buffer.insert_text.assert_called_with("\n")
+
+
+def test_cli_repl_piped_error_exits_nonzero(
+    mock_runtime_class, mock_store, mock_common_state
+):
+    mock_session = MagicMock()
+    mock_session.name = "s1"
+    mock_session.url = "http://url"
+    mock_session.token = "token"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+    mock_common_state.resolve_session.return_value = "s1"
+
+    mock_runtime = mock_runtime_class.return_value
+    mock_runtime.execute_code.side_effect = [
+        [],
+        [
+            {
+                "output_type": "error",
+                "ename": "ZeroDivisionError",
+                "evalue": "division by zero",
+                "traceback": ["ZeroDivisionError: division by zero\n"],
+            }
+        ],
+    ]
+
+    result = runner.invoke(app, ["repl", "-s", "s1"], input="1 / 0\n")
+    assert result.exit_code == 1
+    mock_runtime.stop.assert_called_once()
+
+
+def test_converter_piped_python_not_tagged_as_bash():
+    from colab_cli.converter import convert_history_to_ipynb
+
+    nb = convert_history_to_ipynb(
+        [
+            {
+                "event_type": "execution",
+                "code": "print(1 + 1)",
+                "source": "piped",
+                "outputs": [],
+            }
+        ],
+        "s1",
+    )
+    assert nb.cells[1].source == "print(1 + 1)"
