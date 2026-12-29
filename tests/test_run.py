@@ -819,3 +819,31 @@ def test_run_with_timeout_flag(
     code_calls = mock_runtime.execute_code.call_args_list
     body_call = next(c for c in code_calls if "hello from script" in c.args[0])
     assert body_call.kwargs.get("timeout") == 3600.0
+
+
+def test_run_omits_env_values_from_history(
+    mock_client,
+    mock_store,
+    mock_runtime_class,
+    mock_common_state,
+    assign_response,
+    script_path,
+):
+    mock_client.assign.return_value = assign_response
+    mock_runtime_class.return_value.execute_code.return_value = []
+    persisted = {}
+    mock_store.add.side_effect = lambda s: persisted.setdefault("s", s)
+    mock_store.get.side_effect = lambda name: persisted.get("s")
+
+    result = runner.invoke(
+        app, ["run", "--env", "API_KEY=secret-999", str(script_path)]
+    )
+    assert result.exit_code == 0, result.output
+    exec_events = [
+        call.args[2]
+        for call in mock_common_state.history.log_event.call_args_list
+        if call.args[1] == "execution"
+    ]
+    assert len(exec_events) == 1
+    assert "secret-999" not in exec_events[0]["code"]
+    assert exec_events[0]["env_keys"] == ["API_KEY"]

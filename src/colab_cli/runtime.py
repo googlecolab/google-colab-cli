@@ -224,7 +224,7 @@ class ColabRuntime:
 
                 if self.history and self.session_name:
                     self.history.log_event(
-                        self.session_name, "input_reply", {"value": res}
+                        self.session_name, "input_reply", {"value": "[REDACTED]"}
                     )
                 return res
 
