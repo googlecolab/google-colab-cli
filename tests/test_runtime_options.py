@@ -80,3 +80,11 @@ def test_no_accelerator_flags_requests_cpu():
     assert variant == Variant.DEFAULT
     assert accelerator == Accelerator.NONE
     assert shape == Shape.STANDARD
+
+
+def test_combining_gpu_and_tpu_is_rejected():
+    with pytest.raises(typer.BadParameter) as exc:
+        resolve_runtime_options(gpu="A100", tpu="v5e1")
+
+    assert "cannot combine --gpu and --tpu" in exc.value.format_message()
+    assert exc.value.param_hint == "--gpu/--tpu"

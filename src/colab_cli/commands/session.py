@@ -102,6 +102,11 @@ def resolve_runtime_options(
     high_mem: bool = False,
 ) -> tuple[Variant, Accelerator, Shape]:
     """Map CLI flags to backend variant, accelerator, and machine shape."""
+    if gpu and tpu:
+        raise typer.BadParameter(
+            "cannot combine --gpu and --tpu; specify at most one accelerator.",
+            param_hint="--gpu/--tpu",
+        )
     if tpu:
         variant = Variant.TPU
         accelerator = _parse_accelerator(tpu, TPU_ACCELERATORS, "--tpu")
