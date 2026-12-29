@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-29: `colab run` now omits `--env KEY=VALUE` values from session history logs (recording only `env_keys`) so API keys and tokens passed via `--env` are never persisted in plaintext in `history/*.jsonl` or exported notebooks.
 2026-12-02: `_teardown` now keeps the local session record and logs/prints a retry hint (`colab stop -s <name>`) when `unassign` fails, instead of silently deleting local state and orphaning the VM (discussion #309).
 2026-11-23: Moved CPython `SystemExit` helpers (`_exit_code_from_outputs`, `_make_script_output_hook`) to `commands/execution.py` so `colab exec` and `colab run` share identical exit-code and `stderr` message semantics (including printing non-integer `sys.exit("msg")` messages to `stderr`).
 2026-09-25: Removed keep-alive daemon spawning from session allocation and teardown. `--keep` remains supported and skips unassignment on completion.

@@ -340,16 +340,15 @@ def exec_command(
             )
             if "cell" in block:
                 save_output(outputs, block["cell"])
-            state.history.log_event(
-                name,
-                "execution",
-                {
-                    "code": code,
-                    "outputs": outputs,
-                    "cell_index": i if len(code_blocks) > 1 else None,
-                    "cell_id": block.get("id"),
-                },
-            )
+            event_data = {
+                "code": block["code"],
+                "outputs": outputs,
+                "cell_index": i if len(code_blocks) > 1 else None,
+                "cell_id": block.get("id"),
+            }
+            if env_vars:
+                event_data["env_keys"] = list(env_vars.keys())
+            state.history.log_event(name, "execution", event_data)
             cell_exit_code = _exit_code_from_outputs(outputs)
             if cell_exit_code != 0:
                 raise typer.Exit(cell_exit_code)

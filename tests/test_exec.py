@@ -455,3 +455,28 @@ def test_cli_exec_timeout(mock_store, mock_runtime_class, mock_common_state, tmp
     mock_runtime.execute_code.assert_any_call(
         "print('hello')", output_hook=ANY, timeout=3600.0
     )
+
+
+def test_cli_exec_omits_env_values_from_history(
+    mock_store, mock_runtime_class, mock_common_state
+):
+    mock_session = MagicMock()
+    mock_session.url = "http://url"
+    mock_session.token = "token123"
+    mock_session.name = "s1"
+    mock_session.kernel_id = None
+    mock_session.session_id = None
+    mock_store.get.return_value = mock_session
+    mock_common_state.resolve_session.return_value = "s1"
+    mock_runtime_class.return_value.execute_code.return_value = []
+
+    result = runner.invoke(
+        app,
+        ["exec", "-s", "s1", "--env", "HF_TOKEN=super-secret-value"],
+        input="print('ok')",
+    )
+    assert result.exit_code == 0
+    logged = mock_common_state.history.log_event.call_args[0][2]
+    assert "super-secret-value" not in logged["code"]
+    assert logged["code"] == "print('ok')"
+    assert logged["env_keys"] == ["HF_TOKEN"]
