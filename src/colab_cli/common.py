@@ -14,6 +14,7 @@
 
 import contextlib
 import logging
+import logging.handlers
 import os
 import re
 import sys
@@ -237,6 +238,32 @@ class _RedactingFormatter(logging.Formatter):
         )
 
 
+LOG_MAX_BYTES = 10 * 1024 * 1024
+LOG_BACKUP_COUNT = 3
+
+
+class _PrivateRotatingFileHandler(logging.handlers.RotatingFileHandler):
+    def _open(self):
+        return open(
+            self.baseFilename,
+            self.mode,
+            encoding=self.encoding,
+            errors=self.errors,
+            opener=private_opener,
+        )
+
+    def doRollover(self):
+        try:
+            super().doRollover()
+        except OSError:
+            if self.stream:
+                with contextlib.suppress(OSError):
+                    self.stream.close()
+                self.stream = None
+            if not self.delay:
+                self.stream = self._open()
+
+
 def setup_logging(log_to_stderr: bool):
     log_format = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
     logger = logging.getLogger()
@@ -250,12 +277,24 @@ def setup_logging(log_to_stderr: bool):
 
     log_dir = os.path.expanduser("~/.config/colab-cli")
     os.makedirs(log_dir, exist_ok=True)
-    log_path = os.path.join(log_dir, "colab.log")
-    # FileHandler can't set permissions, so create the file owner-only first.
+    log_path = os.path.abspath(os.path.join(log_dir, "colab.log"))
     with contextlib.suppress(OSError):
         open(log_path, "a", opener=private_opener).close()
     make_private(log_path)
-    file_handler = logging.FileHandler(log_path)
+    for existing in list(logger.handlers):
+        if (
+            isinstance(existing, _PrivateRotatingFileHandler)
+            and getattr(existing, "baseFilename", None) == log_path
+        ):
+            logger.removeHandler(existing)
+            with contextlib.suppress(OSError):
+                existing.close()
+    file_handler = _PrivateRotatingFileHandler(
+        log_path,
+        maxBytes=LOG_MAX_BYTES,
+        backupCount=LOG_BACKUP_COUNT,
+        encoding="utf-8",
+    )
     file_handler.setFormatter(_RedactingFormatter(log_format))
     logger.addHandler(file_handler)
 
