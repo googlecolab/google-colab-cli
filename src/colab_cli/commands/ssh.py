@@ -109,6 +109,16 @@ def _pubkey_from_identity(identity: str) -> str:
     return pubkey
 
 
+def _validate_pubkey(pubkey: str, source: str) -> str:
+    if "\n" in pubkey or "\r" in pubkey:
+        typer.echo(
+            f"[colab] Invalid SSH public key in {source}: expected a single line.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    return pubkey
+
+
 def _resolve_pubkey(identity: Optional[str]) -> str:
     """Returns the public key for the ``X-Colab-Ssh-Pubkey`` header.
 
@@ -137,15 +147,16 @@ def _resolve_pubkey(identity: Optional[str]) -> str:
             pub_path = expanded.with_suffix(".pub")
         if pub_path.exists():
             if pubkey := pub_path.read_text().strip():
-                return pubkey
+                return _validate_pubkey(pubkey, str(pub_path))
         target = str(priv_path) if priv_path.exists() else identity
-        return _pubkey_from_identity(target)
+        return _validate_pubkey(_pubkey_from_identity(target), target)
 
     ssh_dir = Path(os.path.expanduser("~/.ssh"))
     for name in _KEY_TYPES:
         candidate = ssh_dir / name
         if candidate.exists():
-            return candidate.read_text().strip()
+            if pubkey := candidate.read_text().strip():
+                return _validate_pubkey(pubkey, str(candidate))
     typer.echo(
         "[colab] no SSH public key found in ~/.ssh/. Run "
         "`ssh-keygen -t ed25519` to generate one, or pass --identity.",
@@ -497,6 +508,22 @@ def _proxy_command(session: SessionState, identity: Optional[str], mode: str) ->
         argv += ["--auth", state.auth_provider.value]
     if state.config_path:
         argv += ["--config", path_arg(os.path.abspath(state.config_path))]
+    default_oauth = os.path.expanduser("~/.colab-cli-oauth-config.json")
+    if (
+        isinstance(state.client_oauth_config, str)
+        and state.client_oauth_config
+        and state.client_oauth_config != default_oauth
+    ):
+        argv += [
+            "--client-oauth-config",
+            path_arg(os.path.abspath(state.client_oauth_config)),
+        ]
+    if state.use_public_api is True:
+        argv += ["--public-api"]
+    elif state.use_public_api is False:
+        argv += ["--no-public-api"]
+    if state.logtostderr is True:
+        argv += ["--logtostderr"]
     argv += ["ssh", "--proxy-mode", "-s", session.name]
     if identity:
         argv += ["--identity", path_arg(identity)]

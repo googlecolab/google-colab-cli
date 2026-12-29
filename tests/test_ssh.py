@@ -712,3 +712,43 @@ def test_ssh_base_args_disables_control_multiplexing():
     pairs = list(zip(argv, argv[1:]))
     assert ("-o", "ControlMaster=no") in pairs
     assert ("-o", "ControlPath=none") in pairs
+
+
+def test_proxy_command_forwards_public_api_oauth_and_logging(
+    mock_common_state, tmp_path
+):
+    sess = _make_session("s1")
+    oauth_path = str(tmp_path / "custom-oauth.json")
+    mock_common_state.use_public_api = True
+    mock_common_state.client_oauth_config = oauth_path
+    mock_common_state.logtostderr = True
+
+    cmd = ssh_module._proxy_command(sess, None, "interactive")
+    assert "--public-api" in cmd
+    assert "--client-oauth-config" in cmd
+    assert "custom-oauth.json" in cmd
+    assert "--logtostderr" in cmd
+
+    mock_common_state.use_public_api = False
+    cmd2 = ssh_module._proxy_command(sess, None, "interactive")
+    assert "--no-public-api" in cmd2
+
+
+def test_resolve_pubkey_skips_empty_ed25519_and_rejects_multiline(
+    tmp_path, monkeypatch
+):
+    ssh_dir = tmp_path / ".ssh"
+    ssh_dir.mkdir()
+    (ssh_dir / "id_ed25519.pub").write_text("   \n")
+    ecdsa = "ecdsa-sha2-nistp256 AAAAE2VjZHNh fake@host"
+    (ssh_dir / "id_ecdsa.pub").write_text(ecdsa + "\n")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+
+    assert ssh_module._resolve_pubkey(None) == ecdsa
+
+    multiline = tmp_path / "bad.pub"
+    multiline.write_text("ssh-ed25519 AAAA1 a@b\nX-Injected: header\n")
+    with pytest.raises(typer.Exit) as exc:
+        ssh_module._resolve_pubkey(str(multiline))
+    assert exc.value.exit_code == 2
