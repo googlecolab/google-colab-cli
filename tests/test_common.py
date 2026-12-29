@@ -146,3 +146,30 @@ def test_state_client_use_public_api_precedence(
     mocker.patch("colab_cli.common.get_credentials", return_value=MagicMock())
 
     assert st.client.use_public_api is expected
+
+
+def test_setup_logging_uses_bounded_rotating_handler(tmp_path, monkeypatch):
+    import logging
+    import logging.handlers
+
+    from colab_cli.common import LOG_BACKUP_COUNT, LOG_MAX_BYTES, setup_logging
+
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
+    root = logging.getLogger()
+    before = list(root.handlers)
+    try:
+        setup_logging(False)
+        setup_logging(False)
+        added = [h for h in root.handlers if h not in before]
+        rotating = [
+            h for h in added if isinstance(h, logging.handlers.RotatingFileHandler)
+        ]
+        assert len(rotating) == 1
+        assert rotating[0].maxBytes == LOG_MAX_BYTES
+        assert rotating[0].backupCount == LOG_BACKUP_COUNT
+    finally:
+        for h in list(root.handlers):
+            if h not in before:
+                root.removeHandler(h)
+                h.close()
