@@ -1,3 +1,8 @@
+---
+log:
+2026-12-29: Switched `ContentsClient.download` from buffering full base64 JSON payloads over `GET /api/contents/<path>?content=1` (which caused >2.5x RAM spikes and OOM kills on multi-GB files) to checking metadata via `GET /api/contents/<path>?content=0` and streaming raw binary chunks (1 MiB) from `GET /files/<path>` into a sibling temp file followed by atomic `os.replace()`. Proxy tokens on `/files/` are passed in the `X-Colab-Runtime-Proxy-Token` header rather than the query string.
+---
+
 # Design: File Management (`ls`, `rm`, `upload`, `download`, `edit`)
 
 ## Overview
