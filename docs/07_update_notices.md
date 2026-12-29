@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-29: Unsolicited upgrade and notice banners emitted by `run_background_check()` now write to `stderr` (`err=True`) instead of `stdout`, preventing piped output of commands like `colab exec`, `colab run`, `colab ls`, and `colab sessions` from being corrupted. Explicit `colab update` keeps printing to `stdout`.
 2026-11-23: Initial design and maintainer workflow documentation for standalone version-gated update notices (`refs/tags/notices` on GitHub CDN) and the `tools/notices.py` management script.
 ---
 

@@ -235,6 +235,7 @@ def announce_upgrade(
     install_cmd: str,
     *,
     show_disable_hint: bool = False,
+    err: bool = False,
 ) -> None:
     """Print the upgrade banner.
 
@@ -245,30 +246,35 @@ def announce_upgrade(
     omit it because the user already opted in to seeing the result.
     """
     typer.echo(
-        f"\n[colab] A new version of Colab CLI is available: {latest} (current: {current})"
+        f"\n[colab] A new version of Colab CLI is available: {latest} (current: {current})",
+        err=err,
     )
     if is_self_install_supported() and ("pip" in install_cmd or "uv" in install_cmd):
-        typer.echo("[colab] You can run 'colab update --install' to upgrade in place.")
-    typer.echo(f"[colab] Run '{install_cmd}' to update.")
+        typer.echo(
+            "[colab] You can run 'colab update --install' to upgrade in place.",
+            err=err,
+        )
+    typer.echo(f"[colab] Run '{install_cmd}' to update.", err=err)
     if show_disable_hint:
-        typer.echo(_DISABLE_HINT)
-    typer.echo("")
+        typer.echo(_DISABLE_HINT, err=err)
+    typer.echo("", err=err)
 
 
 def announce_notices(
     messages: list[str],
     *,
     show_disable_hint: bool = False,
+    err: bool = False,
 ) -> None:
     """Print standalone notices matching the installed CLI version."""
     if not messages:
         return
-    typer.echo(f"\n[colab] Notice: {messages[0]}")
+    typer.echo(f"\n[colab] Notice: {messages[0]}", err=err)
     for msg in messages[1:]:
-        typer.echo(f"[colab] Notice: {msg}")
+        typer.echo(f"[colab] Notice: {msg}", err=err)
     if show_disable_hint:
-        typer.echo(_DISABLE_HINT)
-    typer.echo("")
+        typer.echo(_DISABLE_HINT, err=err)
+    typer.echo("", err=err)
 
 
 def _is_uv_tool_install() -> bool:
@@ -309,13 +315,14 @@ def check_for_updates(quiet: bool = False) -> Optional[str]:
                 current,
                 _get_install_command(),
                 show_disable_hint=quiet and not matched,
+                err=quiet,
             )
         elif not quiet:
             suffix = f", latest: {pypi_v}" if pypi_v else ""
             typer.echo(f"[colab] Colab CLI is up to date (version: {current}{suffix}).")
 
         if matched:
-            announce_notices(matched, show_disable_hint=quiet)
+            announce_notices(matched, show_disable_hint=quiet, err=quiet)
 
         cached_v = _parse_stable_version(settings.latest_version)
         settings.latest_version = str(cached_v) if cached_v is not None else None
@@ -363,9 +370,10 @@ def maybe_show_cached_banner(settings: Settings) -> None:
             current,
             "colab update",
             show_disable_hint=not matched,
+            err=True,
         )
     if matched:
-        announce_notices(matched, show_disable_hint=True)
+        announce_notices(matched, show_disable_hint=True, err=True)
 
 
 def run_background_check() -> None:
