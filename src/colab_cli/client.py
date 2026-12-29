@@ -282,7 +282,10 @@ class Client:
         **kwargs,
     ):
         parsed_endpoint = urlparse(endpoint)
-        if parsed_endpoint.hostname in urlparse(self.colab_domain).hostname:
+        if (
+            parsed_endpoint.hostname is not None
+            and parsed_endpoint.hostname == urlparse(self.colab_domain).hostname
+        ):
             if params is None:
                 params = {}
             params["authuser"] = "0"

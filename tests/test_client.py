@@ -557,3 +557,19 @@ def test_requests_supports_socks5_proxy_adapter():
     adapter = requests.adapters.HTTPAdapter()
     manager = adapter.proxy_manager_for("socks5://127.0.0.1:1080")
     assert manager is not None
+
+
+def test_issue_request_authuser_uses_exact_hostname_match(mock_session):
+    c = Client(Prod(), mock_session)
+    ok_resp = MagicMock(ok=True, status_code=200, reason="OK", text="", headers={})
+    ok_resp.request = MagicMock(headers={})
+    mock_session.request.return_value = ok_resp
+
+    c._issue_request("https://google.com/something")
+    assert mock_session.request.call_args.kwargs["params"] is None
+
+    c._issue_request("/relative/path")
+    assert mock_session.request.call_args.kwargs["params"] is None
+
+    c._issue_request("https://colab.research.google.com/tun/m/assignments")
+    assert mock_session.request.call_args.kwargs["params"] == {"authuser": "0"}
