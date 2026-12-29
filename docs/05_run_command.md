@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-29: Passed an explicit `timeout=` to the internal `os.chdir('/content')` preamble in `colab run` (using `--timeout`, or `30.0s` when `--timeout 0`) so setup cannot hang indefinitely on a wedged kernel.
 2026-12-02: `_teardown` now keeps the local session record and logs/prints a retry hint (`colab stop -s <name>`) when `unassign` fails, instead of silently deleting local state and orphaning the VM (discussion #309).
 2026-11-23: Moved CPython `SystemExit` helpers (`_exit_code_from_outputs`, `_make_script_output_hook`) to `commands/execution.py` so `colab exec` and `colab run` share identical exit-code and `stderr` message semantics (including printing non-integer `sys.exit("msg")` messages to `stderr`).
 2026-09-25: Removed keep-alive daemon spawning from session allocation and teardown. `--keep` remains supported and skips unassignment on completion.
