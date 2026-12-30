@@ -14,12 +14,12 @@
 
 import multiprocessing
 import os
-import pytest
 import tempfile
 import threading
 from datetime import datetime, timezone
 
 import filelock
+import pytest
 
 from colab_cli.state import (
     SessionState,
@@ -112,6 +112,23 @@ def test_state_store_round_trips_token_expiry(temp_config):
     )
 
     assert store.get("s").token_expires_at == expires_at
+
+
+def test_state_store_optional_lifetime(temp_config):
+    with open(temp_config, "w") as f:
+        f.write('{"s": {"name": "s", "token": "t", "url": "u", "endpoint": "e"}}')
+
+    store = StateStore(temp_config)
+    session = store.get("s")
+    assert session.lifetime_expires_at is None
+    assert "lifetime_expires_at" not in session.model_dump(mode="json")
+
+    expires_at = datetime(2026, 12, 31, 15, 30, tzinfo=timezone.utc)
+    session.lifetime_expires_at = expires_at
+    store.add(session)
+    loaded = StateStore(temp_config).get("s")
+    assert loaded.lifetime_expires_at == expires_at
+    assert loaded.token_expires_at is None
 
 
 def test_state_store_concurrency(temp_config):

@@ -12,7 +12,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import logging
 import uuid
+from datetime import UTC, datetime
 from typing import Optional, Union
 
 import requests
@@ -20,10 +22,10 @@ import typer
 from typing_extensions import Annotated
 
 from colab_cli.client import (
+    HIGH_MEM_MACHINES,
     Accelerator,
     Assignment,
     ColabRequestError,
-    HIGH_MEM_MACHINES,
     PostAssignmentResponse,
     Shape,
     TooManyAssignmentsError,
@@ -31,9 +33,12 @@ from colab_cli.client import (
     resolve_assign_shape,
     shape_display_label,
 )
-from colab_cli.utils import get_status_code
-from colab_cli.state import SessionState
+from colab_cli.lifetime import Lifetime, parse_duration
 from colab_cli.runtime import ColabRuntime
+from colab_cli.state import SessionState
+from colab_cli.utils import get_status_code
+
+logger = logging.getLogger(__name__)
 
 
 def _hardware_label(accelerator: str) -> str:
@@ -70,6 +75,10 @@ def _parse_accelerator(
     return accelerator
 
 
+def _format_expiry(expires_at: datetime) -> str:
+    return f"Max lifetime: expires {expires_at.astimezone(UTC):%Y-%m-%d %H:%M:%S} UTC"
+
+
 def _format_session_line(
     name: str,
     endpoint: str,
@@ -77,10 +86,11 @@ def _format_session_line(
     variant: str,
     status: Optional[str] = None,
     machine_shape: Optional[str] = None,
+    lifetime_expires_at: Optional[datetime] = None,
 ) -> str:
     """Single source of truth for session display lines.
 
-    Format: ``[name] endpoint | Hardware: X | Shape: Y | Variant: Z[ | Status: W]``.
+    Status and the local lifetime expiry are optional trailing fields.
     Use ``"?"`` as the name for orphaned server-side assignments with no local
     state.
     """
@@ -92,6 +102,8 @@ def _format_session_line(
     ]
     if status is not None:
         parts.append(f"Status: {status}")
+    if isinstance(lifetime_expires_at, datetime):
+        parts.append(_format_expiry(lifetime_expires_at))
     return " | ".join(parts)
 
 
@@ -210,11 +222,42 @@ def new(
             ),
         ),
     ] = False,
+    max_lifetime: Annotated[
+        Optional[str],
+        typer.Option(
+            "--max-lifetime",
+            metavar="DURATION",
+            help=(
+                "Record an expiry from allocation (e.g. 45s, 30m, 1h30m or seconds). "
+                "No automatic stop after this command exits."
+            ),
+        ),
+    ] = None,
 ):
     """Create a new session"""
+    s, _ = provision_session(
+        session or uuid.uuid4().hex[:6],
+        gpu=gpu,
+        tpu=tpu,
+        high_mem=high_mem,
+        max_lifetime=max_lifetime,
+    )
+    show_lifetime_notice(s)
+    typer.echo("[colab] Session READY.")
+
+
+def provision_session(
+    name: str,
+    *,
+    gpu: Optional[str],
+    tpu: Optional[str],
+    high_mem: bool,
+    max_lifetime: Optional[str],
+    via_run: bool = False,
+) -> tuple[SessionState, Lifetime | None]:
     from colab_cli.common import state
 
-    name = session or uuid.uuid4().hex[:6]
+    seconds = parse_duration(max_lifetime)
     variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
 
     if high_mem and accelerator not in HIGH_MEM_MACHINES:
@@ -224,53 +267,87 @@ def new(
             err=True,
         )
 
-    typer.echo(f"[colab] Creating session '{name}'...")
-    res = assign_runtime(
-        state.client, variant=variant, accelerator=accelerator, shape=shape
-    )
+    typer.echo(f"[colab] Creating session '{name}'...", err=via_run)
+    client = state.client
+    lifetime = Lifetime(seconds) if seconds is not None else None
+    res = assign_runtime(client, variant=variant, accelerator=accelerator, shape=shape)
 
-    if isinstance(res, PostAssignmentResponse):
-        token = res.runtime_proxy_info.token
-        url = res.runtime_proxy_info.url
-        endpoint = res.endpoint
-    else:
-        token = (
-            res.runtime_proxy_info.token
-            if hasattr(res, "runtime_proxy_info")
-            else getattr(res, "runtime_proxy_token", "")
-        )
-        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
-        endpoint = res.endpoint
-
-    # Importing locally to avoid a top-level circular import via auth.
-
+    info = getattr(res, "runtime_proxy_info", None)
     s = SessionState(
         name=name,
-        token=token,
-        url=url,
-        endpoint=endpoint,
-        token_expires_at=(
-            res.runtime_proxy_info.expires_at()
-            if hasattr(res, "runtime_proxy_info")
-            else None
-        ),
+        token=info.token if info else getattr(res, "runtime_proxy_token", ""),
+        url=info.url if info else "",
+        endpoint=res.endpoint,
+        lifetime_expires_at=lifetime.expires_at if lifetime else None,
+        token_expires_at=info.expires_at() if info else None,
         variant=variant.value,
         accelerator=accelerator.value,
         machine_shape=shape.name,
     )
 
-    state.store.add(s)
-    state.history.log_event(
-        name,
-        "session_created",
-        {
-            "endpoint": endpoint,
-            "variant": variant.value,
-            "accelerator": accelerator.value,
-            "machine_shape": s.machine_shape,
-        },
-    )
-    typer.echo("[colab] Session READY.")
+    details = {
+        "endpoint": s.endpoint,
+        "variant": variant.value,
+        "accelerator": accelerator.value,
+        "machine_shape": s.machine_shape,
+    }
+    if via_run:
+        details["via"] = "run"
+    try:
+        state.store.add(s)
+        state.history.log_event(name, "session_created", details)
+    finally:
+        expired = release_if_expired(s, lifetime)
+    if expired:
+        raise typer.Exit(1)
+    return s, lifetime
+
+
+def show_lifetime_notice(s: SessionState) -> None:
+    if s.lifetime_expires_at:
+        typer.echo(
+            f"[colab] {_format_expiry(s.lifetime_expires_at)}. "
+            "No automatic stop after this command exits. "
+            f"Use `colab stop -s {s.name}` to release the session.",
+            err=True,
+        )
+
+
+def release_if_expired(s: SessionState, lifetime: Lifetime | None) -> bool:
+    if lifetime is None or not lifetime.expired:
+        return False
+    typer.echo(f"[colab] Max lifetime reached for session '{s.name}'.", err=True)
+    unassign_session(s, reason="max_lifetime")
+    return True
+
+
+def unassign_session(s: SessionState, *, reason: str) -> None:
+    """Keep the local record for a manual retry if the backend cannot release it."""
+    from colab_cli.common import state
+
+    try:
+        state.client.unassign(s.endpoint)
+    except Exception as e:
+        logger.warning(
+            "Failed to unassign session '%s' (%s): %s", s.name, s.endpoint, e
+        )
+        typer.echo(
+            f"[colab] Failed to stop session '{s.name}' ({e}). "
+            f"Run `colab stop -s {s.name}` to retry.",
+            err=True,
+        )
+        return
+
+    try:
+        state.store.remove(s.name, endpoint=s.endpoint)
+    except Exception:
+        pass
+
+    try:
+        state.history.log_event(s.name, "session_terminated", {"reason": reason})
+    except Exception:
+        pass
+    typer.echo("[colab] Session terminated.", err=True)
 
 
 def restart_kernel(
@@ -316,20 +393,20 @@ def sessions_command():
         typer.echo("[colab] No active sessions found on server.")
         return
 
-    # Build endpoint -> local-name lookup so we can lead with the friendly name.
-    name_by_endpoint = {s.endpoint: s.name for s in sessions.values()}
+    by_endpoint = {s.endpoint: s for s in sessions.values()}
     for a in assignments:
-        name = name_by_endpoint.get(a.endpoint, "?")
+        local = by_endpoint.get(a.endpoint)
         # `a.variant` is an int-valued AssignmentVariant (DEFAULT=0/GPU=1/TPU=2);
         # its `.name` matches the user-facing string Variant enum, which is what
         # `status` shows for locally-tracked sessions.
         typer.echo(
             _format_session_line(
-                name=name,
+                name=local.name if local else "?",
                 endpoint=a.endpoint,
                 accelerator=a.accelerator.value,
                 variant=a.variant.name,
                 machine_shape=a.machine_shape.name,
+                lifetime_expires_at=local.lifetime_expires_at if local else None,
             )
         )
 
@@ -345,6 +422,7 @@ def _print_status_for(s: SessionState) -> None:
             variant=s.variant,
             status=status,
             machine_shape=s.machine_shape,
+            lifetime_expires_at=s.lifetime_expires_at,
         )
     )
     if s.last_execution:

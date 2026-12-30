@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional
 import jupyter_kernel_client
 import requests
 
+from colab_cli.lifetime import Lifetime
 
 # The longest single wait for a kernel message, so a lost connection is noticed.
 _WAIT_SLICE_SEC = 1.0
@@ -38,6 +39,7 @@ class ColabRuntime:
         session_id: Optional[str] = None,
         on_kernel_started: Optional[Callable[[str], None]] = None,
         on_session_started: Optional[Callable[[str], None]] = None,
+        lifetime: Lifetime | None = None,
     ):
         self.url = url
         self.token = token
@@ -47,6 +49,7 @@ class ColabRuntime:
         self.session_id = session_id
         self.on_kernel_started = on_kernel_started
         self.on_session_started = on_session_started
+        self.lifetime = lifetime
         self._kernel_client = None
         self.colab_request_hook: Optional[Callable[[Dict[str, Any], Any], None]] = None
 
@@ -101,6 +104,8 @@ class ColabRuntime:
             last_err = None
 
             for i in range(retries):
+                if self.lifetime:
+                    self.lifetime.remaining()
                 try:
                     client_kwargs = {
                         "subprotocol": jupyter_kernel_client.JupyterSubprotocol.DEFAULT,
@@ -141,6 +146,8 @@ class ColabRuntime:
                     self._kernel_client._own_kernel = False
 
                     self._kernel_client.start()
+                    if self.lifetime:
+                        self.lifetime.remaining()
                     self._apply_ws_hook()
 
                     # Capture IDs if we started fresh
@@ -166,6 +173,8 @@ class ColabRuntime:
                     last_err = e
                     if i < retries - 1:
                         sleep_time = backoff ** (i + 1)
+                        if self.lifetime:
+                            sleep_time = min(sleep_time, self.lifetime.remaining())
                         logging.debug(
                             f"Kernel startup timeout, retrying in {sleep_time}s..."
                             f" ({i + 1}/{retries})"
@@ -283,8 +292,8 @@ class ColabRuntime:
         """Run ``code``, pass each output message to ``output_hook``, return the reply.
 
         ``timeout`` is an idle limit: how long to wait, in seconds, for the next
-        message from this execution. A run that keeps printing can take as long
-        as it needs, and ``None`` or a value <= 0 waits without a limit. This
+        message from this execution. ``None`` or a value <= 0 disables the idle
+        limit. A provisioning lifetime bounds all waits across executions. This
         replaces ``jupyter_kernel_client``'s ``execute_interactive``, whose
         deadline covers the whole run and which, in 0.8.0 and 0.9.0, polls
         without waiting once the deadline passes.
@@ -296,14 +305,18 @@ class ColabRuntime:
         if timeout is not None and timeout <= 0:
             timeout = None
         client = self.kernel_client._manager.client
+        if self.lifetime:
+            self.lifetime.remaining()
         msg_id = client.execute(code, allow_stdin=False)
 
         def next_message(get_msg, waiting_for):
             deadline = (time.monotonic() + timeout) if timeout is not None else None
             while True:
+                wait = _WAIT_SLICE_SEC
+                if self.lifetime:
+                    wait = min(wait, self.lifetime.remaining())
                 if not client.connection_ready.is_set():
                     raise RuntimeError("Connection was lost.")
-                wait = _WAIT_SLICE_SEC
                 if deadline is not None:
                     left = deadline - time.monotonic()
                     if left <= 0:
@@ -317,6 +330,8 @@ class ColabRuntime:
                     msg = get_msg(timeout=wait)
                 except queue.Empty:
                     continue
+                if self.lifetime:
+                    self.lifetime.remaining()
                 state = msg["content"].get("execution_state")
                 if msg["header"]["msg_type"] == "status" and state in _KERNEL_GONE:
                     # The kernel announces these to every client, without a

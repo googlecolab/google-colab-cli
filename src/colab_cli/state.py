@@ -16,7 +16,7 @@ import contextlib
 import json
 import os
 from datetime import datetime
-from typing import Dict, Optional, Tuple, Iterator, IO
+from typing import IO, Dict, Iterator, Optional, Tuple
 
 import filelock
 from pydantic import BaseModel, ConfigDict, Field
@@ -28,6 +28,9 @@ class SessionState(BaseModel):
     url: str
     endpoint: str
     token_expires_at: Optional[datetime] = None
+    lifetime_expires_at: Optional[datetime] = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     variant: str = "DEFAULT"
     accelerator: str = "NONE"
     machine_shape: str = "STANDARD"
@@ -170,6 +173,15 @@ class StateStore(_LockedFileStore):
             sessions[state.name] = state
             self._save_raw(f, sessions)
 
+    def update(self, state: SessionState):
+        """A long-running command must not overwrite a reused session name."""
+        with self._lock_exclusive() as f:
+            sessions = self._load_raw(f)
+            current = sessions.get(state.name)
+            if current and current.endpoint == state.endpoint:
+                sessions[state.name] = state
+                self._save_raw(f, sessions)
+
     def get(self, name: str) -> Optional[SessionState]:
         with self._lock_shared() as f:
             if f is None:
@@ -177,10 +189,11 @@ class StateStore(_LockedFileStore):
             sessions = self._load_raw(f)
             return sessions.get(name)
 
-    def remove(self, name: str):
+    def remove(self, name: str, *, endpoint: Optional[str] = None):
         with self._lock_exclusive() as f:
             sessions = self._load_raw(f)
-            if name in sessions:
+            current = sessions.get(name)
+            if current and (endpoint is None or current.endpoint == endpoint):
                 del sessions[name]
                 self._save_raw(f, sessions)
 
