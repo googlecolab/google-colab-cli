@@ -1,5 +1,6 @@
 ---
 log:
+2026-12-31: Added opt-in `--max-lifetime` to `new` and `run` and local UTC expiry display in `status` and `sessions` (#375).
 2026-12-06: Inverted `HIGH_MEM_ONLY_ACCELERATORS` into the `HIGH_MEM_MACHINES` allowlist (`NONE`, `T4`, `A100`) so any other accelerator defaults to omitting `shape=hm`.
 2026-12-06: Added `G4` and `H100` to `HIGH_MEM_ONLY_ACCELERATORS` so `--high-mem` resolves to `Shape.STANDARD` (omitting `shape=hm`) and prints the ignored notice instead of triggering HTTP 400 from `/tun/m/assign`.
 2026-12-04: Changed global `--public-api/--no-public-api` CLI option in `cli.py` to `Optional[bool] = None` so `settings.json`'s `use_public_api` takes effect whenever the flag and `COLAB_CLI_PUBLIC_API` are omitted (instead of being overridden to `False`).
@@ -138,7 +139,33 @@ end to end; mocked timeouts alone do not establish backend compatibility.
 - **Function**: Lists all active VM assignments for the user. This is useful for synchronizing local state with actual backend sessions.
 
 ### 5. Session Liveness
-VM liveness is automatically maintained by the Colab backend based on active kernel executions and interactions. The CLI runs no keep-alive daemon. A session persists until explicitly terminated via `colab stop` or until the backend reclaims it due to inactivity.
+The Colab backend maintains VM liveness based on kernel activity. The CLI runs no keep-alive daemon.
+
+#### Optional maximum lifetime
+
+`colab new -s demo --max-lifetime 1h30m` records a local deadline. Both
+`new` and [`run`](05_run_command.md) accept positive integer seconds or whole
+hours, minutes and seconds using lowercase `h`, `m`, `s` in descending order.
+Examples include `45`, `45s`, `30m`, `2h` and `1h30m`. Zero, negative,
+fractional and malformed durations fail with exit code 2 before assignment.
+
+The clock starts immediately before the assignment request. The CLI stores
+`SessionState.lifetime_expires_at` as an absolute UTC timestamp independent
+of proxy token expiry. The field is optional and old state files remain valid.
+If assignment returns after the deadline, the command attempts to unassign
+that endpoint immediately and exits 1.
+
+**Enforcement ends when the creating command exits.** `new` returns as soon
+as the session is ready. It leaves no process behind and schedules no
+server-side action. Use `colab stop -s demo` to release the VM. A session can
+remain active and billable past the displayed time. Commands that attach to
+an existing session never start or enforce a lifetime.
+
+`colab status -s demo`, `colab status` and `colab sessions` append a field such
+as `| Max lifetime: expires 2026-12-31 10:00:00 UTC` for matching local
+sessions, even after the time has passed. Listing or refreshing sessions
+never unassigns a VM based on that field. Ordinary sessions and untracked
+server assignments retain their existing output.
 
 ### 6. Runtime Proxy Token Refresh
 The runtime proxy token (`runtimeProxyInfo.token`) authenticates every request to the VM and expires after `tokenExpiresInSeconds` (1 hour). `SessionState.token_expires_at` stores the absolute expiry, computed when the token is received. Commands that talk to the VM load their session through `State.get_session(name)`, which, when the token is missing an expiry or is within 5 minutes of it, calls `GET /tun/m/assignments`, takes the fresh token/URL for the matching endpoint, and persists it. If the endpoint is no longer assigned, the session is pruned. `sync_sessions` also writes back the fresh tokens it already fetches. Long-lived connections (`repl`, `ssh`) only present the token on initial connect and aren't refreshed mid-session.
@@ -168,6 +195,7 @@ The runtime proxy token (`runtimeProxyInfo.token`) authenticates every request t
 TDD is mandatory for all session management features.
 
 ### 1. Mock Assignment API
+- `tests/test_lifetime.py` checks validation before assignment, the start time, late allocation, and expiry display for named, ordinary and untracked sessions.
 - **Test Case**: Verify `colab new` correctly parses a `PostAssignmentResponse` and stores it in the local `StateStore`.
 - **Test Case**: Verify `colab stop` sends a `POST` request with the correct XSRF token to the unassign endpoint.
 - **Test Case**: Verify `colab stop -s <endpoint>` unassigns an orphaned server-side assignment matched via `list_assignments()` (and removes any local record pointing to that endpoint).
@@ -177,6 +205,7 @@ TDD is mandatory for all session management features.
 - **Mocking**: Use `unittest.mock` to intercept `requests.Session.request` and return simulated XSSI-prefixed JSON payloads matching the HAR traces.
 
 ### 2. State Store Validation
+- `tests/test_state.py` loads a legacy record and round-trips the optional UTC lifetime independently of the proxy token.
 - **Test Case**: Verify `StateStore` correctly handles file locking and multiple concurrent reads/writes.
 - **Test Case**: Verify `--config` override correctly directs all operations to the specified file path.
 - **Test Case (cross-platform locking)**: Verify the store locks via `filelock.ReadWriteLock` on the `<path>.lock` sidecar and does not import the POSIX-only `fcntl`.

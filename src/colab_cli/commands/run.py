@@ -31,7 +31,6 @@ See docs/05_run_command.md for the full design.
 """
 
 import datetime
-import logging
 import os
 import uuid
 from typing import List, Optional
@@ -39,10 +38,6 @@ from typing import List, Optional
 import typer
 from typing_extensions import Annotated
 
-from colab_cli.client import (
-    HIGH_MEM_MACHINES,
-    PostAssignmentResponse,
-)
 from colab_cli.commands.execution import (
     _build_env_prelude,
     _exit_code_from_outputs,
@@ -52,14 +47,15 @@ from colab_cli.commands.execution import (
 from colab_cli.commands.session import (
     GPU_ACCELERATORS,
     TPU_ACCELERATORS,
-    assign_runtime,
-    resolve_runtime_options,
+    provision_session,
+    release_if_expired,
+    show_lifetime_notice,
+    unassign_session,
 )
+from colab_cli.lifetime import LifetimeExpired
 from colab_cli.runtime import ColabRuntime
 from colab_cli.state import SessionState
 from colab_cli.utils import is_terminal_error
-
-logger = logging.getLogger(__name__)
 
 
 def _build_script_payload(
@@ -202,8 +198,8 @@ def run_command(
         typer.Option(
             "--keep",
             help=(
-                "Do not stop the session after the script finishes. The session "
-                "remains in `colab sessions` until you run `colab stop`."
+                "Keep the session if the script finishes before any lifetime limit. "
+                "No automatic stop after this command exits."
             ),
         ),
     ] = False,
@@ -214,6 +210,18 @@ def run_command(
             help="Seconds to wait without output before failing (0 for no limit)",
         ),
     ] = 30.0,
+    max_lifetime: Annotated[
+        Optional[str],
+        typer.Option(
+            "--max-lifetime",
+            metavar="DURATION",
+            help=(
+                "Release this VM after a total duration from allocation "
+                "(e.g. 45s, 30m, 1h30m or seconds), even with --keep. "
+                "Enforced only while this command runs."
+            ),
+        ),
+    ] = None,
     env: Annotated[
         Optional[List[str]],
         typer.Option(
@@ -247,59 +255,13 @@ def run_command(
         raise typer.Exit(2)
 
     name = session or f"run-{uuid.uuid4().hex[:6]}"
-    variant, accelerator, shape = resolve_runtime_options(gpu, tpu, high_mem=high_mem)
-
-    if high_mem and accelerator not in HIGH_MEM_MACHINES:
-        typer.echo(
-            "[colab] --high-mem ignored: this accelerator only offers one "
-            "machine shape.",
-            err=True,
-        )
-
-    typer.echo(f"[colab] Creating session '{name}'...", err=True)
-    res = assign_runtime(
-        state.client, variant=variant, accelerator=accelerator, shape=shape
-    )
-
-    if isinstance(res, PostAssignmentResponse):
-        token = res.runtime_proxy_info.token
-        url = res.runtime_proxy_info.url
-        endpoint = res.endpoint
-    else:
-        token = (
-            res.runtime_proxy_info.token
-            if hasattr(res, "runtime_proxy_info")
-            else getattr(res, "runtime_proxy_token", "")
-        )
-        url = res.runtime_proxy_info.url if hasattr(res, "runtime_proxy_info") else ""
-        endpoint = res.endpoint
-
-    s = SessionState(
-        name=name,
-        token=token,
-        url=url,
-        endpoint=endpoint,
-        token_expires_at=(
-            res.runtime_proxy_info.expires_at()
-            if hasattr(res, "runtime_proxy_info")
-            else None
-        ),
-        variant=variant.value,
-        accelerator=accelerator.value,
-        machine_shape=shape.name,
-    )
-
-    state.store.add(s)
-    state.history.log_event(
+    s, lifetime = provision_session(
         name,
-        "session_created",
-        {
-            "endpoint": endpoint,
-            "variant": variant.value,
-            "accelerator": accelerator.value,
-            "machine_shape": s.machine_shape,
-            "via": "run",
-        },
+        gpu=gpu,
+        tpu=tpu,
+        high_mem=high_mem,
+        max_lifetime=max_lifetime,
+        via_run=True,
     )
     typer.echo(f"[colab] Session READY ({name}). Executing {script}...", err=True)
 
@@ -309,11 +271,11 @@ def run_command(
 
     def on_started(kid):
         s.kernel_id = kid
-        state.store.add(s)
+        state.store.update(s)
 
     def on_sess_started(sid):
         s.session_id = sid
-        state.store.add(s)
+        state.store.update(s)
 
     runtime = ColabRuntime(
         s.url,
@@ -322,6 +284,7 @@ def run_command(
         session_id=s.session_id,
         on_kernel_started=on_started,
         on_session_started=on_sess_started,
+        lifetime=lifetime,
     )
 
     try:
@@ -348,7 +311,7 @@ def run_command(
             None,
             datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         )
-        state.store.add(s)
+        state.store.update(s)
 
         try:
             outputs = runtime.execute_code(
@@ -369,17 +332,27 @@ def run_command(
                 "execution",
                 {"code": payload, "outputs": outputs, "via": "run"},
             )
+    except LifetimeExpired:
+        exit_code = 1
     finally:
         s.running = None
-        state.store.add(s)
+        expired = release_if_expired(s, lifetime)
+        try:
+            state.store.update(s)
+        except OSError as e:
+            typer.echo(f"[colab] Failed to update session '{name}' ({e}).", err=True)
         # Best-effort runtime close (keeps remote kernel alive for --keep).
         try:
             runtime.stop()
         except Exception:
             pass
 
-        if not keep:
+        if expired or release_if_expired(s, lifetime):
+            exit_code = 1
+        elif not keep:
             _teardown(name, s, reason=cleanup_reason)
+        elif lifetime:
+            show_lifetime_notice(s)
 
     if exit_code != 0:
         raise typer.Exit(exit_code)
@@ -399,33 +372,13 @@ def _teardown(name: str, s: SessionState, *, reason: str) -> None:
     try:
         # The script may have outlived the proxy token.
         fresh = state.get_session(name, ignore_missing_session=True)
-        if fresh:
+        if fresh and fresh.endpoint == s.endpoint:
             rt = ColabRuntime(fresh.url, fresh.token, kernel_id=fresh.kernel_id)
             rt.stop(shutdown_kernel=True)
     except Exception:
         pass
 
-    try:
-        state.client.unassign(s.endpoint)
-    except Exception as e:
-        logger.warning("Failed to unassign session '%s' (%s): %s", name, s.endpoint, e)
-        typer.echo(
-            f"[colab] Failed to stop session '{name}' ({e}). "
-            f"Run `colab stop -s {name}` to retry.",
-            err=True,
-        )
-        return
-
-    try:
-        state.store.remove(name)
-    except Exception:
-        pass
-
-    try:
-        state.history.log_event(name, "session_terminated", {"reason": reason})
-    except Exception:
-        pass
-    typer.echo("[colab] Session terminated.", err=True)
+    unassign_session(s, reason=reason)
 
 
 def register(app: typer.Typer) -> None:
