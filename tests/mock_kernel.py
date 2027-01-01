@@ -51,31 +51,80 @@ def reply_message(status="ok", parent=REQUEST, **content):
     return kernel_message("execute_reply", {"status": status, **content}, parent)
 
 
+def input_request_message(prompt="Enter input: ", password=False, parent=REQUEST):
+    return kernel_message(
+        "input_request", {"prompt": prompt, "password": password}, parent
+    )
+
+
+class _SimulatedEvent:
+    """Simulated threading.Event advancing MockKernelClient's clock on wait()."""
+
+    def __init__(self, mock_kc: "MockKernelClient"):
+        self._kc = mock_kc
+        self._set = False
+
+    def clear(self) -> None:
+        self._set = False
+
+    def set(self) -> None:
+        self._set = True
+
+    def wait(self, timeout=None) -> bool:
+        self._kc.waits.append(timeout)
+        assert timeout is not None and timeout > 0, "waits must be bounded"
+        if self._set:
+            return True
+        next_times = [q[0][0] for q in (self._kc.iopub, self._kc.stdin) if q]
+        if next_times and min(next_times) <= self._kc.now + timeout:
+            self._kc.now = max(self._kc.now, min(next_times))
+            return True
+        self._kc.now += timeout
+        if (
+            self._kc.disconnect_at is not None
+            and self._kc.now >= self._kc.disconnect_at
+        ):
+            self._kc.connection_ready.clear()
+        return False
+
+
 class MockKernelClient:
     """The websocket client's methods that ColabRuntime uses, on a simulated clock.
 
-    ``iopub`` and ``shell`` are lists of (seconds after the request, message).
-    By default the shell channel replies when the last iopub message arrives. A
-    get_*_msg call that would wait past the next message advances the clock by
-    ``timeout`` and raises queue.Empty, as a quiet kernel would. The connection
-    drops when the clock reaches ``disconnect_at``.
+    ``iopub``, ``shell``, and ``stdin`` are lists of (seconds after the request,
+    message). By default the shell channel replies when the last iopub message
+    arrives. A blocking get_*_msg or event wait call that would wait past the
+    next message advances the clock by ``timeout`` and raises queue.Empty, as a
+    quiet kernel would. The connection drops when the clock reaches
+    ``disconnect_at``.
     """
 
-    def __init__(self, iopub, shell=None, disconnect_at=None):
+    def __init__(self, iopub, shell=None, stdin=None, disconnect_at=None):
         self.now = 0.0
         self.iopub = list(iopub)
+        self.stdin = list(stdin) if stdin is not None else []
         last = iopub[-1][0] if iopub else 0.0
         self.shell = list(shell if shell is not None else [(last, reply_message())])
         self.disconnect_at = disconnect_at
         self.waits = []
         self.connection_ready = threading.Event()
         self.connection_ready.set()
+        self._message_received = _SimulatedEvent(self)
 
     def execute(self, code, **kwargs):
         self.code, self.execute_kwargs = code, kwargs
         return REQUEST
 
+    def _poll(self, messages):
+        if messages and messages[0][0] <= self.now:
+            at, msg = messages.pop(0)
+            self.now = max(self.now, at)
+            return msg
+        raise queue.Empty
+
     def _get(self, messages, timeout):
+        if timeout == 0:
+            return self._poll(messages)
         self.waits.append(timeout)
         assert timeout is not None and timeout > 0, "waits must be bounded"
         if messages and messages[0][0] <= self.now + timeout:
@@ -89,6 +138,9 @@ class MockKernelClient:
 
     def get_iopub_msg(self, timeout=None):
         return self._get(self.iopub, timeout)
+
+    def get_stdin_msg(self, timeout=None):
+        return self._get(self.stdin, timeout)
 
     def get_shell_msg(self, timeout=None):
         return self._get(self.shell, timeout)

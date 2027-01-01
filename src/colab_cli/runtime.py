@@ -197,16 +197,7 @@ class ColabRuntime:
                 "output_hook is not supported when allow_stdin is True"
             )
 
-        # ``timeout`` means one of two things, depending on ``allow_stdin``:
-        # - Without stdin (``allow_stdin`` False; used by run, exec, repl, and
-        #   install): ``_execute_streaming`` waits for messages itself, and
-        #   ``timeout`` is an idle limit. ``None`` or a value <= 0 means no
-        #   limit.
-        # - With stdin (``allow_stdin`` True; used by auth and drivemount):
-        #   the call goes to ``jupyter_kernel_client``, where ``timeout`` is a
-        #   deadline for the whole call, defaulting to ``REQUEST_TIMEOUT``
-        #   (10 s). Callers that need a longer ceiling pass ``timeout=``
-        #   explicitly.
+        wrapped_stdin_hook = None
         if allow_stdin:
             original_stdin_hook = stdin_hook
 
@@ -228,38 +219,28 @@ class ColabRuntime:
                     )
                 return res
 
-            kwargs: Dict[str, Any] = {
-                "allow_stdin": True,
-                "stdin_hook": wrapped_stdin_hook,
-            }
-            if timeout is not None:
-                kwargs["timeout"] = timeout
+        outputs: List[Dict[str, Any]] = []
 
-            reply = self.kernel_client.execute(code, **kwargs)
-            if not reply:
-                return []
-            outputs = reply.get("outputs", [])
-            reply_content = reply
-        else:
-            outputs = []
+        def wrapped_output_hook(msg):
+            from jupyter_kernel_client.client import (
+                output_hook as default_output_hook,
+            )
 
-            def wrapped_output_hook(msg):
-                from jupyter_kernel_client.client import (
-                    output_hook as default_output_hook,
-                )
+            new_indexes = default_output_hook(outputs, msg)
+            if output_hook and new_indexes:
+                for idx in sorted(new_indexes):
+                    if idx < len(outputs):
+                        output_hook(outputs[idx])
 
-                # Update local outputs list using the default logic
-                new_indexes = default_output_hook(outputs, msg)
-                # If new outputs were added, call our streaming hook with the new data
-                if output_hook and new_indexes:
-                    for idx in sorted(new_indexes):
-                        if idx < len(outputs):
-                            output_hook(outputs[idx])
+        reply = self._execute_streaming(
+            code,
+            wrapped_output_hook,
+            timeout,
+            allow_stdin=allow_stdin,
+            stdin_hook=wrapped_stdin_hook,
+        )
+        reply_content = reply["content"] if reply else {"status": "error"}
 
-            reply = self._execute_streaming(code, wrapped_output_hook, timeout)
-            reply_content = reply["content"] if reply else {"status": "error"}
-
-        # If there's an error status but no error in outputs, synthesize one
         if reply_content.get("status") == "error":
             has_error_output = any(o.get("output_type") == "error" for o in outputs)
             if not has_error_output:
@@ -279,15 +260,18 @@ class ColabRuntime:
         code: str,
         output_hook: Callable[[Dict[str, Any]], None],
         timeout: Optional[float],
+        *,
+        allow_stdin: bool = False,
+        stdin_hook: Optional[Callable[[Dict[str, Any]], Any]] = None,
     ) -> Dict[str, Any]:
         """Run ``code``, pass each output message to ``output_hook``, return the reply.
 
         ``timeout`` is an idle limit: how long to wait, in seconds, for the next
-        message from this execution. A run that keeps printing can take as long
-        as it needs, and ``None`` or a value <= 0 waits without a limit. This
-        replaces ``jupyter_kernel_client``'s ``execute_interactive``, whose
-        deadline covers the whole run and which, in 0.8.0 and 0.9.0, polls
-        without waiting once the deadline passes.
+        message from this execution. A run that keeps printing or exchanging
+        stdin messages can take as long as it needs, and ``None`` or a value
+        <= 0 waits without a limit. This replaces ``jupyter_kernel_client``'s
+        ``execute_interactive``, whose deadline covers the whole run and which,
+        in 0.8.0 and 0.9.0, polls without waiting once the deadline passes.
 
         Like ``_apply_ws_hook``, this uses the websocket client behind the
         kernel client. It skips that library's per-client execution lock,
@@ -296,37 +280,89 @@ class ColabRuntime:
         if timeout is not None and timeout <= 0:
             timeout = None
         client = self.kernel_client._manager.client
-        msg_id = client.execute(code, allow_stdin=False)
+        msg_id = client.execute(code, allow_stdin=allow_stdin)
+        timeout_hint = "" if allow_stdin else " Use --timeout to allow longer silences."
 
-        def next_message(get_msg, waiting_for):
+        def check_kernel_status(msg: Dict[str, Any]) -> None:
+            """Abort on kernel-gone status broadcasts, which have no parent_header."""
+            state = msg["content"].get("execution_state")
+            if msg["header"]["msg_type"] == "status" and state in _KERNEL_GONE:
+                raise RuntimeError(f"Kernel {state} before the code finished.")
+
+        def compute_wait(deadline: Optional[float], waiting_for: str) -> float:
+            wait = _WAIT_SLICE_SEC
+            if deadline is not None:
+                left = deadline - time.monotonic()
+                if left <= 0:
+                    raise TimeoutError(
+                        f"Timeout waiting for {waiting_for}: no message from "
+                        f"the kernel for {timeout:g}s.{timeout_hint}"
+                    )
+                wait = min(wait, left)
+            return wait
+
+        def next_message(get_msg, waiting_for: str) -> Dict[str, Any]:
             deadline = (time.monotonic() + timeout) if timeout is not None else None
             while True:
                 if not client.connection_ready.is_set():
                     raise RuntimeError("Connection was lost.")
-                wait = _WAIT_SLICE_SEC
-                if deadline is not None:
-                    left = deadline - time.monotonic()
-                    if left <= 0:
-                        raise TimeoutError(
-                            f"Timeout waiting for {waiting_for}: no message from "
-                            f"the kernel for {timeout:g}s. Use --timeout to allow "
-                            "longer silences."
-                        )
-                    wait = min(wait, left)
+                wait = compute_wait(deadline, waiting_for)
                 try:
                     msg = get_msg(timeout=wait)
                 except queue.Empty:
                     continue
-                state = msg["content"].get("execution_state")
-                if msg["header"]["msg_type"] == "status" and state in _KERNEL_GONE:
-                    # The kernel announces these to every client, without a
-                    # parent, and our execution can no longer finish.
-                    raise RuntimeError(f"Kernel {state} before the code finished.")
+                check_kernel_status(msg)
                 if msg["parent_header"].get("msg_id") == msg_id:
                     return msg
 
+        def next_interactive_iopub() -> Dict[str, Any]:
+            """Wait for iopub output while also draining stdin input_requests.
+
+            Clearing ``_message_received`` before polling both queues avoids a
+            lost-wakeup race with ``_on_message`` putting a message and setting
+            the event on the websocket thread.
+            """
+            event = client._message_received
+            deadline = (time.monotonic() + timeout) if timeout is not None else None
+            while True:
+                if not client.connection_ready.is_set():
+                    raise RuntimeError("Connection was lost.")
+                event.clear()
+
+                try:
+                    req = client.get_stdin_msg(timeout=0)
+                except queue.Empty:
+                    req = None
+                if req is not None:
+                    parent_id = req.get("parent_header", {}).get("msg_id")
+                    if not parent_id or parent_id == msg_id:
+                        if stdin_hook is not None:
+                            stdin_hook(req)
+                        deadline = (
+                            (time.monotonic() + timeout)
+                            if timeout is not None
+                            else None
+                        )
+                    continue
+
+                try:
+                    msg = client.get_iopub_msg(timeout=0)
+                except queue.Empty:
+                    msg = None
+                if msg is not None:
+                    check_kernel_status(msg)
+                    if msg["parent_header"].get("msg_id") == msg_id:
+                        return msg
+                    continue
+
+                event.wait(timeout=compute_wait(deadline, "output"))
+
         while True:
-            msg = next_message(client.get_iopub_msg, "output")
+            msg = (
+                next_interactive_iopub()
+                if allow_stdin
+                else next_message(client.get_iopub_msg, "output")
+            )
             output_hook(msg)
             if (
                 msg["header"]["msg_type"] == "status"
