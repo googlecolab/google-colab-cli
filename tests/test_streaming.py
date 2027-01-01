@@ -16,6 +16,7 @@ import pytest
 from mock_kernel import (
     MockKernelClient,
     connect_runtime,
+    input_request_message,
     reply_message,
     status_message,
     stdout_message,
@@ -28,13 +29,16 @@ from colab_cli.runtime import ColabRuntime
 def run(monkeypatch):
     """Run execute_code against a MockKernelClient; returns (outputs, streamed)."""
 
-    def _run(mock_kc, code="work()", timeout=30.0):
+    def _run(mock_kc, code="work()", timeout=30.0, allow_stdin=False, stdin_hook=None):
         runtime = ColabRuntime("http://url", "token")
         connect_runtime(runtime, mock_kc, monkeypatch)
         streamed = []
-        outputs = runtime.execute_code(
-            code, output_hook=streamed.append, timeout=timeout
-        )
+        kwargs = {"timeout": timeout, "allow_stdin": allow_stdin}
+        if allow_stdin:
+            kwargs["stdin_hook"] = stdin_hook
+        else:
+            kwargs["output_hook"] = streamed.append
+        outputs = runtime.execute_code(code, **kwargs)
         return outputs, streamed
 
     return _run
@@ -142,17 +146,19 @@ def test_waiting_never_spins(run):
     assert 0 < len(mock_kc.waits) < 330  # about one wait per second over 300 s
 
 
-def test_a_lost_connection_stops_the_wait(run):
+@pytest.mark.parametrize("allow_stdin", [False, True])
+def test_a_lost_connection_stops_the_wait(run, allow_stdin):
     mock_kc = MockKernelClient(
         [(5, stdout_message("x\n")), (100, status_message("idle"))], disconnect_at=10
     )
     with pytest.raises(RuntimeError, match="Connection was lost"):
-        run(mock_kc, timeout=None)
+        run(mock_kc, timeout=None, allow_stdin=allow_stdin)
     assert mock_kc.now < 12
 
 
+@pytest.mark.parametrize("allow_stdin", [False, True])
 @pytest.mark.parametrize("state", ["dead", "restarting"])
-def test_a_kernel_that_dies_or_restarts_ends_the_wait(run, state):
+def test_a_kernel_that_dies_or_restarts_ends_the_wait(run, state, allow_stdin):
     mock_kc = MockKernelClient(
         [
             (5, stdout_message("x\n")),
@@ -161,4 +167,57 @@ def test_a_kernel_that_dies_or_restarts_ends_the_wait(run, state):
         ]
     )
     with pytest.raises(RuntimeError, match=f"Kernel {state}"):
-        run(mock_kc, timeout=None)
+        run(mock_kc, timeout=None, allow_stdin=allow_stdin)
+
+
+def test_allow_stdin_timeout_raises_without_busy_waiting(run):
+    """Regression test for #430: allow_stdin=True enforces timeouts with bounded waits."""
+    mock_kc = MockKernelClient([(1000, status_message("idle"))])
+    with pytest.raises(TimeoutError, match="Timeout waiting for output"):
+        run(
+            mock_kc, code="drive.mount('/content/drive')", timeout=600, allow_stdin=True
+        )
+
+    assert mock_kc.execute_kwargs == {"allow_stdin": True}
+    assert 600 <= mock_kc.now <= 601
+    assert 0 < len(mock_kc.waits) <= 610
+
+
+def test_allow_stdin_handles_input_request_and_resets_idle_clock(run):
+    received = []
+
+    def fake_stdin(req):
+        received.append(req)
+        mock_kc.now += 25
+        return "auth-code"
+
+    mock_kc = MockKernelClient(
+        iopub=[(50, stdout_message("Mounted\n")), (51, status_message("idle"))],
+        stdin=[(10, input_request_message("Enter code: "))],
+    )
+    outputs, _ = run(
+        mock_kc, code="auth()", timeout=30.0, allow_stdin=True, stdin_hook=fake_stdin
+    )
+
+    assert len(received) == 1
+    assert received[0]["content"]["prompt"] == "Enter code: "
+    assert [o["text"] for o in outputs] == ["Mounted\n"]
+
+
+def test_allow_stdin_ignores_other_request_stdin_messages(run):
+    received = []
+    mock_kc = MockKernelClient(
+        iopub=[(100, status_message("idle"))],
+        stdin=[(5, input_request_message("stale", parent="req-0"))],
+    )
+    with pytest.raises(TimeoutError, match="Timeout waiting for output"):
+        run(
+            mock_kc,
+            code="auth()",
+            timeout=30.0,
+            allow_stdin=True,
+            stdin_hook=received.append,
+        )
+
+    assert received == []
+    assert 30 <= mock_kc.now <= 31

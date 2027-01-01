@@ -1,5 +1,7 @@
 ---
 log:
+2027-01-02: Extended `ColabRuntime._execute_streaming` to handle `allow_stdin=True` (`colab drivemount`, `colab auth`) as well, removing the last call site of `jupyter-kernel-client==0.9.0`'s `execute_interactive()` whose expired deadline busy-waited a local CPU core at ~100%. All execution paths now enforce idle timeouts with bounded waits and abort promptly on lost connections or dead/restarting kernels. See #430.
+
 2026-11-27: Fixed `colab exec` exiting 1 after `sys.exit()` / `sys.exit(None)` / `sys.exit(0)`. A leftover `any(output_type == "error")` check after `_exit_code_from_outputs` re-flagged the `SystemExit` error output as a failure, overriding the CPython mapping; `_exit_code_from_outputs` already returns 1 for every non-`SystemExit` error, so the check was removed. `test_cli_exec_systemexit_zero_exits_zero_silently` now passes.
 
 2026-11-23: Shared `colab run`'s CPython `SystemExit` handling (`_exit_code_from_outputs`, `_make_script_output_hook`) with `colab exec` and muted IPython's `"To exit: use ..."` warning during `exec` setup. Because a persistent IPython kernel catches `SystemExit` and emits it as `output_type == "error"` to avoid killing the kernel process, treating every kernel error output as exit 1 wrongly failed scripts that call `sys.exit(0)` (e.g. `argparse --help`, `unittest.main()`) and collapsed `sys.exit(N)` codes into 1.
